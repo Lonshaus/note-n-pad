@@ -618,10 +618,11 @@
             class="pin-item"
             class:current={pinMode === 'top'}
             onclick={() => applyPin('top')}
-            ><span class="marquee" use:marquee={t('sticky.pin.alwaysOnTop')}
-              ><span>{t('sticky.pin.alwaysOnTop')}</span></span
-            ></button
           >
+            <span class="marquee" use:marquee={t('sticky.pin.alwaysOnTop')}>
+              <span>{t('sticky.pin.alwaysOnTop')}</span>
+            </span>
+          </button>
           {#if pinMenuHasApps(isLite())}
             <div class="pin-sep"></div>
             <div class="pin-heading">{t('sticky.pin.toApp')}</div>
@@ -630,10 +631,11 @@
                 class="pin-item"
                 class:current={pinMode === 'app' && pinApp === app.id}
                 onclick={() => applyPin('app', app.id)}
-                ><span class="marquee" use:marquee={app.name}
-                  ><span>{app.name}</span></span
-                ></button
               >
+                <span class="marquee" use:marquee={app.name}>
+                  <span>{app.name}</span>
+                </span>
+              </button>
             {/each}
           {/if}
           <div class="pin-sep"></div>
@@ -641,10 +643,11 @@
             class="pin-item"
             class:current={pinMode === 'none'}
             onclick={() => applyPin('none')}
-            ><span class="marquee" use:marquee={t('sticky.pin.unpin')}
-              ><span>{t('sticky.pin.unpin')}</span></span
-            ></button
           >
+            <span class="marquee" use:marquee={t('sticky.pin.unpin')}>
+              <span>{t('sticky.pin.unpin')}</span>
+            </span>
+          </button>
         </div>
       {/if}
     </span>

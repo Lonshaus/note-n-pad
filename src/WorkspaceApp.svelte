@@ -1319,9 +1319,9 @@
               <path d="M9 6l6 6-6 6" />
             </svg>
           </span>
-          <span class="marquee" use:marquee={t('workspace.section.stickies')}
-            ><span>{t('workspace.section.stickies')}</span></span
-          >
+          <span class="marquee" use:marquee={t('workspace.section.stickies')}>
+            <span>{t('workspace.section.stickies')}</span>
+          </span>
         </button>
       </h2>
       {#if !secOpen.stickies}
@@ -1348,12 +1348,13 @@
                   <span
                     class="label marquee muted"
                     use:marquee={t('workspace.sticky.blank')}
-                    ><span>{t('workspace.sticky.blank')}</span></span
                   >
+                    <span>{t('workspace.sticky.blank')}</span>
+                  </span>
                 {:else}
-                  <span class="label marquee" use:marquee={row.preview}
-                    ><span>{row.preview}</span></span
-                  >
+                  <span class="label marquee" use:marquee={row.preview}>
+                    <span>{row.preview}</span>
+                  </span>
                 {/if}
               </button>
               <button
@@ -1434,9 +1435,9 @@
               <path d="M9 6l6 6-6 6" />
             </svg>
           </span>
-          <span class="marquee" use:marquee={t('workspace.section.docs')}
-            ><span>{t('workspace.section.docs')}</span></span
-          >
+          <span class="marquee" use:marquee={t('workspace.section.docs')}>
+            <span>{t('workspace.section.docs')}</span>
+          </span>
         </button>
       </h2>
       {#if !secOpen.docs}
@@ -1461,9 +1462,9 @@
                   class="row"
                   onclick={() => void focusDoc(row.group, row.tabIndex)}
                 >
-                  <span class="label marquee" use:marquee={row.name}
-                    ><span>{row.name}</span></span
-                  >
+                  <span class="label marquee" use:marquee={row.name}>
+                    <span>{row.name}</span>
+                  </span>
                   {#if row.dirty}
                     <span class="dirty" aria-hidden="true">•</span>
                   {/if}
@@ -1501,9 +1502,9 @@
                 <path d="M9 6l6 6-6 6" />
               </svg>
             </span>
-            <span class="marquee" use:marquee={t('workspace.section.project')}
-              ><span>{t('workspace.section.project')}</span></span
-            >
+            <span class="marquee" use:marquee={t('workspace.section.project')}>
+              <span>{t('workspace.section.project')}</span>
+            </span>
           </button>
         </h2>
         <div class="proj-actions">
@@ -1689,9 +1690,9 @@
                       />
                     </svg>
                   </span>
-                  <span class="label marquee" use:marquee={row.name}
-                    ><span>{row.name}</span></span
-                  >
+                  <span class="label marquee" use:marquee={row.name}>
+                    <span>{row.name}</span>
+                  </span>
                 </button>
                 <button
                   class="icon-btn row-add"
@@ -1797,9 +1798,9 @@
                       <path d="M13 3v6h6" />
                     </svg>
                   </span>
-                  <span class="label marquee" use:marquee={row.name}
-                    ><span>{row.name}</span></span
-                  >
+                  <span class="label marquee" use:marquee={row.name}>
+                    <span>{row.name}</span>
+                  </span>
                   {#if dirty}
                     <span class="open-dot" aria-hidden="true"></span>
                   {/if}

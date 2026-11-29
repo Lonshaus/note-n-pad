@@ -1251,31 +1251,31 @@
 
   {#if sel !== null}
     <div class="range-bar cm-panel">
-      <span class="range-info"
-        >{t('large.range.info', {
+      <span class="range-info">
+        {t('large.range.info', {
           start: sel.start + 1,
           end: sel.end + 1,
           count: selCount,
           size: formatFileSize(selEstBytes),
-        })}</span
-      >
+        })}
+      </span>
       {#if editionUi(isLite()).rangeEdit}
-        <button class="cm-button" onclick={() => void triggerRangeEdit()}
-          ><span class="marquee" use:marquee={t('large.range.edit')}
-            ><span>{t('large.range.edit')}</span></span
-          ></button
-        >
+        <button class="cm-button" onclick={() => void triggerRangeEdit()}>
+          <span class="marquee" use:marquee={t('large.range.edit')}>
+            <span>{t('large.range.edit')}</span>
+          </span>
+        </button>
       {/if}
-      <button class="cm-button" onclick={() => void triggerRangeSaveAs()}
-        ><span class="marquee" use:marquee={t('large.range.saveAs')}
-          ><span>{t('large.range.saveAs')}</span></span
-        ></button
-      >
-      <button class="cm-button" onclick={clearSelection}
-        ><span class="marquee" use:marquee={t('common.cancel')}
-          ><span>{t('common.cancel')}</span></span
-        ></button
-      >
+      <button class="cm-button" onclick={() => void triggerRangeSaveAs()}>
+        <span class="marquee" use:marquee={t('large.range.saveAs')}>
+          <span>{t('large.range.saveAs')}</span>
+        </span>
+      </button>
+      <button class="cm-button" onclick={clearSelection}>
+        <span class="marquee" use:marquee={t('common.cancel')}>
+          <span>{t('common.cancel')}</span>
+        </span>
+      </button>
       {#if rangeError !== ''}
         <span class="range-error">{rangeError}</span>
       {/if}

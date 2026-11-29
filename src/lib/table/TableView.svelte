@@ -695,17 +695,17 @@
             {@render dataRow(entry.r, entry.cells)}
           {/each}
           {#if layout.topSpacer > 0}
-            <tr class="vspacer" style="height: {layout.topSpacer}px;"
-              ><td colspan={colCount + 1}></td></tr
-            >
+            <tr class="vspacer" style="height: {layout.topSpacer}px;">
+              <td colspan={colCount + 1}></td>
+            </tr>
           {/if}
           {#each windowRows as entry (entry.r)}
             {@render dataRow(entry.r, entry.cells)}
           {/each}
           {#if layout.bottomSpacer > 0}
-            <tr class="vspacer" style="height: {layout.bottomSpacer}px;"
-              ><td colspan={colCount + 1}></td></tr
-            >
+            <tr class="vspacer" style="height: {layout.bottomSpacer}px;">
+              <td colspan={colCount + 1}></td>
+            </tr>
           {/if}
           <tr class="append-row">
             <td class="append-cell" colspan={colCount + 1}>
@@ -838,9 +838,9 @@
         onclick={() => runMenu('row-above')}
       >
         {@render menuIcon('ins', 'none')}
-        <span class="marquee" use:marquee={t('table.menu.rowAbove')}
-          ><span>{t('table.menu.rowAbove')}</span></span
-        >
+        <span class="marquee" use:marquee={t('table.menu.rowAbove')}>
+          <span>{t('table.menu.rowAbove')}</span>
+        </span>
       </button>
       <button
         class="ctx-item"
@@ -848,9 +848,9 @@
         onclick={() => runMenu('row-below')}
       >
         {@render menuIcon('ins', 'scaleY(-1)')}
-        <span class="marquee" use:marquee={t('table.menu.rowBelow')}
-          ><span>{t('table.menu.rowBelow')}</span></span
-        >
+        <span class="marquee" use:marquee={t('table.menu.rowBelow')}>
+          <span>{t('table.menu.rowBelow')}</span>
+        </span>
       </button>
       <button
         class="ctx-item danger"
@@ -858,9 +858,9 @@
         onclick={() => runMenu('row-delete')}
       >
         {@render menuIcon('del', 'none')}
-        <span class="marquee" use:marquee={t('table.menu.rowDelete')}
-          ><span>{t('table.menu.rowDelete')}</span></span
-        >
+        <span class="marquee" use:marquee={t('table.menu.rowDelete')}>
+          <span>{t('table.menu.rowDelete')}</span>
+        </span>
       </button>
     {/if}
     {#if menu.variant === 'cell'}
@@ -873,9 +873,9 @@
         onclick={() => runMenu('col-left')}
       >
         {@render menuIcon('ins', 'rotate(-90deg)')}
-        <span class="marquee" use:marquee={t('table.menu.colLeft')}
-          ><span>{t('table.menu.colLeft')}</span></span
-        >
+        <span class="marquee" use:marquee={t('table.menu.colLeft')}>
+          <span>{t('table.menu.colLeft')}</span>
+        </span>
       </button>
       <button
         class="ctx-item"
@@ -883,9 +883,9 @@
         onclick={() => runMenu('col-right')}
       >
         {@render menuIcon('ins', 'rotate(90deg)')}
-        <span class="marquee" use:marquee={t('table.menu.colRight')}
-          ><span>{t('table.menu.colRight')}</span></span
-        >
+        <span class="marquee" use:marquee={t('table.menu.colRight')}>
+          <span>{t('table.menu.colRight')}</span>
+        </span>
       </button>
       <button
         class="ctx-item danger"
@@ -893,9 +893,9 @@
         onclick={() => runMenu('col-delete')}
       >
         {@render menuIcon('del', 'rotate(90deg)')}
-        <span class="marquee" use:marquee={t('table.menu.colDelete')}
-          ><span>{t('table.menu.colDelete')}</span></span
-        >
+        <span class="marquee" use:marquee={t('table.menu.colDelete')}>
+          <span>{t('table.menu.colDelete')}</span>
+        </span>
       </button>
     {/if}
     {#if menu.variant === 'col'}
@@ -906,9 +906,9 @@
         onclick={() => runMenu('row-below')}
       >
         {@render menuIcon('ins', 'scaleY(-1)')}
-        <span class="marquee" use:marquee={t('table.menu.rowBelow')}
-          ><span>{t('table.menu.rowBelow')}</span></span
-        >
+        <span class="marquee" use:marquee={t('table.menu.rowBelow')}>
+          <span>{t('table.menu.rowBelow')}</span>
+        </span>
       </button>
     {/if}
     {#if menu.variant === 'row'}
@@ -919,9 +919,9 @@
         onclick={() => runMenu('col-right')}
       >
         {@render menuIcon('ins', 'rotate(90deg)')}
-        <span class="marquee" use:marquee={t('table.menu.colRight')}
-          ><span>{t('table.menu.colRight')}</span></span
-        >
+        <span class="marquee" use:marquee={t('table.menu.colRight')}>
+          <span>{t('table.menu.colRight')}</span>
+        </span>
       </button>
     {/if}
   </div>

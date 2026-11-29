@@ -100,12 +100,14 @@
       class="summary error"
       aria-expanded={open}
       onclick={() => (open = !open)}
-      ><span
+    >
+      <span
         class="marquee"
         use:marquee={t('skipped.heading', { count: items.length })}
-        ><span>{t('skipped.heading', { count: items.length })}</span></span
-      ></button
-    >
+      >
+        <span>{t('skipped.heading', { count: items.length })}</span>
+      </span>
+    </button>
     {#if open}
       <span class="arrow" aria-hidden="true"></span>
       <ul>
@@ -117,19 +119,20 @@
             </div>
             {#if actions}
               <div class="row-actions">
-                <button class="link" onclick={() => void reveal(file.name)}
-                  ><span class="marquee" use:marquee={t(revealKey(platform))}
-                    ><span>{t(revealKey(platform))}</span></span
-                  ></button
-                >
+                <button class="link" onclick={() => void reveal(file.name)}>
+                  <span class="marquee" use:marquee={t(revealKey(platform))}>
+                    <span>{t(revealKey(platform))}</span>
+                  </span>
+                </button>
                 {#if deletable}
                   <button
                     class="link danger"
                     onclick={() => void remove(file.name)}
-                    ><span class="marquee" use:marquee={t('skipped.delete')}
-                      ><span>{t('skipped.delete')}</span></span
-                    ></button
                   >
+                    <span class="marquee" use:marquee={t('skipped.delete')}>
+                      <span>{t('skipped.delete')}</span>
+                    </span>
+                  </button>
                 {/if}
               </div>
             {/if}

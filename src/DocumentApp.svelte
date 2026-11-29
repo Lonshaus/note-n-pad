@@ -3281,8 +3281,10 @@
         class="windowed-error-close"
         title={t('common.close')}
         aria-label={t('common.close')}
-        onclick={() => (windowedError = null)}>×</button
+        onclick={() => (windowedError = null)}
       >
+        ×
+      </button>
     </div>
   {/if}
 

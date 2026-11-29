@@ -769,10 +769,11 @@
         role="tab"
         aria-selected={section === s.id}
         onclick={() => (section = s.id)}
-        ><span class="marquee" use:marquee={t(s.key)}
-          ><span>{t(s.key)}</span></span
-        ></button
       >
+        <span class="marquee" use:marquee={t(s.key)}>
+          <span>{t(s.key)}</span>
+        </span>
+      </button>
     {/each}
   </div>
 
@@ -801,22 +802,22 @@
       <div class="modal-overlay" role="presentation">
         <div class="modal-card" role="presentation">
           <div class="modal-scroll">
-            <span class="modal-title"
-              >{t(modal.titleKey, modal.titleParams)}</span
-            >
+            <span class="modal-title">
+              {t(modal.titleKey, modal.titleParams)}
+            </span>
             {#if modal.bodyKey !== undefined}
-              <span class="modal-body"
-                >{t(modal.bodyKey, modal.bodyParams)}</span
-              >
+              <span class="modal-body">
+                {t(modal.bodyKey, modal.bodyParams)}
+              </span>
             {/if}
           </div>
           <div class="modal-actions">
             {#each modal.buttons as button (button.id)}
-              <button class="btn" onclick={() => answerChoice(button.id)}
-                ><span class="marquee" use:marquee={t(button.labelKey)}
-                  ><span>{t(button.labelKey)}</span></span
-                ></button
-              >
+              <button class="btn" onclick={() => answerChoice(button.id)}>
+                <span class="marquee" use:marquee={t(button.labelKey)}>
+                  <span>{t(button.labelKey)}</span>
+                </span>
+              </button>
             {/each}
           </div>
         </div>
@@ -831,10 +832,11 @@
             role="tab"
             aria-selected={shownTab === tab}
             onclick={() => (editorTab = tab)}
-            ><span class="marquee" use:marquee={t(EDITOR_TAB_KEYS[tab])}
-              ><span>{t(EDITOR_TAB_KEYS[tab])}</span></span
-            ></button
           >
+            <span class="marquee" use:marquee={t(EDITOR_TAB_KEYS[tab])}>
+              <span>{t(EDITOR_TAB_KEYS[tab])}</span>
+            </span>
+          </button>
         {/each}
       </div>
     {/if}
@@ -858,10 +860,11 @@
                   role="option"
                   aria-selected={settingsState.themeId === th.id}
                   onclick={() => selectTheme(th.id)}
-                  ><span class="marquee" use:marquee={th.name}
-                    ><span>{th.name}</span></span
-                  ></button
                 >
+                  <span class="marquee" use:marquee={th.name}>
+                    <span>{th.name}</span>
+                  </span>
+                </button>
               {/each}
             {/if}
             {#if themeRegistry.light().length > 0}
@@ -875,19 +878,20 @@
                   role="option"
                   aria-selected={settingsState.themeId === th.id}
                   onclick={() => selectTheme(th.id)}
-                  ><span class="marquee" use:marquee={th.name}
-                    ><span>{th.name}</span></span
-                  ></button
                 >
+                  <span class="marquee" use:marquee={th.name}>
+                    <span>{th.name}</span>
+                  </span>
+                </button>
               {/each}
             {/if}
           </div>
           <div class="theme-actions">
-            <button class="btn" onclick={() => void importTheme()}
-              ><span class="marquee" use:marquee={t('settings.theme.import')}
-                ><span>{t('settings.theme.import')}</span></span
-              ></button
-            >
+            <button class="btn" onclick={() => void importTheme()}>
+              <span class="marquee" use:marquee={t('settings.theme.import')}>
+                <span>{t('settings.theme.import')}</span>
+              </span>
+            </button>
           </div>
           {#if importError !== ''}
             <span class="error">{importError}</span>
@@ -914,42 +918,48 @@
             {@const theme = selectedTheme}
             <div class="theme-editor">
               <div class="theme-editor-actions">
-                <button class="btn" onclick={() => void exportTheme()}
-                  ><span
+                <button class="btn" onclick={() => void exportTheme()}>
+                  <span
                     class="marquee"
                     use:marquee={t('settings.theme.export')}
-                    ><span>{t('settings.theme.export')}</span></span
-                  ></button
-                >
+                  >
+                    <span>{t('settings.theme.export')}</span>
+                  </span>
+                </button>
                 {#if selectedIsDefault}
                   <button
                     class="btn"
                     disabled={!selectedModified}
                     onclick={() => void resetSelected()}
-                    ><span
+                  >
+                    <span
                       class="marquee"
                       use:marquee={t('settings.theme.reset')}
-                      ><span>{t('settings.theme.reset')}</span></span
-                    ></button
-                  >
+                    >
+                      <span>{t('settings.theme.reset')}</span>
+                    </span>
+                  </button>
                 {/if}
                 <button
                   class="btn"
                   disabled={themeRegistry.themes.length <= 1}
                   onclick={() => void deleteSelected()}
-                  ><span
+                >
+                  <span
                     class="marquee"
                     use:marquee={t('settings.theme.delete')}
-                    ><span>{t('settings.theme.delete')}</span></span
-                  ></button
-                >
-                <button class="btn" onclick={openSaveAs}
-                  ><span
+                  >
+                    <span>{t('settings.theme.delete')}</span>
+                  </span>
+                </button>
+                <button class="btn" onclick={openSaveAs}>
+                  <span
                     class="marquee"
                     use:marquee={t('settings.theme.saveAsNew')}
-                    ><span>{t('settings.theme.saveAsNew')}</span></span
-                  ></button
-                >
+                  >
+                    <span>{t('settings.theme.saveAsNew')}</span>
+                  </span>
+                </button>
               </div>
               {#if importError !== ''}
                 <span class="error">{importError}</span>
@@ -1001,19 +1011,20 @@
               use:autofocus
             />
             <div class="modal-actions">
-              <button class="btn" onclick={cancelSaveAs}
-                ><span class="marquee" use:marquee={t('common.cancel')}
-                  ><span>{t('common.cancel')}</span></span
-                ></button
-              >
+              <button class="btn" onclick={cancelSaveAs}>
+                <span class="marquee" use:marquee={t('common.cancel')}>
+                  <span>{t('common.cancel')}</span>
+                </span>
+              </button>
               <button
                 class="btn"
                 disabled={newThemeName.trim() === ''}
                 onclick={() => void confirmSaveAs()}
-                ><span class="marquee" use:marquee={t('common.save')}
-                  ><span>{t('common.save')}</span></span
-                ></button
               >
+                <span class="marquee" use:marquee={t('common.save')}>
+                  <span>{t('common.save')}</span>
+                </span>
+              </button>
             </div>
           </div>
         </div>
@@ -1022,15 +1033,15 @@
       <div class="field">
         <span class="field-label">{t('settings.sticky.defaultSize')}</span>
         <div class="size-row">
-          <span class="size-value"
-            >{Math.round(settingsState.defaultStickyWidth)} ×
-            {Math.round(settingsState.defaultStickyHeight)}</span
-          >
-          <button class="btn" onclick={() => settingsState.resetStickySize()}
-            ><span class="marquee" use:marquee={t('settings.sticky.resetSize')}
-              ><span>{t('settings.sticky.resetSize')}</span></span
-            ></button
-          >
+          <span class="size-value">
+            {Math.round(settingsState.defaultStickyWidth)} ×
+            {Math.round(settingsState.defaultStickyHeight)}
+          </span>
+          <button class="btn" onclick={() => settingsState.resetStickySize()}>
+            <span class="marquee" use:marquee={t('settings.sticky.resetSize')}>
+              <span>{t('settings.sticky.resetSize')}</span>
+            </span>
+          </button>
         </div>
       </div>
     {:else if section === 'shortcuts'}
@@ -1039,14 +1050,16 @@
         <button
           class="btn"
           onclick={() => changeShortcut('', 'reset_all_shortcuts', {})}
-          ><span class="marquee" use:marquee={t('settings.shortcuts.resetAll')}
-            ><span>{t('settings.shortcuts.resetAll')}</span></span
-          ></button
         >
+          <span class="marquee" use:marquee={t('settings.shortcuts.resetAll')}>
+            <span>{t('settings.shortcuts.resetAll')}</span>
+          </span>
+        </button>
       </div>
       {#if notice !== null && notice.id === ''}
-        <span class="error">{t(notice.message.key, notice.message.params)}</span
-        >
+        <span class="error">
+          {t(notice.message.key, notice.message.params)}
+        </span>
       {/if}
       {#each shortcutGroups.sections as group (group.section)}
         <section class="shortcut-group">
@@ -1070,9 +1083,9 @@
                   onclick={(e) => e.currentTarget.focus()}
                   onkeydown={(e) => onRecorderKeydown(e, row)}
                 >
-                  <span class="marquee" use:marquee={recorderText(row)}
-                    ><span>{recorderText(row)}</span></span
-                  >
+                  <span class="marquee" use:marquee={recorderText(row)}>
+                    <span>{recorderText(row)}</span>
+                  </span>
                 </button>
                 <button
                   class="btn"
@@ -1082,32 +1095,36 @@
                       id: row.id,
                       accel: null,
                     })}
-                  ><span
+                >
+                  <span
                     class="marquee"
                     use:marquee={t('settings.shortcuts.clear')}
-                    ><span>{t('settings.shortcuts.clear')}</span></span
-                  ></button
-                >
+                  >
+                    <span>{t('settings.shortcuts.clear')}</span>
+                  </span>
+                </button>
                 <button
                   class="btn"
                   disabled={row.accelerator === row.default}
                   onclick={() =>
                     changeShortcut(row.id, 'reset_shortcut', { id: row.id })}
-                  ><span
+                >
+                  <span
                     class="marquee"
                     use:marquee={t('settings.shortcuts.reset')}
-                    ><span>{t('settings.shortcuts.reset')}</span></span
-                  ></button
-                >
+                  >
+                    <span>{t('settings.shortcuts.reset')}</span>
+                  </span>
+                </button>
               {:else}
                 <span class="shortcut-keys">{keysText(row)}</span>
                 <span class="badge">{t('settings.shortcuts.system')}</span>
               {/if}
             </div>
             {#if notice !== null && notice.id === row.id}
-              <span class="error"
-                >{t(notice.message.key, notice.message.params)}</span
-              >
+              <span class="error">
+                {t(notice.message.key, notice.message.params)}
+              </span>
             {:else if recordingId === row.id}
               <span class="hint">{t('settings.sticky.recordCancelHint')}</span>
             {/if}
@@ -1120,12 +1137,15 @@
           aria-expanded={otherExpanded}
           onclick={() => (otherExpanded = !otherExpanded)}
         >
-          <span class="chevron" aria-hidden="true"
-            >{otherExpanded ? '▾' : '▸'}</span
+          <span class="chevron" aria-hidden="true">
+            {otherExpanded ? '▾' : '▸'}
+          </span>
+          <span
+            class="marquee"
+            use:marquee={t('settings.shortcuts.otherGroup')}
           >
-          <span class="marquee" use:marquee={t('settings.shortcuts.otherGroup')}
-            ><span>{t('settings.shortcuts.otherGroup')}</span></span
-          >
+            <span>{t('settings.shortcuts.otherGroup')}</span>
+          </span>
         </button>
         {#each shownOtherGroups(shortcutGroups.otherGroups, otherExpanded) as group (group.heading)}
           <h2 class="group-title">{group.section}</h2>
@@ -1217,13 +1237,13 @@
             use:autofocus
           >
             {#if hostFonts !== null && pickableFonts.length === 0}
-              <option value="" disabled
-                >{t('settings.editor.fontNoneFound')}</option
-              >
+              <option value="" disabled>
+                {t('settings.editor.fontNoneFound')}
+              </option>
             {:else}
-              <option value=""
-                >{t('settings.editor.fontPickPlaceholder')}</option
-              >
+              <option value="">
+                {t('settings.editor.fontPickPlaceholder')}
+              </option>
               {#each pickableFonts as family (family)}
                 <option value={family}>{family}</option>
               {/each}
@@ -1263,8 +1283,9 @@
         </div>
       </div>
       <div class="field">
-        <span class="field-label">{t('settings.editor.defaultLineEnding')}</span
-        >
+        <span class="field-label">
+          {t('settings.editor.defaultLineEnding')}
+        </span>
         <select
           class="select"
           value={settingsState.defaultLineEnding}
@@ -1301,10 +1322,11 @@
               class="segment"
               class:active={settingsState.interfaceMode === mode.id}
               onclick={() => void settingsState.setInterfaceMode(mode.id)}
-              ><span class="marquee" use:marquee={t(mode.key)}
-                ><span>{t(mode.key)}</span></span
-              ></button
             >
+              <span class="marquee" use:marquee={t(mode.key)}>
+                <span>{t(mode.key)}</span>
+              </span>
+            </button>
           {/each}
         </div>
       </div>
@@ -1320,27 +1342,31 @@
       </label>
 
       <div class="field">
-        <span class="field-label">{t('settings.general.snapshotLocation')}</span
-        >
+        <span class="field-label">
+          {t('settings.general.snapshotLocation')}
+        </span>
         <span class="hint">{settingsState.resolvedSnapshotDir}</span>
         <div class="snapshot-actions">
-          <button class="btn" onclick={() => void chooseSnapshotDir()}
-            ><span
+          <button class="btn" onclick={() => void chooseSnapshotDir()}>
+            <span
               class="marquee"
               use:marquee={t('settings.general.snapshotChoose')}
-              ><span>{t('settings.general.snapshotChoose')}</span></span
-            ></button
-          >
+            >
+              <span>{t('settings.general.snapshotChoose')}</span>
+            </span>
+          </button>
           <button
             class="btn"
             disabled={settingsState.snapshotDir === null}
             onclick={() => void resetSnapshotDir()}
-            ><span
+          >
+            <span
               class="marquee"
               use:marquee={t('settings.general.snapshotReset')}
-              ><span>{t('settings.general.snapshotReset')}</span></span
-            ></button
-          >
+            >
+              <span>{t('settings.general.snapshotReset')}</span>
+            </span>
+          </button>
         </div>
         {#if snapshotDirError !== ''}
           <span class="error">{snapshotDirError}</span>
@@ -1360,9 +1386,9 @@
             settingsState.setOpenTarget(e.currentTarget.value as OpenTarget)}
         >
           <option value="tab">{t('settings.general.openTargetTab')}</option>
-          <option value="window"
-            >{t('settings.general.openTargetWindow')}</option
-          >
+          <option value="window">
+            {t('settings.general.openTargetWindow')}
+          </option>
         </select>
       </div>
 
@@ -1418,12 +1444,14 @@
           <button
             class="btn default-apps-action"
             onclick={() => void invoke('open_default_apps_page')}
-            ><span
+          >
+            <span
               class="marquee"
               use:marquee={t('settings.general.defaultAppsOpen')}
-              ><span>{t('settings.general.defaultAppsOpen')}</span></span
-            ></button
-          >
+            >
+              <span>{t('settings.general.defaultAppsOpen')}</span>
+            </span>
+          </button>
         </div>
       {/if}
 
@@ -1438,20 +1466,22 @@
                 e.currentTarget.value as LargeOpenMode,
               )}
           >
-            <option value="ask">{t('settings.general.largeOpenModeAsk')}</option
-            >
-            <option value="view"
-              >{t('settings.general.largeOpenModeView')}</option
-            >
-            <option value="edit"
-              >{t('settings.general.largeOpenModeEdit')}</option
-            >
+            <option value="ask">
+              {t('settings.general.largeOpenModeAsk')}
+            </option>
+            <option value="view">
+              {t('settings.general.largeOpenModeView')}
+            </option>
+            <option value="edit">
+              {t('settings.general.largeOpenModeEdit')}
+            </option>
           </select>
         </div>
 
         <div class="field">
-          <span class="field-label">{t('settings.general.largeSelectAll')}</span
-          >
+          <span class="field-label">
+            {t('settings.general.largeSelectAll')}
+          </span>
           <select
             class="select"
             value={settingsState.largeSelectAll}
@@ -1460,12 +1490,12 @@
                 e.currentTarget.value as LargeSelectAll,
               )}
           >
-            <option value="visible"
-              >{t('settings.general.largeSelectAllVisible')}</option
-            >
-            <option value="file"
-              >{t('settings.general.largeSelectAllFile')}</option
-            >
+            <option value="visible">
+              {t('settings.general.largeSelectAllVisible')}
+            </option>
+            <option value="file">
+              {t('settings.general.largeSelectAllFile')}
+            </option>
           </select>
         </div>
       {/if}
@@ -1486,10 +1516,11 @@
               role="option"
               aria-selected={settingsState.language === 'system'}
               onclick={() => void selectLanguage('system')}
-              ><span class="marquee" use:marquee={t('settings.language.system')}
-                ><span>{t('settings.language.system')}</span></span
-              ></button
             >
+              <span class="marquee" use:marquee={t('settings.language.system')}>
+                <span>{t('settings.language.system')}</span>
+              </span>
+            </button>
             {#each BUILTIN_IDS as id (id)}
               <button
                 class="theme-option"
@@ -1498,11 +1529,13 @@
                 aria-selected={settingsState.language === id}
                 onclick={() => void selectLanguage(id)}
               >
-                <span class="marquee" use:marquee={localeLabel(id)}
-                  ><span>{localeLabel(id)}</span></span
-                >{#if langDirty && editingId === id}<span class="dirty-dot"
-                    >•</span
-                  >{/if}
+                <span class="marquee" use:marquee={localeLabel(id)}>
+                  <span>{localeLabel(id)}</span>
+                </span>{#if langDirty && editingId === id}<span
+                    class="dirty-dot"
+                  >
+                    •
+                  </span>{/if}
               </button>
             {/each}
             {#if dataLocales.length > 0}
@@ -1515,11 +1548,13 @@
                   aria-selected={settingsState.language === loc.id}
                   onclick={() => void selectLanguage(loc.id)}
                 >
-                  <span class="marquee" use:marquee={loc.label}
-                    ><span>{loc.label}</span></span
-                  >{#if langDirty && editingId === loc.id}<span
-                      class="dirty-dot">•</span
-                    >{/if}
+                  <span class="marquee" use:marquee={loc.label}>
+                    <span>{loc.label}</span>
+                  </span>{#if langDirty && editingId === loc.id}<span
+                      class="dirty-dot"
+                    >
+                      •
+                    </span>{/if}
                 </button>
               {/each}
             {/if}
@@ -1527,25 +1562,28 @@
           {#if ui.localeImport || ui.localeDelete}
             <div class="theme-actions">
               {#if ui.localeImport}
-                <button class="btn" onclick={() => void importLocale()}
-                  ><span
+                <button class="btn" onclick={() => void importLocale()}>
+                  <span
                     class="marquee"
                     use:marquee={t('settings.language.import')}
-                    ><span>{t('settings.language.import')}</span></span
-                  ></button
-                >
+                  >
+                    <span>{t('settings.language.import')}</span>
+                  </span>
+                </button>
               {/if}
               {#if ui.localeDelete}
                 <button
                   class="btn"
                   disabled={!canDeleteSelected}
                   onclick={() => void deleteLocale()}
-                  ><span
+                >
+                  <span
                     class="marquee"
                     use:marquee={t('settings.language.delete')}
-                    ><span>{t('settings.language.delete')}</span></span
-                  ></button
-                >
+                  >
+                    <span>{t('settings.language.delete')}</span>
+                  </span>
+                </button>
               {/if}
             </div>
           {/if}
