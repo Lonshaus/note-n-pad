@@ -6,7 +6,7 @@ updates:
     directory: '/'
     schedule:
       interval: 'cron'
-      cronjob: '0 0 * * 6'
+      cronjob: '0 0 * * 4'
       timezone: 'Asia/Tokyo'
     # svelte-check fails under TypeScript 7. Drop this once it supports 7.
     ignore:
@@ -18,7 +18,7 @@ updates:
     directory: '/src-tauri'
     schedule:
       interval: 'cron'
-      cronjob: '0 0 * * 6'
+      cronjob: '0 0 * * 5'
       timezone: 'Asia/Tokyo'
 
   # dtolnay/rust-toolchain is pinned to a branch, so Dependabot leaves it
@@ -27,5 +27,5 @@ updates:
     directory: '/'
     schedule:
       interval: 'cron'
-      cronjob: '0 0 * * 6'
+      cronjob: '0 0 * * 4'
       timezone: 'Asia/Tokyo'
