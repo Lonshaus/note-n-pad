@@ -52,8 +52,10 @@
       aria-expanded={open}
       onclick={() => {
         open = !open;
-      }}>{open ? '▾' : '▸'}</button
+      }}
     >
+      {open ? '▾' : '▸'}
+    </button>
   {:else}
     <span class="twisty spacer"></span>
   {/if}

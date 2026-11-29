@@ -122,13 +122,13 @@
       <span class="item badge">{t('status.view')}</span>
       <span class="item">{formatFileSize(large.size)}</span>
       {#if large.indexing}
-        <span class="item"
-          >{t('status.indexing', { count: large.indexedLines })}</span
-        >
+        <span class="item">
+          {t('status.indexing', { count: large.indexedLines })}
+        </span>
       {:else if large.totalLines !== null}
-        <span class="item"
-          >{t('status.lines', { count: large.totalLines })}</span
-        >
+        <span class="item">
+          {t('status.lines', { count: large.totalLines })}
+        </span>
       {/if}
       {#if large.readFailed}
         <!-- Blank lines are all a failed read leaves behind, and an empty
@@ -162,9 +162,9 @@
   <footer class="statusbar">
     <div class="left">
       {#if fixedFormat}
-        <span class="item fixed" title={t('status.lineEnding')}
-          >{lineEnding}</span
-        >
+        <span class="item fixed" title={t('status.lineEnding')}>
+          {lineEnding}
+        </span>
       {:else}
         <select
           class="item lang"
@@ -251,8 +251,9 @@
               value={option.mode}
               disabled={option.disabledReason !== null}
               title={option.disabledReason ?? ''}
-              >{modeLabel(option.mode)}</option
             >
+              {modeLabel(option.mode)}
+            </option>
           {/each}
         </select>
       {/if}

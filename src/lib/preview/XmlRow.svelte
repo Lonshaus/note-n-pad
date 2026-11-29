@@ -24,9 +24,9 @@
 
 <div class="row" style="padding-left: {depth * 1.1}rem">
   {#if container}
-    <button class="twisty" aria-expanded={open} onclick={ontoggle}
-      >{open ? '▾' : '▸'}</button
-    >
+    <button class="twisty" aria-expanded={open} onclick={ontoggle}>
+      {open ? '▾' : '▸'}
+    </button>
   {:else}
     <span class="twisty spacer"></span>
   {/if}
@@ -36,8 +36,10 @@
     <span class="tag {node.kind}">{xmlNodeLabel(node)}</span>
     {#each node.attributes as attr (attr.name)}
       <span class="attr-name">{attr.name}</span><span class="eq">=</span><span
-        class="attr-value">"{attr.value}"</span
+        class="attr-value"
       >
+        "{attr.value}"
+      </span>
     {/each}
     {#if node.kind === 'comment' || node.kind === 'cdata' || node.kind === 'instruction'}
       <span class="text">{node.value}</span>

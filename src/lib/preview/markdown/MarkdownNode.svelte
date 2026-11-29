@@ -72,20 +72,15 @@
 <!-- Every branch below writes text into an element this file created. Nothing
      is interpolated as markup, so a document containing `<script>` or an
      `onerror=` attribute shows those characters and does nothing. -->
-{#if node.kind === 'text'}{node.text}{:else if node.kind === 'strong'}<strong
-    >{#each node.children as child, i (i)}<MarkdownNode
-        node={child}
-      />{/each}</strong
-  >{:else if node.kind === 'emphasis'}<em
-    >{#each node.children as child, i (i)}<MarkdownNode
-        node={child}
-      />{/each}</em
-  >{:else if node.kind === 'strike'}<del
-    >{#each node.children as child, i (i)}<MarkdownNode
-        node={child}
-      />{/each}</del
-  >{:else if node.kind === 'code'}<code class="inline">{node.text}</code
-  >{:else if node.kind === 'heading'}
+{#if node.kind === 'text'}{node.text}{:else if node.kind === 'strong'}<strong>
+    {#each node.children as child, i (i)}<MarkdownNode node={child} />{/each}
+  </strong>{:else if node.kind === 'emphasis'}<em>
+    {#each node.children as child, i (i)}<MarkdownNode node={child} />{/each}
+  </em>{:else if node.kind === 'strike'}<del>
+    {#each node.children as child, i (i)}<MarkdownNode node={child} />{/each}
+  </del>{:else if node.kind === 'code'}<code class="inline">
+    {node.text}
+  </code>{:else if node.kind === 'heading'}
   <div class="heading h{node.level}" role="heading" aria-level={node.level}>
     {#each node.children as child, i (i)}<MarkdownNode node={child} />{/each}
   </div>
@@ -108,11 +103,11 @@
         {:else}
           <span class="marker">•</span>
         {/if}
-        <span class="item-body"
-          >{#each item.children as child, j (j)}<MarkdownNode
+        <span class="item-body">
+          {#each item.children as child, j (j)}<MarkdownNode
               node={child}
-            />{/each}</span
-        >
+            />{/each}
+        </span>
       </li>
     {/each}
   </ul>
@@ -123,11 +118,9 @@
     <thead>
       <tr>
         {#each node.header as cell, i (i)}
-          <th
-            >{#each cell as child, j (j)}<MarkdownNode
-                node={child}
-              />{/each}</th
-          >
+          <th>
+            {#each cell as child, j (j)}<MarkdownNode node={child} />{/each}
+          </th>
         {/each}
       </tr>
     </thead>
@@ -135,11 +128,9 @@
       {#each node.rows as row, r (r)}
         <tr>
           {#each row as cell, c (c)}
-            <td
-              >{#each cell as child, j (j)}<MarkdownNode
-                  node={child}
-                />{/each}</td
-            >
+            <td>
+              {#each cell as child, j (j)}<MarkdownNode node={child} />{/each}
+            </td>
           {/each}
         </tr>
       {/each}
@@ -156,19 +147,15 @@
     <!-- href only so it reads and hovers like a link; the click is handled
          here and the webview never follows it. A `javascript:` or `file:`
          destination is `blocked` and never reaches an href at all. -->
-    <a href={node.dest} onclick={openLink}
-      >{#each node.children as child, i (i)}<MarkdownNode
-          node={child}
-        />{/each}</a
-    >
+    <a href={node.dest} onclick={openLink}>
+      {#each node.children as child, i (i)}<MarkdownNode node={child} />{/each}
+    </a>
   {:else}
     <!-- Setting off, no document folder, an anchor naming no heading, or a
          scheme nothing may act on. -->
-    <span
-      >{#each node.children as child, i (i)}<MarkdownNode
-          node={child}
-        />{/each}</span
-    >
+    <span>
+      {#each node.children as child, i (i)}<MarkdownNode node={child} />{/each}
+    </span>
   {/if}
 {:else if node.kind === 'image'}
   {#if showImage}
