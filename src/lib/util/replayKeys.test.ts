@@ -18,6 +18,7 @@ import {
   blockedWhilePending,
   chordReplaysAtEdge,
   commandChain,
+  composingInWindow,
   copiedRange,
   coreKeyBindings,
   decideKey,
@@ -38,6 +39,7 @@ import {
   replayWanted,
   settledState,
   swapEndAction,
+  undoStart,
   type AltGrTable,
   type ReplayItemKind,
   type KeyLayers,
@@ -989,6 +991,7 @@ describe('drainStep', () => {
       head,
       headMapping: false,
       ready: true,
+      composing: false,
       ...over,
     });
   it('runs a caret item when the window holds the selection', () => {
@@ -1007,6 +1010,38 @@ describe('drainStep', () => {
   });
   it('waits for a pointer selection whose mapping is under way', () => {
     expect(at('select', { headMapping: true })).toBe('map');
+  });
+  it('waits at an undo or a redo while a composition no capture covers is open', () => {
+    expect(at('undo', { composing: true })).toBe('wait');
+    expect(at('redo', { composing: true })).toBe('wait');
+    expect(at('undo', { composing: true, ready: false })).toBe('wait');
+    expect(at('undo')).toBe('undo');
+    expect(at('redo')).toBe('undo');
+  });
+  it('lets a composition change the result of no other head', () => {
+    const heads: (ReplayItemKind | null)[] = [
+      null,
+      'text',
+      'key',
+      'copy',
+      'cut',
+      'clipPaste',
+      'select',
+      'slot',
+    ];
+    for (const head of heads) {
+      for (const over of [
+        {},
+        { ready: false },
+        { headMapping: true },
+        { swapping: true },
+        { holds: 1 },
+      ]) {
+        expect(at(head, { ...over, composing: true }), `${head}`).toBe(
+          at(head, { ...over, composing: false }),
+        );
+      }
+    }
   });
   it('waits at a slot, for a swap and for an undo or redo in flight', () => {
     expect(at('slot')).toBe('wait');
@@ -1228,5 +1263,85 @@ describe('isSelectAllKey', () => {
     expect(
       isSelectAllKey(key('ф', { keyCode: 65, ctrlKey: true }), 'windows'),
     ).toBe(true);
+  });
+});
+
+describe('composingInWindow', () => {
+  it('is true only for a started composition no capture covers and not given up', () => {
+    for (const started of [false, true]) {
+      for (const capturing of [false, true]) {
+        for (const givenUp of [false, true]) {
+          expect(
+            composingInWindow({ started, capturing, givenUp }),
+            `${started} ${capturing} ${givenUp}`,
+          ).toBe(started && !capturing && !givenUp);
+        }
+      }
+    }
+  });
+});
+
+describe('undoStart', () => {
+  it('queues, puts at the front or runs, for all eight states', () => {
+    for (const replayingKey of [false, true]) {
+      for (const queued of [false, true]) {
+        for (const composing of [false, true]) {
+          let expected: 'queue' | 'front' | 'run' = 'run';
+          if (!replayingKey && (queued || composing)) {
+            expected = 'queue';
+          } else if (replayingKey && composing) {
+            expected = 'front';
+          }
+          expect(
+            undoStart({ replayingKey, queued, composing }),
+            `${replayingKey} ${queued} ${composing}`,
+          ).toBe(expected);
+        }
+      }
+    }
+  });
+  it('queues behind an open composition even when input is queued, which then waits', () => {
+    expect(
+      undoStart({ replayingKey: false, queued: true, composing: true }),
+    ).toBe('queue');
+    expect(
+      drainStep({
+        swapping: false,
+        holds: 0,
+        head: 'undo',
+        headMapping: false,
+        ready: true,
+        composing: true,
+      }),
+    ).toBe('wait');
+  });
+  it('runs a composition that was given up at once, and its queued undo drains', () => {
+    const composing = composingInWindow({
+      started: true,
+      capturing: false,
+      givenUp: true,
+    });
+    expect(composing).toBe(false);
+    expect(undoStart({ replayingKey: false, queued: false, composing })).toBe(
+      'run',
+    );
+    expect(undoStart({ replayingKey: true, queued: false, composing })).toBe(
+      'run',
+    );
+    const step = (givenUp: boolean) =>
+      drainStep({
+        swapping: false,
+        holds: 0,
+        head: 'undo',
+        headMapping: false,
+        ready: true,
+        composing: composingInWindow({
+          started: true,
+          capturing: false,
+          givenUp,
+        }),
+      });
+    expect(step(true)).toBe('undo');
+    expect(step(false)).toBe('wait');
   });
 });

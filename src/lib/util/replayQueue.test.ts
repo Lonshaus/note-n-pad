@@ -230,3 +230,26 @@ describe('ReplayQueue order', () => {
     expect(queue.head).toBe(b);
   });
 });
+
+describe('ReplayQueue insertFirst', () => {
+  it('puts the item before the head and keeps the rest in order', () => {
+    const { queue } = setup();
+    const a: Item = { kind: 'text', id: 1 };
+    const b: Item = { kind: 'key', id: 2 };
+    const undo: Item = { kind: 'undo' };
+    queue.enqueue(a);
+    queue.enqueue(b);
+    queue.insertFirst(undo);
+    expect(queue.head).toBe(undo);
+    expect(queue.items).toEqual([undo, a, b]);
+    expect(queue.take()).toBe(undo);
+    expect(queue.items).toEqual([a, b]);
+  });
+  it('makes the item the head of an empty queue', () => {
+    const { queue } = setup();
+    const undo: Item = { kind: 'undo' };
+    queue.insertFirst(undo);
+    expect(queue.take()).toBe(undo);
+    expect(queue.length).toBe(0);
+  });
+});

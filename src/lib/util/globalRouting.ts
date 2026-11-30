@@ -747,6 +747,8 @@ export interface DequeueInput {
   holds: number;
   headMapping: boolean;
   ready: boolean;
+  /** A composition no capture covers is open in the window. */
+  composing: boolean;
   /** What the head key does at a caret next to a part not loaded, when it was
    *  asked (see `reachDecision`); absent: it runs. */
   decision?: ReachDecision | undefined;
@@ -793,6 +795,7 @@ export function dequeueStep(i: DequeueInput): {
           head: action.type,
           headMapping: false,
           ready: i.ready,
+          composing: i.composing,
         }),
         action,
       };
@@ -803,6 +806,7 @@ export function dequeueStep(i: DequeueInput): {
         head: i.item?.kind ?? null,
         headMapping: i.headMapping,
         ready: i.ready,
+        composing: i.composing,
       });
       // A key that would act on a part not loaded is dropped; one that must
       // read the window again first is not ready, so it swaps.
@@ -817,9 +821,9 @@ export function dequeueStep(i: DequeueInput): {
  *  and acts on its own selection `sh.sel`. A copy through a clip stops it like
  *  a whole-file operation: the read loop runs it. */
 export function shadowStep(
-  i: Omit<DequeueInput, 'swapping' | 'holds'>,
+  i: Omit<DequeueInput, 'swapping' | 'holds' | 'composing'>,
 ): ReturnType<typeof dequeueStep> {
-  const r = dequeueStep({ ...i, swapping: false, holds: 0 });
+  const r = dequeueStep({ ...i, swapping: false, holds: 0, composing: false });
   return r.step === 'clipCopy' ? { step: 'global', action: r.action } : r;
 }
 /** What the read loop of a window swap does once the action the shadow stopped
