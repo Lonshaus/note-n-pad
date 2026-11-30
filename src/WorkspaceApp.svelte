@@ -63,6 +63,20 @@
     type DropOp,
     type DropTarget,
   } from './lib/util/treeMove';
+  import {
+    afterPaste,
+    clipKey,
+    clipRenamed,
+    clipRows,
+    clipWithout,
+    dropOpOf,
+    isCut,
+    pathGone,
+    pathRenamed,
+    pathText,
+    selectionRows,
+    type TreeClip,
+  } from './lib/util/treeClipboard';
   import ConfirmModal from './lib/ConfirmModal.svelte';
   import type { NoteSnapshot } from './lib/state/stickyNote.svelte';
 
@@ -370,6 +384,8 @@
     cache.dropRoot(path);
     expanded = withoutSubtree(expanded, path);
     selectedPaths = withoutSubtree(selectedPaths, path);
+    clip = clipWithout(clip, path, caseInsensitive);
+    lastClicked = pathGone(lastClicked, path, caseInsensitive);
     touch();
     await persistProjects();
   }
@@ -389,6 +405,8 @@
     projectRoots = [];
     expanded = new Set();
     selectedPaths = new Set();
+    clip = null;
+    lastClicked = null;
     touch();
     await persistProjects();
   }
@@ -425,6 +443,7 @@
   /** Replace the selection with a single row. */
   function selectOnly(path: string): void {
     selectedPaths = new Set([path]);
+    lastClicked = path;
   }
   /** Toggle one row's membership without touching the rest (Cmd/Option-click). */
   function toggleSelected(path: string): void {
@@ -435,6 +454,7 @@
       next.add(path);
     }
     selectedPaths = next;
+    lastClicked = path;
   }
   /** Selected file rows in visible order (folder members ignored). Backs both the
    *  context-menu "open selected" gate and the actual open. */
@@ -479,6 +499,7 @@
       // least two selected files with this row among them; otherwise plain "Open".
       selectionCount: selectedFiles.length,
       targetSelected: selectedPaths.has(row.path),
+      canPaste: canPaste(),
     });
   }
   // An in-progress inline naming/rename row rendered inside the tree. `anchorPath`
@@ -529,6 +550,8 @@
       cache.renameSubtree(root, path, renamed);
       expanded = renameInSet(expanded, path, renamed);
       selectedPaths = renameInSet(selectedPaths, path, renamed);
+      clip = clipRenamed(clip, path, renamed, caseInsensitive);
+      lastClicked = pathRenamed(lastClicked, path, renamed, caseInsensitive);
       touch();
       void persistExpanded();
       refreshDir(parentOf(path));
@@ -543,6 +566,8 @@
       cache.dropSubtree(root, path);
       expanded = withoutSubtree(expanded, path);
       selectedPaths = withoutSubtree(selectedPaths, path);
+      clip = clipWithout(clip, path, caseInsensitive);
+      lastClicked = pathGone(lastClicked, path, caseInsensitive);
       touch();
       void persistExpanded();
       refreshDir(parentOf(path));
@@ -568,6 +593,16 @@
   }
   let dialogs = $state.raw<DropDialog[]>([]);
   let dropBusy = false;
+  // What Cut or Copy took, waiting for Paste.
+  let clip = $state.raw<TreeClip | null>(null);
+  // The row clicked last: where the Paste key puts the clip.
+  let lastClicked = $state<string | null>(null);
+
+  // Read at each call: `dropBusy` is a plain variable, so a derived would not
+  // follow it. Same conditions under which a drag may start.
+  function canPaste(): boolean {
+    return clip !== null && !dropBusy && dialogs.length === 0;
+  }
 
   function itemOf(row: VisibleRow): DragItem {
     return {
@@ -734,6 +769,7 @@
     items: DragItem[],
     row: VisibleRow,
     op: DropOp,
+    onDone?: (done: readonly { from: string; to: string }[]) => void,
   ): Promise<void> {
     const root = row.project;
     const folder = dropFolder(row);
@@ -765,7 +801,7 @@
         targetChildren: children,
         caseInsensitive,
       });
-      await actOn(decision, target);
+      await actOn(decision, target, onDone);
     } finally {
       dropBusy = false;
     }
@@ -774,6 +810,7 @@
   async function actOn(
     decision: DropDecision,
     target: DropTarget,
+    onDone?: (done: readonly { from: string; to: string }[]) => void,
   ): Promise<void> {
     switch (decision.kind) {
       case 'noop':
@@ -785,13 +822,13 @@
         showDialogs([failureDialog(decision.op, decision.failures, t)]);
         break;
       case 'copyNow':
-        await runDrop('copy', decision.items, target);
+        await runDrop('copy', decision.items, target, onDone);
         break;
       case 'confirmMove':
         showDialogs([
           {
             ...confirmMoveDialog(decision.items, target, t),
-            onprimary: () => runDrop('move', decision.items, target),
+            onprimary: () => runDrop('move', decision.items, target, onDone),
           },
         ]);
         break;
@@ -802,7 +839,8 @@
             ? model
             : {
                 ...model,
-                onprimary: () => runDrop(decision.op, decision.allowed, target),
+                onprimary: () =>
+                  runDrop(decision.op, decision.allowed, target, onDone),
               },
         ]);
         break;
@@ -814,6 +852,7 @@
     op: DropOp,
     items: DragItem[],
     target: DropTarget,
+    onDone?: (done: readonly { from: string; to: string }[]) => void,
   ): Promise<void> {
     dropBusy = true;
     try {
@@ -825,6 +864,18 @@
         (command, args) => invoke(command, args),
         t,
       );
+      onDone?.(outcome.done);
+      if (op === 'move') {
+        for (const move of outcome.done) {
+          clip = clipRenamed(clip, move.from, move.to, caseInsensitive);
+          lastClicked = pathRenamed(
+            lastClicked,
+            move.from,
+            move.to,
+            caseInsensitive,
+          );
+        }
+      }
       applyDropResult(
         {
           cache,
@@ -848,6 +899,57 @@
     } finally {
       dropBusy = false;
     }
+  }
+  function inTextField(el: unknown): boolean {
+    return (
+      el instanceof HTMLElement &&
+      (el instanceof HTMLInputElement ||
+        el instanceof HTMLTextAreaElement ||
+        el.isContentEditable)
+    );
+  }
+  /** Cmd/Ctrl+C, X and V on the tree, as the context menu's Copy, Cut and Paste.
+   *  A text field keeps its own clipboard. */
+  function onClipKey(e: KeyboardEvent): void {
+    const key = clipKey(e, hostOs);
+    if (
+      e.defaultPrevented ||
+      key === null ||
+      inTextField(e.target) ||
+      inTextField(document.activeElement) ||
+      inlineEdit !== null ||
+      dialogs.length > 0 ||
+      drag !== null
+    ) {
+      return;
+    }
+    // Stops the macOS Edit menu from also acting on the page.
+    e.preventDefault();
+    if (key === 'paste') {
+      const row = visibleRows.find((r) => r.path === lastClicked);
+      if (row !== undefined) {
+        void pasteInto(row);
+      }
+      return;
+    }
+    const rowsTaken = selectionRows(
+      visibleRows,
+      selectedPaths,
+      caseInsensitive,
+    );
+    if (rowsTaken.length > 0) {
+      clip = { op: key, items: rowsTaken.map(itemOf) };
+    }
+  }
+  /** Paste the clip into the folder `row` stands for (or holds). */
+  function pasteInto(row: VisibleRow): Promise<void> {
+    const pasted = clip;
+    if (pasted === null || !canPaste()) {
+      return Promise.resolve();
+    }
+    return finishDrop(pasted.items, row, dropOpOf(pasted.op), (done) => {
+      clip = afterPaste(clip, pasted, done);
+    });
   }
   // Path of a reveal that could not be carried out. The list can outlive the
   // file it names (a document whose file was deleted while the tab stayed
@@ -982,6 +1084,34 @@
         // Trash is recoverable, so no confirm dialog.
         void doTrash(p.path);
         break;
+      case 'cut':
+      case 'copy': {
+        const row = visibleRows.find((r) => r.path === p.path);
+        const rowsTaken =
+          row === undefined
+            ? []
+            : clipRows(row, visibleRows, selectedPaths, caseInsensitive);
+        if (rowsTaken.length > 0) {
+          clip = { op: action, items: rowsTaken.map(itemOf) };
+        }
+        break;
+      }
+      case 'paste': {
+        const row = visibleRows.find((r) => r.path === p.path);
+        if (row !== undefined) {
+          void pasteInto(row);
+        }
+        break;
+      }
+      case 'copy-path': {
+        const row = visibleRows.find((r) => r.path === p.path);
+        if (row !== undefined) {
+          void navigator.clipboard.writeText(
+            pathText(row, visibleRows, selectedPaths),
+          );
+        }
+        break;
+      }
       case 'show-in-finder':
         // Tree rows carry `path`; document rows carry `file_path`.
         reveal((p.path as string | undefined) ?? (p.file_path as string));
@@ -1281,7 +1411,11 @@
   });
 </script>
 
-<svelte:window ondragovercapture={onFileDragOver} ondropcapture={onFileDrop} />
+<svelte:window
+  ondragovercapture={onFileDragOver}
+  ondropcapture={onFileDrop}
+  onkeydown={onClipKey}
+/>
 <div
   class="workspace"
   class:dragging={drag !== null}
@@ -1633,6 +1767,7 @@
                 <button
                   class="row"
                   class:root={row.root}
+                  class:cut={isCut(clip, row.path, caseInsensitive)}
                   class:selected={selectedPaths.has(row.path)}
                   style="padding-left: {0.4 + row.depth * 0.85}rem;"
                   title={row.root ? row.project : undefined}
@@ -1764,6 +1899,7 @@
                 <button
                   class="row"
                   class:open={dirty !== undefined}
+                  class:cut={isCut(clip, row.path, caseInsensitive)}
                   class:selected={selectedPaths.has(row.path)}
                   style="padding-left: {0.4 + row.depth * 0.85}rem;"
                   title={row.path}
@@ -1935,6 +2071,10 @@
     overflow: hidden;
     flex-shrink: 0;
   }
+  .list .row {
+    -webkit-user-select: none;
+    user-select: none;
+  }
   .row:hover {
     background: var(--topbar-border);
   }
@@ -2103,6 +2243,9 @@
   .row.root .label {
     font-weight: 600;
   }
+  .row.cut {
+    opacity: 0.5;
+  }
   .row-remove,
   .row-add {
     flex: 0 0 auto;
@@ -2153,6 +2296,8 @@
     color: inherit;
     font: inherit;
     outline: none;
+    -webkit-user-select: text;
+    user-select: text;
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
   }
   .inline-input.error {
