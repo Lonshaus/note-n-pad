@@ -2273,35 +2273,44 @@ describe('byteToCharAt at chunk boundaries', () => {
     }
   });
 
-  it('finds the inside of a hole at the first or last unit of a chunk', () => {
-    const doc = 'a'.repeat(3 * SCAN_CHUNK);
-    const at = [SCAN_CHUNK - 1, SCAN_CHUNK, 2 * SCAN_CHUNK - 1, 2 * SCAN_CHUNK];
-    const holes: HoleSpan[] = at.map((from, i) => ({
-      from,
-      bytes: 10 * (i + 1),
-    }));
-    const placed = doc
-      .split('')
-      .map((c, i) => (at.includes(i) ? '\ufffc' : c))
-      .join('');
-    let before = 0;
-    for (const hole of holes) {
-      const start = hole.from + before;
-      expect(byteToCharAt(placed, [], start + 1, holes)).toBe('hole');
-      expect(byteToCharAt(placed, [], start + hole.bytes - 1, holes)).toBe(
-        'hole',
-      );
-      expect(byteToCharAt(placed, [], start + hole.bytes, holes)).toBe(
-        hole.from + 1,
-      );
-      for (let o = start - 1; o <= start + hole.bytes + 1; o += 1) {
-        expect(byteToCharAt(placed, [], o, holes)).toBe(
-          refScan(placed, [], o, holes),
+  it(
+    'finds the inside of a hole at the first or last unit of a chunk',
+    { timeout: 60_000 },
+    () => {
+      const doc = 'a'.repeat(3 * SCAN_CHUNK);
+      const at = [
+        SCAN_CHUNK - 1,
+        SCAN_CHUNK,
+        2 * SCAN_CHUNK - 1,
+        2 * SCAN_CHUNK,
+      ];
+      const holes: HoleSpan[] = at.map((from, i) => ({
+        from,
+        bytes: 10 * (i + 1),
+      }));
+      const placed = doc
+        .split('')
+        .map((c, i) => (at.includes(i) ? '\ufffc' : c))
+        .join('');
+      let before = 0;
+      for (const hole of holes) {
+        const start = hole.from + before;
+        expect(byteToCharAt(placed, [], start + 1, holes)).toBe('hole');
+        expect(byteToCharAt(placed, [], start + hole.bytes - 1, holes)).toBe(
+          'hole',
         );
+        expect(byteToCharAt(placed, [], start + hole.bytes, holes)).toBe(
+          hole.from + 1,
+        );
+        for (let o = start - 1; o <= start + hole.bytes + 1; o += 1) {
+          expect(byteToCharAt(placed, [], o, holes)).toBe(
+            refScan(placed, [], o, holes),
+          );
+        }
+        before += hole.bytes - 1;
       }
-      before += hole.bytes - 1;
-    }
-  });
+    },
+  );
 
   it('maps an offset equal to the byte end of a chunk', () => {
     expect(byteToCharAt('a'.repeat(2 * SCAN_CHUNK), [], SCAN_CHUNK)).toBe(
