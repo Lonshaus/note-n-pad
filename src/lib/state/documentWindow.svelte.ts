@@ -807,19 +807,75 @@ export class DocumentWindowState {
   /** Set while an over-threshold file awaits the open-mode confirm. The window
    *  shows the confirm modal; resolving it opens the view, the editor, or
    *  nothing (cancel). */
-  pendingLargeOpen = $state<{ path: string; size: number } | null>(null);
+  #pendingLargeOpen = $state<{ path: string; size: number } | null>(null);
+  get pendingLargeOpen(): { path: string; size: number } | null {
+    return this.#pendingLargeOpen;
+  }
+  set pendingLargeOpen(value: { path: string; size: number } | null) {
+    this.#pendingLargeOpen = value;
+    this.notifySettled();
+  }
   /** Set while a freshly opened file with an over-threshold line awaits the
    *  open-mode confirm. Carries the path and whether the "format" choice
    *  applies (the content beautifies as JSON). The loaded tab itself is staged
    *  off the reactive graph in `pendingLongLineTab` (it holds a large rope). */
-  pendingLongLineOpen = $state<{
+  #pendingLongLineOpen = $state<{
     path: string;
     formatAvailable: boolean;
   } | null>(null);
+  get pendingLongLineOpen(): {
+    path: string;
+    formatAvailable: boolean;
+  } | null {
+    return this.#pendingLongLineOpen;
+  }
+  set pendingLongLineOpen(
+    value: { path: string; formatAvailable: boolean } | null,
+  ) {
+    this.#pendingLongLineOpen = value;
+    this.notifySettled();
+  }
   /** Path of a fresh open that could not be read — deleted, unreadable, or
    *  named in bytes this side cannot address. Reported rather than opened as a
    *  blank tab, which would save over a path the user never chose. */
-  openFailed = $state<string | null>(null);
+  #openFailed = $state<string | null>(null);
+  get openFailed(): string | null {
+    return this.#openFailed;
+  }
+  set openFailed(value: string | null) {
+    this.#openFailed = value;
+    this.notifySettled();
+  }
+  /** Resolvers of `openSettled`, called once no confirm or report is up. */
+  private settledWaiters: (() => void)[] = [];
+  private notifySettled(): void {
+    if (
+      this.#pendingLargeOpen !== null ||
+      this.#pendingLongLineOpen !== null ||
+      this.#openFailed !== null
+    ) {
+      return;
+    }
+    const waiters = this.settledWaiters;
+    this.settledWaiters = [];
+    for (const resolve of waiters) {
+      resolve();
+    }
+  }
+  /** Resolves once no large-file confirm, long-line confirm or failed-open
+   *  report is up; at once when none is. */
+  openSettled(): Promise<void> {
+    if (
+      this.#pendingLargeOpen === null &&
+      this.#pendingLongLineOpen === null &&
+      this.#openFailed === null
+    ) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      this.settledWaiters.push(resolve);
+    });
+  }
   /** A discard of a tab's changes that failed: the tab's name and the error. The
    *  tab is left as it was. */
   discardFailed = $state<{ name: string; error: string } | null>(null);
@@ -1865,9 +1921,15 @@ export class DocumentWindowState {
   /** What each tab's editor starts from when it is built, by tab id: set when a
    *  tab arrives, taken by the editor, deleted with a tab that goes first. */
   pendingSeeds = new Map<string, Seed>();
+  /** Queued items `announceReady` has not started opening. */
+  queuedLeft = $state(0);
   /** Whether the window has no tab and none on its way in. */
   get isEmpty(): boolean {
-    return this.tabs.length === 0 && this.incoming.size === 0;
+    return (
+      this.tabs.length === 0 &&
+      this.incoming.size === 0 &&
+      this.queuedLeft === 0
+    );
   }
   /** The editor built the state of tab `id` from a seed: its document is the
    *  tab's text from now on. When the tab was clean it shares that one rope with

@@ -44,6 +44,50 @@ export function shouldCollapseEmptyWindow(
     !openFailed
   );
 }
+/** Open `items` one after another. Before each one `settled` is awaited, so a
+ *  confirm or message an earlier item left up is answered first. `left`
+ *  reports how many items have not started: it is `items.length - k` while
+ *  item k waits and `items.length - k - 1` while it opens, and ends at 0 even
+ *  when `open` throws. `open` handles its own failures. */
+export async function drainQueued<T>(
+  items: T[],
+  open: (item: T) => Promise<void>,
+  settled: () => Promise<void>,
+  left: (n: number) => void,
+): Promise<void> {
+  left(items.length);
+  try {
+    for (const [k, item] of items.entries()) {
+      await settled();
+      left(items.length - k - 1);
+      await open(item);
+    }
+  } finally {
+    left(0);
+  }
+}
+/** Whether a window that was opened empty for picked files ended with nothing
+ *  to show: files were queued for it, nothing else was, it has no initial path
+ *  and no tab, and no confirm or failed-open report is up. */
+export function pickedWindowEmpty(
+  queuedPaths: number,
+  queuedOther: number,
+  hasInitialPath: boolean,
+  tabCount: number,
+  pendingLargeOpen: boolean,
+  pendingLongLineOpen: boolean,
+  openFailed: boolean,
+): boolean {
+  return (
+    queuedPaths > 0 &&
+    queuedOther === 0 &&
+    !hasInitialPath &&
+    tabCount === 0 &&
+    !pendingLargeOpen &&
+    !pendingLongLineOpen &&
+    !openFailed
+  );
+}
 /** The workspace list's label for a document tab, in the UI language. A record
  *  of a range tab an earlier version stored (its file lives in `range_source`)
  *  reads "{name} (lines X–Y)" until it is restored; a record without the stored

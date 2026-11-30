@@ -3380,6 +3380,19 @@ describe('an open does not take the screen while holdActive says so', () => {
     });
   });
 
+  it('openSettled resolves when an open for another path clears a failed-open report', async () => {
+    w.openFailed = '/tmp/gone.txt';
+    let resolved = false;
+    void w.openSettled().then(() => {
+      resolved = true;
+    });
+    await settle();
+    expect(resolved).toBe(false);
+    await w.openTab('/tmp/other.txt');
+    await settle();
+    expect(resolved).toBe(true);
+  });
+
   it('shows the first tab of an empty window even while held', async () => {
     w.tabs.length = 0;
     hold = true;
@@ -3626,5 +3639,69 @@ describe('an open does not take the screen while holdActive says so', () => {
       expect(unlock).toHaveBeenCalledTimes(1);
       expect(priv().unlockWhenShown.size).toBe(0);
     });
+  });
+});
+
+describe('openSettled and isEmpty', () => {
+  let w: DocumentWindowState;
+  const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+  /** Whether `p` is still pending after the event loop has turned. */
+  async function stillPending(p: Promise<void>): Promise<boolean> {
+    let done = false;
+    void p.then(() => {
+      done = true;
+    });
+    await settle();
+    return !done;
+  }
+
+  beforeEach(() => {
+    w = new DocumentWindowState();
+  });
+
+  it('resolves at once with nothing pending', async () => {
+    expect(await stillPending(w.openSettled())).toBe(false);
+  });
+
+  it('waits for the large-file confirm to be cancelled', async () => {
+    w.pendingLargeOpen = { path: '/tmp/big.log', size: 1 };
+    const settled = w.openSettled();
+    expect(await stillPending(settled)).toBe(true);
+    w.cancelLargeOpen();
+    await settled;
+  });
+
+  it('waits for the long-line confirm to be cancelled', async () => {
+    w.pendingLongLineOpen = { path: '/tmp/long.txt', formatAvailable: false };
+    const settled = w.openSettled();
+    expect(await stillPending(settled)).toBe(true);
+    w.cancelLongLineOpen();
+    await settled;
+  });
+
+  it('waits for the failed-open report to be closed', async () => {
+    w.openFailed = '/tmp/gone.txt';
+    const settled = w.openSettled();
+    expect(await stillPending(settled)).toBe(true);
+    w.dismissOpenFailed();
+    await settled;
+  });
+
+  it('waits until both are cleared when two are set', async () => {
+    w.pendingLargeOpen = { path: '/tmp/big.log', size: 1 };
+    w.openFailed = '/tmp/gone.txt';
+    const settled = w.openSettled();
+    w.cancelLargeOpen();
+    expect(await stillPending(settled)).toBe(true);
+    w.dismissOpenFailed();
+    await settled;
+  });
+
+  it('is not empty while queued items have not started', () => {
+    expect(w.isEmpty).toBe(true);
+    w.queuedLeft = 2;
+    expect(w.isEmpty).toBe(false);
+    w.queuedLeft = 0;
+    expect(w.isEmpty).toBe(true);
   });
 });
