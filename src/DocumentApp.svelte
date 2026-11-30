@@ -49,7 +49,9 @@
   import { editionUi } from './lib/util/editionUi';
   import { resolveLanguageId } from './lib/highlight/languages';
   import {
+    drainQueued,
     parseInitialTab,
+    pickedWindowEmpty,
     shouldCollapseEmptyWindow,
   } from './lib/util/openDocuments';
   import { ENCODINGS } from './lib/util/text';
@@ -157,6 +159,7 @@
     type TearOffEndPayload,
     type TearOffTarget,
     type TransferEventPayload,
+    type QueuedItem,
     type WindowReady,
   } from './lib/util/tabTransferWire';
   import type { PasteLock } from './lib/util/pasteLock';
@@ -1965,10 +1968,10 @@
       const ready = await invoke<WindowReady>('doc_window_ready', {
         label: win.label,
       });
-      for (const item of ready.queued) {
+      const openQueued = async (item: QueuedItem): Promise<void> => {
         if (item.kind === 'handoff') {
           await openHandoff(item.value);
-          continue;
+          return;
         }
         if (item.kind === QUEUED_TRANSFER) {
           // The tab a tear-off was made for is the one the role lets through.
@@ -1976,11 +1979,37 @@
             documentWindow.tearOffFirst = item.value;
           }
           await incomingTransfers.take(item.value);
-          continue;
+          return;
         }
         await documentWindow.openTab(item.value).catch((err: unknown) => {
           console.error('opening a queued file failed', err);
         });
+      };
+      // Each item waits for the confirm or message the one before it left up.
+      await drainQueued(
+        ready.queued,
+        openQueued,
+        () => documentWindow.openSettled(),
+        (n) => {
+          documentWindow.queuedLeft = n;
+        },
+      );
+      const queuedPaths = ready.queued.filter(
+        (item) => item.kind === 'path',
+      ).length;
+      if (
+        pickedWindowEmpty(
+          queuedPaths,
+          ready.queued.length - queuedPaths,
+          initialPath !== null,
+          documentWindow.tabs.length,
+          documentWindow.pendingLargeOpen !== null,
+          documentWindow.pendingLongLineOpen !== null,
+          documentWindow.openFailed !== null ||
+            documentWindow.restoreUnreadable.length > 0,
+        )
+      ) {
+        void collapseWindow();
       }
       // The role ended before this page could hear of it: it ends now, with the
       // tab in, and the window is shown as the core decided.

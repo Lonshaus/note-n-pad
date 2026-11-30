@@ -4,8 +4,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   docLabel,
+  drainQueued,
   groupOpenDocuments,
   parseInitialTab,
+  pickedWindowEmpty,
   resolveTabPosition,
   shouldCollapseEmptyWindow,
 } from './openDocuments';
@@ -213,6 +215,140 @@ describe('shouldCollapseEmptyWindow', () => {
     expect(shouldCollapseEmptyWindow(false, 0, false, false, false)).toBe(
       false,
     );
+  });
+});
+
+describe('drainQueued', () => {
+  const now = (): Promise<void> => Promise.resolve();
+
+  it('opens the items in order', async () => {
+    const seen: string[] = [];
+    await drainQueued(
+      ['a', 'b', 'c'],
+      async (item) => {
+        seen.push(item);
+      },
+      now,
+      () => {},
+    );
+    expect(seen).toEqual(['a', 'b', 'c']);
+  });
+
+  it('opens the next item only once settled resolves', async () => {
+    const seen: string[] = [];
+    let release: () => void = () => {};
+    let waits = 0;
+    const settled = (): Promise<void> => {
+      waits += 1;
+      if (waits !== 2) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    };
+    const done = drainQueued(
+      ['a', 'b'],
+      async (item) => {
+        seen.push(item);
+      },
+      settled,
+      () => {},
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seen).toEqual(['a']);
+    release();
+    await done;
+    expect(seen).toEqual(['a', 'b']);
+  });
+
+  it('keeps going when the given open absorbs a failure', async () => {
+    const seen: string[] = [];
+    await drainQueued(
+      ['a', 'bad', 'c'],
+      async (item) => {
+        try {
+          if (item === 'bad') {
+            throw new Error('unreadable');
+          }
+          seen.push(item);
+        } catch {
+          // Each item handles its own failure, as the window does.
+        }
+      },
+      now,
+      () => {},
+    );
+    expect(seen).toEqual(['a', 'c']);
+  });
+
+  it('reports the items not yet started', async () => {
+    let latest = -1;
+    const insideSettled: number[] = [];
+    const insideOpen: number[] = [];
+    await drainQueued(
+      ['a', 'b', 'c'],
+      async () => {
+        insideOpen.push(latest);
+      },
+      async () => {
+        insideSettled.push(latest);
+      },
+      (n) => {
+        latest = n;
+      },
+    );
+    expect(insideSettled).toEqual([3, 2, 1]);
+    expect(insideOpen).toEqual([2, 1, 0]);
+    expect(latest).toBe(0);
+  });
+
+  it('counts a queue of one as 0 while it opens', async () => {
+    let latest = -1;
+    let insideOpen = -1;
+    await drainQueued(
+      ['a'],
+      async () => {
+        insideOpen = latest;
+      },
+      now,
+      (n) => {
+        latest = n;
+      },
+    );
+    expect(insideOpen).toBe(0);
+  });
+
+  it('ends at 0 when open throws', async () => {
+    let latest = -1;
+    await expect(
+      drainQueued(
+        ['a', 'b'],
+        async () => {
+          throw new Error('boom');
+        },
+        now,
+        (n) => {
+          latest = n;
+        },
+      ),
+    ).rejects.toThrow('boom');
+    expect(latest).toBe(0);
+  });
+});
+
+describe('pickedWindowEmpty', () => {
+  it('is true only when picked files left nothing at all', () => {
+    expect(pickedWindowEmpty(2, 0, false, 0, false, false, false)).toBe(true);
+  });
+  it('is false for each condition flipped alone', () => {
+    expect(pickedWindowEmpty(0, 0, false, 0, false, false, false)).toBe(false);
+    expect(pickedWindowEmpty(2, 1, false, 0, false, false, false)).toBe(false);
+    expect(pickedWindowEmpty(2, 0, true, 0, false, false, false)).toBe(false);
+    expect(pickedWindowEmpty(2, 0, false, 1, false, false, false)).toBe(false);
+    expect(pickedWindowEmpty(2, 0, false, 0, true, false, false)).toBe(false);
+    expect(pickedWindowEmpty(2, 0, false, 0, false, true, false)).toBe(false);
+    expect(pickedWindowEmpty(2, 0, false, 0, false, false, true)).toBe(false);
   });
 });
 
