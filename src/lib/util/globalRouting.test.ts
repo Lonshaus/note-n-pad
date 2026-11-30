@@ -54,6 +54,7 @@ import {
 } from './globalRouting';
 import {
   commandChain,
+  composingInWindow,
   copiedRange,
   coreKeyBindings,
   type KeyLayers,
@@ -1119,6 +1120,7 @@ describe('dequeueStep', () => {
     own,
     swapping: false,
     holds: 0,
+    composing: false,
     headMapping: false,
     ready: false,
     totalLines: TOTAL,
@@ -1172,6 +1174,57 @@ describe('dequeueStep', () => {
     const r = dequeueStep({ ...base, item: { kind: 'key' }, commands });
     expect(r.step).toBe('undo');
     expect(r.action).toEqual({ type: 'undo' });
+  });
+  it('waits at a queued undo or redo while a composition no capture covers is open', () => {
+    for (const kind of ['undo', 'redo'] as const) {
+      for (const sel of [SMALL, LARGE]) {
+        const item: RoutedItem = { kind };
+        expect(
+          dequeueStep({ ...base, item, sel, composing: true }).step,
+          `${kind} ${sel === SMALL ? 'small' : 'large'} composing`,
+        ).toBe('wait');
+        expect(
+          dequeueStep({ ...base, item, sel, composing: false }).step,
+          `${kind} ${sel === SMALL ? 'small' : 'large'} idle`,
+        ).toBe('undo');
+      }
+    }
+  });
+  it('runs a queued undo once the composition is given up', () => {
+    const composing = (givenUp: boolean) =>
+      composingInWindow({ started: true, capturing: false, givenUp });
+    const item: RoutedItem = { kind: 'undo' };
+    expect(
+      dequeueStep({ ...base, item, composing: composing(true) }).step,
+    ).toBe('undo');
+    expect(
+      dequeueStep({ ...base, item, composing: composing(false) }).step,
+    ).toBe('wait');
+  });
+  it('waits at an undo key while a composition no capture covers is open', () => {
+    const commands = commandChain(
+      layersFor('macos'),
+      ev('z', 90, { metaKey: true }),
+      'macos',
+    );
+    const item: RoutedItem = { kind: 'key' };
+    const sel = LARGE;
+    expect(
+      dequeueStep({ ...base, item, commands, sel, composing: true }).step,
+    ).toBe('wait');
+    expect(
+      dequeueStep({ ...base, item, commands, sel, composing: false }).step,
+    ).toBe('undo');
+  });
+  it('lets a composition hold back no item but an undo or redo', () => {
+    const item: RoutedItem = { kind: 'text', userEvent: 'input.type' };
+    expect(dequeueStep({ ...base, item, composing: true }).step).toBe(
+      dequeueStep({ ...base, item, composing: false }).step,
+    );
+    const key: RoutedItem = { kind: 'key', handled: true };
+    expect(
+      dequeueStep({ ...base, item: key, ready: true, composing: true }).step,
+    ).toBe('run');
   });
   it('is the drain step for an item that stays on the window', () => {
     expect(
@@ -1294,6 +1347,7 @@ describe('a move to the start or end of the file from inside the window', () => 
     own,
     headMapping: false,
     ready: true,
+    composing: false,
     totalLines: TOTAL,
   };
 
@@ -1599,6 +1653,7 @@ describe('the steps of a copy through a clip', () => {
     own,
     headMapping: false,
     ready: false,
+    composing: false,
     totalLines: TOTAL,
     win: WIN,
   };
@@ -2043,6 +2098,7 @@ describe('a queued clip paste', () => {
     own,
     headMapping: false,
     ready: false,
+    composing: false,
     totalLines: TOTAL,
     win: WIN,
   };
@@ -2275,6 +2331,7 @@ describe('the drain and the shadow for a head key that reaches a part not loaded
     panelOpen: false,
     own,
     headMapping: false,
+    composing: false,
     totalLines: TOTAL,
     win: lines,
     item: { kind: 'key' } as RoutedItem,

@@ -915,7 +915,12 @@ describe("the queue's head key at a caret next to a part not loaded", () => {
     };
     return {
       decision,
-      drain: dequeueStep({ ...input, swapping: false, holds }),
+      drain: dequeueStep({
+        ...input,
+        swapping: false,
+        holds,
+        composing: false,
+      }),
       shadow: shadowStep(input),
     };
   }

@@ -105,6 +105,7 @@
     blockedWhilePending,
     chordReplaysAtEdge,
     commandChain,
+    composingInWindow,
     copiedRange,
     coreKeyBindings,
     decideKey,
@@ -120,6 +121,7 @@
     resumeAction,
     settledState,
     swapEndAction,
+    undoStart,
     type AltGrTable,
     type KeyLayers,
     type ReplayState,
@@ -1325,20 +1327,31 @@
   // undo bound to that key runs in its place in the queue.
   let replayingKey = false;
   // An undo or redo asked for. It joins the replay queue while input is queued,
-  // a composition is open, a swap runs or the shadow does, so it runs in the
-  // order it was pressed in; otherwise it runs now.
+  // a composition is open (captured, or held by the window until it ends), a
+  // swap runs or the shadow does, so it runs in the order it was pressed in;
+  // otherwise it runs now. The queue holds it until the composition ends.
   function runUndo(dir: 'undo' | 'redo'): void {
     if (locked || frozen) {
       return;
     }
-    if (
-      !replayingKey &&
-      (replayPending || capture !== null || swapping || shadow !== null)
-    ) {
+    const start = undoStart({
+      replayingKey,
+      queued: replayPending || capture !== null || swapping || shadow !== null,
+      composing: composingInWindow({
+        started: view?.compositionStarted === true,
+        capturing: capture !== null,
+        givenUp: compositionGen === releaseGen,
+      }),
+    });
+    if (start === 'queue') {
       queueUndo(dir);
-      return;
+    } else if (start === 'front') {
+      // The undo key being replayed waits in its place.
+      replayQueue.insertFirst({ kind: dir });
+      replayPending = true;
+    } else {
+      runUndoNow(dir);
     }
-    runUndoNow(dir);
   }
   function queueUndo(dir: 'undo' | 'redo'): void {
     replayQueue.enqueue({ kind: dir });
@@ -2995,6 +3008,11 @@
           holds,
           headMapping: head?.kind === 'select' && head.mapping !== null,
           ready: replayWindowReady(v, decision),
+          composing: composingInWindow({
+            started: v.compositionStarted,
+            capturing: capture !== null,
+            givenUp: compositionGen === releaseGen,
+          }),
           decision,
           totalLines,
           win: mainWindow(),
@@ -4299,6 +4317,7 @@
         // A composition begun since runs the list at its own end.
         if (compositionGen === gen) {
           scheduleKept(0, true);
+          resumeReplay();
         }
       }, COMPOSITION_END_TIMEOUT_MS);
     }
@@ -6391,6 +6410,7 @@
         // The requests kept for the composition's end run now, so the host
         // switches tabs only after a kept Replace has been applied.
         releaseGen = compositionGen;
+        resumeReplay();
         await runKept(true);
         await settled();
         await applyChain;

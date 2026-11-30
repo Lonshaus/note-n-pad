@@ -133,7 +133,8 @@ export function needsCaret(kind: ReplayItemKind): boolean {
  *  'undo' runs an undo or redo (the hold it takes resumes the drain), 'swap'
  *  stops so the window is brought to the selection, 'wait' stops until
  *  something that holds the queue ends (a swap, an undo, an open composition's
- *  slot), 'done' ends the drain with the queue empty. */
+ *  slot, or an open composition no capture covers when the head is an undo or
+ *  a redo), 'done' ends the drain with the queue empty. */
 export function drainStep(s: {
   swapping: boolean;
   holds: number;
@@ -142,6 +143,8 @@ export function drainStep(s: {
   headMapping: boolean;
   /** The window holds the selection the caret items act on. */
   ready: boolean;
+  /** A composition no capture covers is open in the window. */
+  composing: boolean;
 }): 'run' | 'select' | 'map' | 'undo' | 'swap' | 'wait' | 'done' {
   if (s.swapping || s.holds > 0) {
     return 'wait';
@@ -156,9 +159,32 @@ export function drainStep(s: {
     return s.headMapping ? 'map' : 'select';
   }
   if (s.head === 'undo' || s.head === 'redo') {
-    return 'undo';
+    return s.composing ? 'wait' : 'undo';
   }
   return s.ready ? 'run' : 'swap';
+}
+/** Whether a composition the window holds (one no capture covers) is open and
+ *  not given up. */
+export function composingInWindow(s: {
+  started: boolean;
+  capturing: boolean;
+  givenUp: boolean;
+}): boolean {
+  return s.started && !s.capturing && !s.givenUp;
+}
+/** What `runUndo` does with an undo or redo asked for: 'queue' it behind the
+ *  queued input or the open composition, 'front' puts the undo key being
+ *  replayed back at the head of the queue while a composition is open, 'run' it
+ *  now. */
+export function undoStart(s: {
+  replayingKey: boolean;
+  queued: boolean;
+  composing: boolean;
+}): 'queue' | 'front' | 'run' {
+  if (!s.replayingKey && (s.queued || s.composing)) {
+    return 'queue';
+  }
+  return s.replayingKey && s.composing ? 'front' : 'run';
 }
 /** How `resumeReplay` carries on: 'swap' back to the selection when the head
  *  needs the caret (or nothing is left and the selection is outside the
