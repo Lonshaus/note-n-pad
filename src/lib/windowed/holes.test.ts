@@ -32,6 +32,7 @@ import {
   readForOf,
   readRequest,
   setHoles,
+  viewSelection,
   windowHoles,
   type CutLine,
   type ReadHole,
@@ -945,5 +946,25 @@ describe('budgetPhase', () => {
     expect(budgetPhase('idle', 'timer')).toBe('idle');
     expect(budgetPhase('due', 'gone')).toBe('idle');
     expect(budgetPhase('pending', 'gone')).toBe('idle');
+  });
+});
+
+describe('viewSelection', () => {
+  it('is an undirectional range with the flag', () => {
+    const main = viewSelection(3, 9, true).main;
+    expect(main.undirectional).toBe(true);
+    expect(main.from).toBe(3);
+    expect(main.to).toBe(9);
+  });
+
+  it('is a directional range without it, with anchor and head kept', () => {
+    const forward = viewSelection(3, 9, false).main;
+    expect(forward.undirectional).toBe(false);
+    expect(forward.anchor).toBe(3);
+    expect(forward.head).toBe(9);
+    const backward = viewSelection(9, 3, false).main;
+    expect(backward.undirectional).toBe(false);
+    expect(backward.anchor).toBe(9);
+    expect(backward.head).toBe(3);
   });
 });

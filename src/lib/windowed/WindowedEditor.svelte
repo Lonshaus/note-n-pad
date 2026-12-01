@@ -84,6 +84,7 @@
     isImeKey,
     isModifierKey,
     isNativeSelectAll,
+    placedGlobal,
     queuedSelectEnds,
     replayKind,
     replayReady,
@@ -211,6 +212,7 @@
     runKeptList,
     runsRecordedCommand,
     setHoles,
+    viewSelection,
     windowHoles,
     type BudgetPhase,
     type GotoTarget,
@@ -1011,10 +1013,11 @@
 
   function liveSelection(state: EditorState): LineSelection {
     const main = state.selection.main;
-    return {
+    const live: LineSelection = {
       anchor: livePos(state, main.anchor),
       head: livePos(state, main.head),
     };
+    return main.undirectional ? { ...live, undirectional: true } : live;
   }
   // The ends a pointer selection or a Select All moves whatever their live
   // position says, because a kept global end is hidden where it is drawn.
@@ -1704,6 +1707,8 @@
     kind: 'select';
     anchor: SelectEnd;
     head: SelectEnd;
+    // A double-click or triple-click range: a Shift key turns it first.
+    undirectional: boolean;
     // The pass that brings the ends up to date with the core, while one runs.
     mapping: Promise<void> | null;
   }
@@ -2035,6 +2040,7 @@
       kind: 'select',
       anchor: ends.anchor,
       head: ends.head,
+      undirectional: ends.undirectional,
       mapping: null,
     };
     // Without a queued selection the end a click left alone is the global one.
@@ -2403,18 +2409,44 @@
       }
     }
   }
+  // A Select Line or multi-click selection is shown undirectional only when
+  // the window holds both of its ends.
+  function viewFlag(
+    sel: LineSelection,
+    state: EditorState,
+    startLine: number,
+  ): boolean {
+    return (
+      sel.undirectional === true &&
+      insideWindow(
+        sel,
+        startLine,
+        state.doc.lines,
+        windowHoles(state, startLine),
+      )
+    );
+  }
   // Show the selection the queued input acts at in the view, which may have
   // been moved by a click meanwhile. Set only when it differs, so consecutive
   // vertical moves keep the goal column. Neither the global selection nor the
   // edit bookkeeping sees it.
-  function setViewSelection(v: EditorView, anchor: number, head: number): void {
+  function setViewSelection(
+    v: EditorView,
+    anchor: number,
+    head: number,
+    undirectional = false,
+  ): void {
     const main = v.state.selection.main;
-    if (main.anchor === anchor && main.head === head) {
+    if (
+      main.anchor === anchor &&
+      main.head === head &&
+      main.undirectional === undirectional
+    ) {
       return;
     }
     settingSelection = true;
     try {
-      v.dispatch({ selection: { anchor, head } });
+      v.dispatch({ selection: viewSelection(anchor, head, undirectional) });
     } finally {
       settingSelection = false;
     }
@@ -2429,7 +2461,12 @@
       lineCount: state.doc.lines,
       lineLength: (local) => lineLength(state, local),
     });
-    setViewSelection(v, docPos(state, live.anchor), docPos(state, live.head));
+    setViewSelection(
+      v,
+      docPos(state, live.anchor),
+      docPos(state, live.head),
+      viewFlag(globalSel, state, windowStartLine),
+    );
     lastLive = liveSelection(v.state);
     heldCaret = null;
   }
@@ -2448,11 +2485,14 @@
     }
     heldCaret = null;
     if (place.doc !== null) {
-      setViewSelection(v, place.doc.anchor, place.doc.head);
+      setViewSelection(v, place.doc.anchor, place.doc.head, item.undirectional);
       lastLive = liveSelection(v.state);
       setGlobalSel(toGlobalSelection(lastLive, windowStartLine), 'runSelectA');
     } else {
-      setGlobalSel(place.global, 'runSelectB');
+      setGlobalSel(
+        placedGlobal(place.global, item.undirectional),
+        'runSelectB',
+      );
       if (place.onLoadedLines) {
         // An end is hidden: the view draws it at the edge of its marker.
         alignViewToGlobal(v);
@@ -3299,10 +3339,11 @@
     try {
       sh.view.setState(
         fresh.update({
-          selection: {
-            anchor: docPos(fresh, swapped.live.anchor),
-            head: docPos(fresh, swapped.live.head),
-          },
+          selection: viewSelection(
+            docPos(fresh, swapped.live.anchor),
+            docPos(fresh, swapped.live.head),
+            viewFlag(swapped.global, fresh, res.start_line),
+          ),
         }).state,
       );
     } finally {
@@ -3556,6 +3597,7 @@
         sh.view,
         docPos(state, live.anchor),
         docPos(state, live.head),
+        viewFlag(sh.sel, state, sh.g.startLine),
       );
     } finally {
       sh.silent = false;
@@ -3575,14 +3617,19 @@
     if (place.doc !== null) {
       sh.silent = true;
       try {
-        setViewSelection(sh.view, place.doc.anchor, place.doc.head);
+        setViewSelection(
+          sh.view,
+          place.doc.anchor,
+          place.doc.head,
+          item.undirectional,
+        );
       } finally {
         sh.silent = false;
       }
       sh.live = liveSelection(sh.view.state);
       sh.sel = toGlobalSelection(sh.live, sh.g.startLine);
     } else {
-      sh.sel = place.global;
+      sh.sel = placedGlobal(place.global, item.undirectional);
       if (place.onLoadedLines) {
         // An end is hidden: the shadow draws it at the edge of its marker.
         alignShadow(sh);
@@ -3931,6 +3978,7 @@
         own: ownCommands,
         totalLines,
         win: mainWindow(),
+        sel: globalSel,
       }) !== undefined
     );
   }
@@ -4707,10 +4755,11 @@
       );
       view.setState(
         fresh.update({
-          selection: {
-            anchor: docPos(fresh, swapped.live.anchor),
-            head: docPos(fresh, swapped.live.head),
-          },
+          selection: viewSelection(
+            docPos(fresh, swapped.live.anchor),
+            docPos(fresh, swapped.live.head),
+            viewFlag(swapped.global, fresh, windowStartLine),
+          ),
         }).state,
       );
       devTrace('loadWindow setState after');

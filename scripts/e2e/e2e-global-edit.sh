@@ -161,6 +161,15 @@ else
   DOC_START_KEY="Home"
   DOC_START_MODS="{ctrlKey:true,shiftKey:true}"
 fi
+# The syntax-move keys (section 4): Ctrl+Arrow on Darwin, Alt+Arrow elsewhere,
+# with and without Shift.
+if [ "$(uname -s)" = "Darwin" ]; then
+  SYNTAX_MODS="{ctrlKey:true}"
+  SYNTAX_SHIFT_MODS="{ctrlKey:true,shiftKey:true}"
+else
+  SYNTAX_MODS="{altKey:true}"
+  SYNTAX_SHIFT_MODS="{altKey:true,shiftKey:true}"
+fi
 # The page-side helpers every step below calls as __t.*.
 read -r -d '' HELPERS <<'JS'
 window.__errs = [];
@@ -678,6 +687,10 @@ wleft|ArrowLeft|{altKey:true}
 wright|ArrowRight|{altKey:true}
 swleft|ArrowLeft|{altKey:true,shiftKey:true}
 swright|ArrowRight|{altKey:true,shiftKey:true}
+sxleft|ArrowLeft|{ctrlKey:true}
+sxright|ArrowRight|{ctrlKey:true}
+ssxleft|ArrowLeft|{ctrlKey:true,shiftKey:true}
+ssxright|ArrowRight|{ctrlKey:true,shiftKey:true}
 lbleft|ArrowLeft|{metaKey:true}
 lbright|ArrowRight|{metaKey:true}
 slbleft|ArrowLeft|{metaKey:true,shiftKey:true}
@@ -702,6 +715,10 @@ wleft|ArrowLeft|{ctrlKey:true}
 wright|ArrowRight|{ctrlKey:true}
 swleft|ArrowLeft|{ctrlKey:true,shiftKey:true}
 swright|ArrowRight|{ctrlKey:true,shiftKey:true}
+sxleft|ArrowLeft|{altKey:true}
+sxright|ArrowRight|{altKey:true}
+ssxleft|ArrowLeft|{altKey:true,shiftKey:true}
+ssxright|ArrowRight|{altKey:true,shiftKey:true}
 docstart|Home|{ctrlKey:true}
 docend|End|{ctrlKey:true}
 sdocstart|Home|{ctrlKey:true,shiftKey:true}
@@ -859,6 +876,110 @@ evl "$DL" "__auto.closeActiveTab()" >/dev/null
 e2e_wait_eval "$DL" "String(__auto.getTabs().length)" "2"
 evl "$DL" "__auto.switchTab($((WIN_TAB - 1)))" >/dev/null
 e2e_wait_eval "$DL" "String(__auto.getTabs()[$((WIN_TAB - 1))].active && __auto.isWindowedTab())" "true"
+echo "--- the syntax moves after Go To line 10000, and through a swap ---"
+# Without a language the syntax moves go to the start of the file, not of the
+# loaded part; a Select Line selection is turned toward the Shift key first.
+gends() {
+  gsel | jq -r '"\(.anchor.line):\(.anchor.col) \(.head.line):\(.head.col)"'
+}
+# Go To line 10000: a caret at line 9999 in a window that does not start the file.
+goto_10000() {
+  evl "$DL" "__auto.windowedGoto(10000)" >/dev/null
+  e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedGlobalSel().head.line===9999 && __auto.windowedInfo().windowStartLine>0 && __auto.windowedGlobalInfo().settled)" "true"
+  evl "$DL" "__t.focus()" >/dev/null
+  settle
+}
+goto_10000
+press ArrowLeft "$SYNTAX_MODS"
+settle
+check "Go To line 10000, syntax-left: a caret at the start of the file" "$(gends)" "0:0 0:0"
+check "Go To line 10000, syntax-left: the window starts the file" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "0"
+goto_10000
+press ArrowRight
+press ArrowRight
+press ArrowRight
+settle
+press ArrowRight "$SYNTAX_SHIFT_MODS"
+settle
+check "Go To line 10000, Right three times, Shift+syntax-right: the anchor stays, the head is at the start of the file" "$(gends)" "9999:3 0:0"
+goto_10000
+press "$LINE_KEY" "$LINE_MODS"
+settle
+press ArrowLeft "$SYNTAX_SHIFT_MODS"
+settle
+check "Go To line 10000, Select Line, Shift+syntax-left: turned first, the anchor is the end of the line" "$(gends)" "10000:0 0:0"
+goto_10000
+press ArrowDown '{shiftKey:true}'
+settle
+press "$LINE_KEY" "$LINE_MODS"
+settle
+press ArrowLeft "$SYNTAX_SHIFT_MODS"
+settle
+check "Go To line 10000, Shift+Down, Select Line, Shift+syntax-left: turned first" "$(gends)" "10000:0 0:0"
+# Select Line on line 5 in a window that starts the file, the window read away
+# from it and back, then Shift+syntax-left: the selection restored by the swap is
+# still a Select Line selection.
+evl "$DL" "__auto.windowedGoto(6)" >/dev/null
+e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedGlobalSel().head.line===5 && __auto.windowedInfo().windowStartLine===0 && __auto.windowedGlobalInfo().settled)" "true"
+evl "$DL" "__t.focus()" >/dev/null
+press "$LINE_KEY" "$LINE_MODS"
+settle
+check "Select Line on line 5: the selection is line 5" "$(gends)" "5:0 6:0"
+tries=0
+until [ "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine > 0)")" = "true" ]; do
+  evl "$DL" "(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=s.scrollHeight;return 1;})()" >/dev/null
+  sleep 2
+  tries=$((tries + 1))
+  if [ "$tries" -gt 60 ]; then
+    break
+  fi
+done
+check "the window moved away from the start of the file" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine > 0)")" "true"
+settle
+tries=0
+until [ "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine === 0 && __auto.windowedGlobalInfo().settled)")" = "true" ]; do
+  evl "$DL" "(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=0;return 1;})()" >/dev/null
+  sleep 2
+  tries=$((tries + 1))
+  if [ "$tries" -gt 60 ]; then
+    break
+  fi
+done
+check "the window starts the file again" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "0"
+check "the selection is still line 5" "$(gends)" "5:0 6:0"
+evl "$DL" "__t.focus()" >/dev/null
+press ArrowLeft "$SYNTAX_SHIFT_MODS"
+settle
+check "Shift+syntax-left after the swap: turned first, the anchor is the end of the line" "$(gends)" "6:0 0:0"
+# A double-click queued behind an undo is an undirectional range too: the
+# Shift key turns it. In one synchronous turn: the undo takes its hold, the y is
+# queued as text, the double-click on the run of x of line 10005 is queued, then
+# the key.
+goto_10000
+evl "$DL" "__t.focus();document.execCommand('insertText',false,'x')" >/dev/null
+settle
+QUEUED=$(e2e_read "$DL" "(()=>{
+  __t.mod('z');
+  __t.press('y');
+  const el = [...document.querySelectorAll('.cm-line')].find((e) => e.textContent.startsWith('0000010006 '));
+  const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode();
+  const range = document.createRange();
+  range.setStart(text, 20);
+  range.setEnd(text, 21);
+  const box = range.getBoundingClientRect();
+  const at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2, button: 0, bubbles: true, cancelable: true };
+  el.dispatchEvent(new MouseEvent('mousedown', Object.assign({ detail: 2 }, at)));
+  document.dispatchEvent(new MouseEvent('mouseup', at));
+  __t.press('ArrowLeft', $SYNTAX_SHIFT_MODS);
+  return String(__auto.windowedReplayLength());
+})()")
+check "the queue holds the y, the double-click and the key" "$QUEUED" "3"
+settle 600
+check "the double-click range was turned: the anchor is its end, the head the start of the file" "$(gends)" "10005:47 0:0"
+X36=$(printf 'x%.0s' $(seq 1 36))
+goto_10000
+check "the y went in at the caret the undo left, the typed x is gone" "$(e2e_read "$DL" "(()=>{const i = __auto.windowedInfo(); return __auto.getContent().split('\\n')[9999 - i.windowStartLine];})()")" "y0000010000 $X36"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
 close_windowed
 fi
 if [ "$GLOBAL_EDIT_PART" = main ]; then
