@@ -98,9 +98,51 @@ wipe_test_docs() {
 
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
-
+# One automation request per node start is slow where starting a process is
+# (Windows), so on bash 4 or later the requests go to one `auto.mjs --repl`
+# kept on descriptors 7 (requests) and 8 (responses). bash 3.2 has no coproc
+# and keeps a node per request.
+AUTO_PID=
+auto_alive() {
+  [ -n "$AUTO_PID" ] && kill -0 "$AUTO_PID" 2>/dev/null
+}
+# Only from the top-level shell: a client started in a subshell ends with it.
+auto_start() {
+  exec 7>&- 8<&-
+  # A string, so that bash 3.2 never parses the coproc. The coproc's own
+  # descriptors are closed once copied, or the client never sees end of file.
+  eval 'coproc AUTO_CLIENT { exec node scripts/auto.mjs --repl; }
+    exec 7>&"${AUTO_CLIENT[1]}" 8<&"${AUTO_CLIENT[0]}"
+    AUTO_PID=$AUTO_CLIENT_PID
+    eval "exec ${AUTO_CLIENT[1]}>&- ${AUTO_CLIENT[0]}<&-"'
+}
+# Most requests come from subshells (`evl` is a pipeline), so the top-level
+# shell starts the client where it can: in `auto` and after each launch.
+auto_ensure() {
+  if [ "${BASH_VERSINFO[0]}" -ge 4 ] && [ "$BASH_SUBSHELL" -eq 0 ] && ! auto_alive; then
+    auto_start
+  fi
+}
+auto_stop() {
+  exec 7>&- 8<&-
+  if [ -n "$AUTO_PID" ]; then
+    wait "$AUTO_PID" 2>/dev/null
+    AUTO_PID=
+  fi
+  return 0
+}
 auto() {
-  node scripts/auto.mjs "$1" </dev/null
+  local line
+  auto_ensure
+  if [ "${BASH_VERSINFO[0]}" -lt 4 ] || ! auto_alive \
+    || ! (trap '' PIPE; printf '%s\n' "$1" >&7) 2>/dev/null; then
+    node scripts/auto.mjs "$1" </dev/null
+    return
+  fi
+  # End of file: the client ended on this request, which may have reached the
+  # app, so it is not sent again.
+  IFS= read -r line <&8 || return 1
+  printf '%s\n' "$line"
 }
 doc_label() {
   auto '{"id":3,"cmd":"list_windows"}' | jq -r '.data[]|select(.label|startswith("doc-"))|.label' | head -1
@@ -116,7 +158,7 @@ evl() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-global-edit$PART_SUFFIX.log" 2>&1 &
+  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-global-edit$PART_SUFFIX.log" 2>&1 7>&- 8<&- &
   e2e_report_port_holders
   local tries=0
   until e2e_automation_up; do
@@ -134,6 +176,7 @@ launch() {
   # the automation port does not mean vite got its port.
   e2e_report_port_holders
   sleep 4
+  auto_ensure
 }
 quit_app() {
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
@@ -455,6 +498,7 @@ restore_state() {
     fi
   fi
   quit_app
+  auto_stop
   # Fallback: the app is dead now, so patch settings.json directly in case the
   # app-side restore above never reached a live automation port.
   if [ -f "$APPDIR/settings.json" ]; then
