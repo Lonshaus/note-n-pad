@@ -26,6 +26,7 @@ import {
   HIDDEN_EDGE_COMMANDS,
   inputWhileSelectAll,
   isSelectAllKey,
+  keptScrollAfter,
   keyGuardPasses,
   linewiseAfterCopy,
   drainStep,
@@ -1052,6 +1053,62 @@ describe('drainStep', () => {
   it('ends with the queue empty, or swaps to reveal an outside selection', () => {
     expect(at(null)).toBe('done');
     expect(at(null, { ready: false })).toBe('swap');
+  });
+  it('ends with the queue empty, without a swap, when the view was left where it is', () => {
+    expect(at(null, { ready: false, keptScroll: true })).toBe('done');
+    expect(at(null, { ready: true, keptScroll: true })).toBe('done');
+  });
+  it('still swaps for an item that needs the caret after a kept scroll', () => {
+    for (const kind of ['text', 'key'] as const) {
+      expect(at(kind, { ready: false, keptScroll: true }), kind).toBe('swap');
+      expect(at(kind, { ready: true, keptScroll: true }), kind).toBe('run');
+    }
+  });
+  it("is today's answer without a kept scroll", () => {
+    for (const head of [null, 'text', 'key', 'select', 'undo'] as const) {
+      for (const ready of [true, false]) {
+        expect(at(head, { ready, keptScroll: false }), `${head} ${ready}`).toBe(
+          at(head, { ready }),
+        );
+      }
+    }
+  });
+  it('waits for a swap or a hold even after a kept scroll', () => {
+    expect(at(null, { swapping: true, ready: false, keptScroll: true })).toBe(
+      'wait',
+    );
+    expect(at(null, { holds: 1, ready: false, keptScroll: true })).toBe('wait');
+  });
+});
+
+describe('keptScrollAfter', () => {
+  it('is set by a dropped Re-indent key', () => {
+    expect(keptScrollAfter('drop', true, false)).toBe(true);
+  });
+  it('is not set by any other dropped key', () => {
+    expect(keptScrollAfter('drop', false, false)).toBe(false);
+    expect(keptScrollAfter('drop', false, true)).toBe(false);
+  });
+  it('keeps its value across a wait', () => {
+    expect(keptScrollAfter('wait', false, true)).toBe(true);
+    expect(keptScrollAfter('wait', false, false)).toBe(false);
+    expect(keptScrollAfter('wait', true, false)).toBe(false);
+  });
+  it('is cleared by every other step', () => {
+    for (const step of [
+      'run',
+      'select',
+      'map',
+      'undo',
+      'swap',
+      'done',
+      'global',
+      'keySelect',
+      'clipCopy',
+    ]) {
+      expect(keptScrollAfter(step, true, true), step).toBe(false);
+      expect(keptScrollAfter(step, false, true), step).toBe(false);
+    }
   });
 });
 

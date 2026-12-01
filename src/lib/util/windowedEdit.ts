@@ -839,6 +839,18 @@ export function selectionFilters(deps: SelectionFilterDeps): Extension[] {
     }),
   ];
 }
+/** The filter that drops Re-indent's change while the window does not start the
+ *  file: without a language the only line it can change is the file's first,
+ *  never the window's. Only `indentSelection` has the user event `indent`. */
+export function reindentFilter(startLine: () => number): Extension {
+  return EditorState.transactionFilter.of((tr) =>
+    tr.docChanged &&
+    tr.annotation(Transaction.userEvent) === 'indent' &&
+    startLine() > 0
+      ? []
+      : tr,
+  );
+}
 /** What the filters that route input around the loaded window read from the
  *  editor. `E` is the keydown the component keeps. */
 export interface GlobalFilterDeps<E> {

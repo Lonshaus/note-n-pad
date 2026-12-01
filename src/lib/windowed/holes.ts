@@ -312,6 +312,19 @@ export function rangeHasPlaceholder(
   });
   return found;
 }
+/** Whether the window starts the file (`startLine` 0) and the whitespace its
+ *  first line opens with runs into a part not loaded. */
+export function reindentNeedsCore(
+  state: EditorState,
+  startLine: number,
+): boolean {
+  if (startLine !== 0) {
+    return false;
+  }
+  const line = state.doc.line(1);
+  const run = /^\s*/.exec(line.text)?.[0].length ?? 0;
+  return rangeHasPlaceholder(state, line.from + run, line.from + run + 1);
+}
 /** Which ends of a global selection lie inside a hole of the window that starts
  *  at global line `startLine`. */
 export function hiddenEnds(

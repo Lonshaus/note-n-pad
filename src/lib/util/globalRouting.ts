@@ -141,6 +141,9 @@ export interface WindowLines {
   startLine: number;
   lineCount: number;
   holes?: WindowHoles | undefined;
+  /** Whether the window starts the file and the whitespace its first line opens
+   *  with runs into a part not loaded, which only the core can remove. */
+  reindentCore?: (() => boolean) | undefined;
 }
 /** Whether the selection fits one window, no operation on it runs in the core,
  *  and it is not in the loaded window: a hidden end is outside. */
@@ -323,6 +326,9 @@ export type CommandClass =
   | { type: 'undo' }
   | { type: 'redo' }
   | { type: 'closeBox' }
+  /** Re-indent, which with no language only empties the file's first line's
+   *  leading whitespace. */
+  | { type: 'reindentFirst' }
   /** Runs on the window as it is. */
   | { type: 'normal' }
   | { type: 'drop' };
@@ -499,7 +505,6 @@ classify(
     copyLineDown,
     deleteLine,
     insertBlankLine,
-    indentSelection,
     toggleComment,
     toggleLineComment,
     toggleBlockComment,
@@ -518,6 +523,7 @@ classify(
   ],
   { type: 'drop' },
 );
+classify([indentSelection], { type: 'reindentFirst' });
 /** What `command` is on a selection too large for a window; undefined for a
  *  command that is in no row of the table. */
 export function classifyCommand(
@@ -540,7 +546,14 @@ export function classifyCommand(
 }
 /** The whole-file operations a queued item can turn into. */
 export type GlobalOp =
-  'delete' | 'replace' | 'enter' | 'split' | 'indent' | 'outdent' | 'clipCut';
+  | 'delete'
+  | 'replace'
+  | 'enter'
+  | 'split'
+  | 'indent'
+  | 'outdent'
+  | 'clipCut'
+  | 'reindentFirst';
 /** The two ends of a range of the file, as the core takes them. */
 export interface ClipEnds {
   anchor: LinePos;
@@ -651,6 +664,60 @@ export function docEdgeSelect(i: {
   }
   return undefined;
 }
+/** The first class a command of the chain has in the table, a Close Box with
+ *  no panel open not counting. */
+function firstClass(
+  commands: readonly Command[],
+  panelOpen: boolean,
+  own: OwnCommands,
+): CommandClass | undefined {
+  for (const command of commands) {
+    const cls = classifyCommand(command, own);
+    if (cls !== undefined && !(cls.type === 'closeBox' && !panelOpen)) {
+      return cls;
+    }
+  }
+  return undefined;
+}
+/** Whether the key's chain opens with Re-indent. */
+export function isReindentChain(
+  commands: readonly Command[],
+  panelOpen: boolean,
+  own: OwnCommands,
+): boolean {
+  return firstClass(commands, panelOpen, own)?.type === 'reindentFirst';
+}
+/** What a Re-indent key does for the selection `sel` and the window `win`;
+ *  `core` is whether an operation on the selection runs in the core. Without a
+ *  language only the file's first line can change, so a selection that does
+ *  not start on it needs nothing, and one the window holds runs in the view
+ *  unless the first line's whitespace runs into a part not loaded. */
+export function reindentAction(
+  sel: LineSelection,
+  win: WindowLines,
+  core: boolean,
+): GlobalAction {
+  const first0 = Math.min(sel.anchor.line, sel.head.line) === 0;
+  const op: GlobalAction = { type: 'op', op: 'reindentFirst' };
+  if (!core && insideWindow(sel, win.startLine, win.lineCount, win.holes)) {
+    return first0 && win.reindentCore?.() === true ? op : NORMAL;
+  }
+  return first0 ? op : DROP;
+}
+/** Whether the key is a Re-indent the view must not run: the replay does it, or
+ *  drops it. */
+export function reindentKey(i: {
+  commands: readonly Command[];
+  panelOpen: boolean;
+  own: OwnCommands;
+  sel: LineSelection;
+  win: WindowLines;
+}): boolean {
+  return (
+    isReindentChain(i.commands, i.panelOpen, i.own) &&
+    reindentAction(i.sel, i.win, coreOp(i.sel, i.win.holes)).type !== 'normal'
+  );
+}
 /** What to do with the queue's head at the moment it is taken out, by the
  *  selection it acts on. `commands` is the chain of commands the key falls
  *  through (see `commandChain`). */
@@ -690,6 +757,12 @@ export function globalItemAction(i: {
   }
   if (i.item.handled === true) {
     return NORMAL;
+  }
+  if (
+    i.item.kind === 'key' &&
+    isReindentChain(i.commands, i.panelOpen, i.own)
+  ) {
+    return reindentAction(i.sel, i.win, coreOp(i.sel, i.win.holes));
   }
   if (!coreOp(i.sel, i.win.holes)) {
     // A move to the start or end of the file acts on the whole file even from
@@ -765,6 +838,8 @@ export interface DequeueInput {
   decision?: ReachDecision | undefined;
   totalLines: number;
   win: WindowLines;
+  /** The view was left where it is on purpose (see `drainStep`). */
+  keptScroll?: boolean | undefined;
 }
 /** The next step for the queue's head. An item that works on the whole file is
  *  judged before `drainStep` sees it, so the window is not swapped (or the
@@ -818,6 +893,7 @@ export function dequeueStep(i: DequeueInput): {
         headMapping: i.headMapping,
         ready: i.ready,
         composing: i.composing,
+        keptScroll: i.keptScroll,
       });
       // A key that would act on a part not loaded is dropped; one that must
       // read the window again first is not ready, so it swaps.

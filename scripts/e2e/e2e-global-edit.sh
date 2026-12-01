@@ -1391,6 +1391,133 @@ queued_run plain
 PLAIN_SHA=$QUEUED_SHA
 queued_run held
 check "Shift+End and then the composition: the same file as one after another" "$QUEUED_SHA" "$PLAIN_SHA"
+echo "=== 16. Re-indent changes the file's first line only, and leaves the view where it is ==="
+# With no language Re-indent only empties the whitespace the file's first line
+# opens with, and does not scroll.
+case "$(uname -s)" in
+  Darwin) REINDENT_MODS="{altKey:true,metaKey:true}" ;;
+  *) REINDENT_MODS="{altKey:true,ctrlKey:true}" ;;
+esac
+reindent() {
+  press '\\' "$REINDENT_MODS"
+  settle
+}
+# Two spaces at column 0 of the file's first line.
+type_two_spaces_at_start() {
+  evl "$DL" "__auto.windowedGoto(1)" >/dev/null
+  e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedInfo().windowStartLine===0 && __auto.windowedGlobalInfo().settled)" "true"
+  evl "$DL" "__t.focus()" >/dev/null
+  check "the click at the file's first line was made" "$(e2e_read "$DL" "String(__auto.windowedPointerSelect(0))")" "true"
+  evl "$DL" "document.execCommand('insertText',false,'  ')" >/dev/null
+  settle
+  check "the two spaces are typed" "$(total)" "$((BASE_SIZE + 2))"
+}
+# Select All and Shift+Up twice: a selection from 0:0 to a line near the end.
+select_to_near_end() {
+  select_all
+  press ArrowUp '{shiftKey:true}'
+  press ArrowUp '{shiftKey:true}'
+  settle
+}
+scroll_window_to_top() {
+  local tries=0
+  until [ "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine===0)")" = "true" ]; do
+    evl "$DL" "(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=0;return 1;})()" >/dev/null
+    sleep 2
+    tries=$((tries + 1))
+    if [ "$tries" -gt 60 ]; then
+      break
+    fi
+  done
+  settle
+}
+view_state() {
+  e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)+':'+String(__auto.windowedViewGeometry().scrollTop)"
+}
+echo "--- the window does not start the file: its first line is left alone ---"
+begin_doc
+evl "$DL" "__auto.windowedGoto(10000)" >/dev/null
+e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedInfo().windowStartLine>0 && __auto.windowedGlobalInfo().settled)" "true"
+W16=$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")
+evl "$DL" "__t.focus()" >/dev/null
+check "the click at the window's first line was made" "$(e2e_read "$DL" "String(__auto.windowedPointerSelect($((W16 * LINE_BYTES))))")" "true"
+evl "$DL" "document.execCommand('insertText',false,'  ')" >/dev/null
+settle
+check "the two spaces are typed" "$(total)" "$((BASE_SIZE + 2))"
+# Typing scrolled to the caret, so the window may have moved: Go To brings it
+# back to W with the screen 500 lines from its start, far from a swap.
+evl "$DL" "__auto.windowedGoto(10000)" >/dev/null
+e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedInfo().windowStartLine===$W16 && __auto.windowedGlobalInfo().settled)" "true"
+check "the click at line $W16 was made" "$(e2e_read "$DL" "String(__auto.windowedPointerSelect($((W16 * LINE_BYTES))))")" "true"
+check "the window starts at line $W16 again" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "$W16"
+reindent
+check "the first line of the window keeps its two spaces" "$(e2e_read "$DL" "String(__auto.getContent().startsWith('  '))")" "true"
+check "the file is as long as with the two spaces" "$(total)" "$((BASE_SIZE + 2))"
+undo_to "$BASE_SIZE"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- a selection too large for a window, the window at the file's start ---"
+begin_doc
+type_two_spaces_at_start
+select_to_near_end
+scroll_window_to_top
+check "the window starts the file" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "0"
+VIEW16=$(view_state)
+reindent
+check "the file is as long as without the two spaces" "$(total)" "$BASE_SIZE"
+check "the first line is its original text" "$(e2e_read "$DL" "String(__auto.getContent().startsWith('0000000001 '))")" "true"
+check "the window and the scroll are where they were" "$(view_state)" "$VIEW16"
+save_active
+check "the file is the original" "$(file_sha256 "$DOC")" "$(file_sha256 "$WORK/base.log")"
+undo_to "$((BASE_SIZE + 2))"
+check "one undo brings the two spaces back" "$(total)" "$((BASE_SIZE + 2))"
+undo_to "$BASE_SIZE"
+check "the second undo gives the original back" "$(total)" "$BASE_SIZE"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- the same, the window at the file's end ---"
+begin_doc
+type_two_spaces_at_start
+select_to_near_end
+check "the window is away from the file's start" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine>0)")" "true"
+VIEW16=$(view_state)
+reindent
+check "the file is as long as without the two spaces" "$(total)" "$BASE_SIZE"
+check "the window and the scroll are where they were" "$(view_state)" "$VIEW16"
+save_active
+check "the file is the original" "$(file_sha256 "$DOC")" "$(file_sha256 "$WORK/base.log")"
+undo_to "$((BASE_SIZE + 2))"
+undo_to "$BASE_SIZE"
+check "two undos give the original back" "$(total)" "$BASE_SIZE"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- a Re-indent that does nothing leaves the view where it is ---"
+begin_doc
+evl "$DL" "__auto.windowedGoto(5001)" >/dev/null
+e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedGlobalInfo().settled)" "true"
+evl "$DL" "__t.focus()" >/dev/null
+press ArrowRight '{shiftKey:true}'
+settle
+check "the selection is one character on line 5000" "$(gsel)" '{"anchor":{"line":5000,"col":0},"head":{"line":5000,"col":1}}'
+tries=0
+until [ "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine>5000)")" = "true" ]; do
+  evl "$DL" "(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=s.scrollHeight;return 1;})()" >/dev/null
+  sleep 2
+  tries=$((tries + 1))
+  if [ "$tries" -gt 60 ]; then
+    break
+  fi
+done
+settle
+check "the window no longer holds the selection" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine>5000)")" "true"
+VIEW16=$(view_state)
+BYTES16=$(total)
+reindent
+check "the file is as long as it was" "$(total)" "$BYTES16"
+check "the window and the scroll are where they were" "$(view_state)" "$VIEW16"
+check "the selection is as it was" "$(gsel)" '{"anchor":{"line":5000,"col":0},"head":{"line":5000,"col":1}}'
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
 check "no exception thrown in the whole run" "$(e2e_read "$DL" "$(js_errors)")" "0"
 fi
 

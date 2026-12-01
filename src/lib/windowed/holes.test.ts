@@ -31,6 +31,7 @@ import {
   rangeHasPlaceholder,
   readForOf,
   readRequest,
+  reindentNeedsCore,
   setHoles,
   viewSelection,
   windowHoles,
@@ -966,5 +967,43 @@ describe('viewSelection', () => {
     expect(backward.undirectional).toBe(false);
     expect(backward.anchor).toBe(9);
     expect(backward.head).toBe(3);
+  });
+});
+
+describe('reindentNeedsCore', () => {
+  it('is true when the first line opens with a run that ends at a part not loaded', () => {
+    for (const [text, at] of [
+      ['\uFFFCx', 0],
+      ['  \uFFFCx', 2],
+      ['\u3000\uFFFCx', 1],
+      [' \t\u00a0\uFFFC', 3],
+    ] as const) {
+      expect(
+        reindentNeedsCore(make([text, 'next'], [hole(0, at, 9)]), 0),
+        JSON.stringify(text),
+      ).toBe(true);
+    }
+  });
+
+  it('is false without a part not loaded right after the run', () => {
+    expect(reindentNeedsCore(make(['  x', 'y'], []), 0)).toBe(false);
+    expect(reindentNeedsCore(make(['x', 'y'], []), 0)).toBe(false);
+    expect(
+      reindentNeedsCore(make(['  x\uFFFC', 'y'], [hole(0, 3, 9)]), 0),
+    ).toBe(false);
+    expect(reindentNeedsCore(make(['  x', '\uFFFC'], [hole(1, 0, 9)]), 0)).toBe(
+      false,
+    );
+  });
+
+  it('does not take a placeholder character the core did not write for a hole', () => {
+    expect(reindentNeedsCore(make(['  \uFFFCx', 'y'], []), 0)).toBe(false);
+  });
+
+  it('is false for a window that does not start the file', () => {
+    const state = make(['  \uFFFCx', 'y'], [hole(0, 2, 9)]);
+    expect(reindentNeedsCore(state, 0)).toBe(true);
+    expect(reindentNeedsCore(state, 1)).toBe(false);
+    expect(reindentNeedsCore(state, 500)).toBe(false);
   });
 });
