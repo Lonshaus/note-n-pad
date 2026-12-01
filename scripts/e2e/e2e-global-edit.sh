@@ -103,6 +103,13 @@ source "$HOME/.cargo/env" 2>/dev/null
 # kept on descriptors 7 (requests) and 8 (responses). bash 3.2 has no coproc
 # and keeps a node per request.
 AUTO_PID=
+# How often settle and select_all check. A check through the client is cheap;
+# on bash 3.2 each check starts a node, so once a second as before.
+if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
+  POLL_SECS=0.1
+else
+  POLL_SECS=1
+fi
 auto_alive() {
   [ -n "$AUTO_PID" ] && kill -0 "$AUTO_PID" 2>/dev/null
 }
@@ -256,10 +263,26 @@ file_sha256() {
     shasum -a 256 "$1" | cut -d' ' -f1
   fi
 }
+# e2e_wait_until checking every $POLL_SECS seconds: with the client, a check
+# right after a key often comes before the editor has settled, and a whole
+# second until the next one adds up over the rows.
+poll_until() {
+  local timeout="$1" started=$SECONDS what
+  shift
+  while ! "$@"; do
+    if [ $((SECONDS - started)) -ge "$timeout" ]; then
+      what="$*"
+      printf 'wait: gave up after %s s: %s\n' "$timeout" "${what:0:200}" >&2
+      return 1
+    fi
+    sleep "$POLL_SECS"
+  done
+  return 0
+}
 # Wait for no swap and an empty queue, then a moment for what a settled editor
 # may still start.
 settle() {
-  if ! e2e_wait_until "${1:-300}" _e2e_eval_equals "$DL" "$(js_settled)" "true"; then
+  if ! poll_until "${1:-300}" _e2e_eval_equals "$DL" "$(js_settled)" "true"; then
     bad "settle: the editor did not settle in ${1:-300} s"
   fi
   sleep 1
@@ -282,7 +305,7 @@ press_mod() {
 }
 select_all() {
   evl "$DL" "__t.focus();__t.mod('a')" >/dev/null
-  if ! e2e_wait_until 600 _e2e_eval_equals "$DL" "String(__t.isAll($END_LINE,$END_COL))" "true"; then
+  if ! poll_until 600 _e2e_eval_equals "$DL" "String(__t.isAll($END_LINE,$END_COL))" "true"; then
     bad "select_all: the selection never became the whole file"
   fi
 }
