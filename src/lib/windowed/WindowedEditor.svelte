@@ -5166,8 +5166,12 @@
       view.state.doc.lines,
     );
     const line = view.state.doc.line(localNo);
+    // Block tops are measured below the content's top padding, which
+    // captureAnchor took off.
     view.scrollDOM.scrollTop =
-      view.lineBlockAt(line.from).top + anchor.pixelWithin;
+      view.lineBlockAt(line.from).top +
+      view.documentPadding.top +
+      anchor.pixelWithin;
   }
 
   function scrollLineToTop(globalLine: number): void {
