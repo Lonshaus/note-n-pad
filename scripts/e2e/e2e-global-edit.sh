@@ -1582,15 +1582,31 @@ begin_fixture() {
   open_windowed "$DOC" 2
   check "word wrap is off in the editor" "$(e2e_read "$DL" "String(__auto.getEditorState().wordWrap)")" "false"
 }
+# Diagnostics printed when a check of the cases below fails. The JavaScript is
+# kept in variables: inside a command substitution bash 3.2 brace-expands a
+# comma between braces and splits the expression.
+DIAG_WINDOW_JS='(()=>{const i=__auto.windowedInfo();const ls=__auto.getContent().split("\n");const holes=[];ls.forEach((l,k)=>{const at=[];for(let p=l.indexOf("\uFFFC");p>=0;p=l.indexOf("\uFFFC",p+1)){at.push(p);}if(at.length>0){holes.push({line:i.windowStartLine+k,len:l.length,at:at});}});return JSON.stringify({start:i.windowStartLine,lines:ls.length,total:i.totalLines,sel:__auto.windowedGlobalSel(),info:__auto.windowedGlobalInfo(),geo:__auto.windowedViewGeometry(),holes:holes,trace:__auto.windowedTrace().slice(-30)});})()'
+DIAG_DIFF_JS='(()=>{const a=__auto.getContent();const b=window.__cmp;const esc=(s)=>s.replace(/[\u0000-\u001f\uFFFC]/g,(ch)=>"<"+ch.charCodeAt(0).toString(16)+">");if(typeof b!=="string"){return JSON.stringify({cmpType:typeof b,len:a.length});}const n=Math.min(a.length,b.length);let d=0;while(d<n&&a.charCodeAt(d)===b.charCodeAt(d)){d+=1;}const before=a.slice(0,d);const nl=before.lastIndexOf("\n");return JSON.stringify({cmpLen:b.length,len:a.length,first:d,line:before.split("\n").length-1,col:d-nl-1,got:esc(a.slice(Math.max(0,d-80),d+80)),want:esc(b.slice(Math.max(0,d-80),d+80))});})()'
+diag_window() {
+  echo "DIAG window ($1): $(evl "$DL" "$DIAG_WINDOW_JS")"
+}
+diag_diff() {
+  echo "DIAG diff ($1): $(evl "$DL" "$DIAG_DIFF_JS")"
+}
 # Re-indent with `window.__cmp` the text the window must show afterwards: no
 # window is installed, the text and the scroll are as expected. $1 names the case.
 reindent_in_place() {
-  local inst view
+  local inst view same
   inst=$(ginfo windowInstalls)
   view=$(view_state)
   reindent
   check "$1: no window was installed" "$(ginfo windowInstalls)" "$inst"
-  check "$1: the window shows what it showed, the first line as expected" "$(e2e_read "$DL" "String(__auto.getContent()===window.__cmp)")" "true"
+  same=$(e2e_read "$DL" "String(__auto.getContent()===window.__cmp)")
+  check "$1: the window shows what it showed, the first line as expected" "$same" "true"
+  if [ "$same" != "true" ]; then
+    diag_diff "$1"
+    diag_window "$1"
+  fi
   check "$1: the window and the scroll are where they were" "$(view_state)" "$view"
 }
 # Save and compare the file's bytes with the SHA-256 $2.
@@ -1609,7 +1625,12 @@ long_end_window() {
   fi
   select_to_near_end
   check "the window is away from the file's start" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine>0)")" "true"
-  check "the marker of line $LONG_LINE was clicked" "$(e2e_read "$DL" "String(__auto.windowedMarkerClick($LONG_LINE,0))")" "true"
+  local clicked
+  clicked=$(e2e_read "$DL" "String(__auto.windowedMarkerClick($LONG_LINE,0))")
+  check "the marker of line $LONG_LINE was clicked" "$clicked" "true"
+  if [ "$clicked" != "true" ]; then
+    diag_window "marker of line $LONG_LINE"
+  fi
   settle
   check "line $LONG_LINE shows its opened part" "$(e2e_read "$DL" "String(__auto.getContent().split('\n')[$LONG_LINE-__auto.windowedInfo().windowStartLine].length>=1000000)")" "true"
   evl "$DL" "window.__cmp=__auto.getContent();1" >/dev/null
@@ -1630,6 +1651,7 @@ select_to_near_end
 scroll_window_to_top
 check "the window starts the file" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "0"
 evl "$DL" "(()=>{const c=__auto.getContent();window.__cmp=c.startsWith('  ')?c.slice(2):null;return 1;})()" >/dev/null
+diag_window "case 2 before Re-indent"
 reindent_in_place "case 2"
 check "case 2: the file is as long as without the two spaces" "$(total)" "$FIX_SIZE"
 file_is "case 2: the file is the fixture" "$FIX_SHA"
@@ -1652,7 +1674,8 @@ begin_fixture lead
 evl "$DL" "__t.focus()" >/dev/null
 check "the click at 0:0 was made" "$(e2e_read "$DL" "String(__auto.windowedPointerSelect(0))")" "true"
 settle
-check "line 0 shows 1 MiB of spaces and a marker" "$(e2e_read "$DL" "(()=>{const c=__auto.getContent();return String(c.indexOf('\uFFFC')===1048576 && c.slice(0,1048576).trim()==='');})()")" "true"
+CASE4_JS="(()=>{const c=__auto.getContent();return String(c.indexOf('\uFFFC')===1048576 && c.slice(0,1048576).trim()==='');})()"
+check "line 0 shows 1 MiB of spaces and a marker" "$(e2e_read "$DL" "$CASE4_JS")" "true"
 evl "$DL" "(()=>{const c=__auto.getContent();window.__cmp='x'.repeat(1048576)+c.slice(1048576);return 1;})()" >/dev/null
 reindent_in_place "case 4"
 check "case 4: the whitespace is gone from the file" "$(total)" "$((FIX_SIZE - 1258291))"
