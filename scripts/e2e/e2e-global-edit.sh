@@ -452,6 +452,7 @@ fi
 printf 'seed\n' >"$WORK/seed.txt"
 # What the file checks below read: modes of one script.
 cat >"$WORK/chk.py" <<'PYEOF'
+import hashlib
 import re
 import sys
 
@@ -506,6 +507,15 @@ elif mode == 'tail':
     at, col = int(sys.argv[4]), int(sys.argv[5])
     starts = [0] + [m.end() for m in re.finditer(r'\r\n|\r|\n', orig)]
     print('true' if new == orig[starts[at] + col:] else 'false')
+elif mode == 'sha-prefixed':
+    # sha-prefixed FILE PREFIX: the SHA-256 of PREFIX followed by FILE.
+    data = open(sys.argv[2], 'rb').read()
+    print(hashlib.sha256(sys.argv[3].encode() + data).hexdigest())
+elif mode == 'sha-stripped':
+    # sha-stripped FILE: the SHA-256 of FILE without the spaces its first line
+    # opens with.
+    data = open(sys.argv[2], 'rb').read()
+    print(hashlib.sha256(data.lstrip(b' ')).hexdigest())
 PYEOF
 
 restore_state() {
@@ -519,6 +529,9 @@ restore_state() {
     if [ -n "${ORIG_SELECT:-}" ]; then
       evl "$dl" "__auto.setLargeSelectAll('$ORIG_SELECT')" >/dev/null 2>&1
     fi
+    if [ -n "${ORIG_WRAP:-}" ]; then
+      evl "$dl" "__auto.setWordWrap($ORIG_WRAP);1" >/dev/null 2>&1
+    fi
   fi
   quit_app
   auto_stop
@@ -531,6 +544,10 @@ restore_state() {
     fi
     if [ -n "${ORIG_SELECT:-}" ]; then
       jq --arg v "$ORIG_SELECT" '.large_select_all = $v' "$APPDIR/settings.json" >"$APPDIR/settings.json.tmp" \
+        && mv "$APPDIR/settings.json.tmp" "$APPDIR/settings.json"
+    fi
+    if [ -n "${ORIG_WRAP:-}" ]; then
+      jq --argjson w "$ORIG_WRAP" '.editor_word_wrap = $w' "$APPDIR/settings.json" >"$APPDIR/settings.json.tmp" \
         && mv "$APPDIR/settings.json.tmp" "$APPDIR/settings.json"
     fi
   fi
@@ -552,7 +569,8 @@ e2e_wait_eval "$DL" "String(typeof __auto!=='undefined' && typeof __auto.windowe
 # The settings are the user's real ones: capture them for the trap to restore.
 ORIG_LANG=$(e2e_read "$DL" "String(__auto.getLanguage())")
 ORIG_SELECT=$(e2e_read "$DL" "String(__auto.largeSelectAllMode())")
-echo "original language: $ORIG_LANG, large_select_all: $ORIG_SELECT"
+ORIG_WRAP=$(e2e_read "$DL" "String(__auto.getEditorState().wordWrap)")
+echo "original language: $ORIG_LANG, large_select_all: $ORIG_SELECT, word wrap: $ORIG_WRAP"
 evl "$DL" "__auto.setLanguage('en')" >/dev/null
 evl "$DL" "__auto.setLargeSelectAll('file')" >/dev/null
 e2e_wait_setting large_select_all "file"
@@ -1410,7 +1428,7 @@ type_two_spaces_at_start() {
   check "the click at the file's first line was made" "$(e2e_read "$DL" "String(__auto.windowedPointerSelect(0))")" "true"
   evl "$DL" "document.execCommand('insertText',false,'  ')" >/dev/null
   settle
-  check "the two spaces are typed" "$(total)" "$((BASE_SIZE + 2))"
+  check "the two spaces are typed" "$(total)" "$((${FIX_SIZE:-$BASE_SIZE} + 2))"
 }
 # Select All and Shift+Up twice: a selection from 0:0 to a line near the end.
 select_to_near_end() {
@@ -1518,6 +1536,151 @@ check "the window and the scroll are where they were" "$(view_state)" "$VIEW16"
 check "the selection is as it was" "$(gsel)" '{"anchor":{"line":5000,"col":0},"head":{"line":5000,"col":1}}'
 check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
 close_windowed
+echo "--- a core Re-indent shows its change in place: every other line keeps what it shows ---"
+# Word wrap is off, so a line's height does not depend on its length: a change
+# to the first line's length above the screen leaves scrollTop as it is.
+evl "$DL" "__auto.setWordWrap(false);1" >/dev/null
+e2e_wait_eval "$DL" "String(__auto.getEditorState().wordWrap)" "false"
+python3 - "$WORK" "$N_LINES" <<'PYEOF'
+import sys
+
+work, n = sys.argv[1], int(sys.argv[2])
+MIB = 1048576
+
+
+def line(i):
+    return f'{i:010d} ' + 'x' * 36
+
+
+def long_line(i):
+    # 1.5 MiB in 16-byte blocks, so that every position reads differently.
+    return ''.join(f'{i % 100000:05d}{k:06d}abcde' for k in range(98304))
+
+
+def write(name, lines):
+    with open(f'{work}/{name}.log', 'w', newline='') as f:
+        f.write('\n'.join(lines))
+
+
+base = [line(i) for i in range(1, n + 1)]
+for name, at in (('longend', n - 12), ('longstart', 3)):
+    lines = list(base)
+    for i in range(at, at + 3):
+        lines[i] = long_line(i)
+    write(name, lines)
+short = [line(i) for i in range(1, 101)]
+write('lead', [' ' * 1258291 + 'x' * (3 * MIB // 2)] + short)
+write('leadhole', [' ' * 307200 + 'x' * MIB] + short)
+PYEOF
+# Open a copy of fixture $1 as tab 2; FIX_SIZE and FIX_SHA are the fixture's.
+begin_fixture() {
+  NEXT=$((NEXT + 1))
+  DOC="$WORK/doc$NEXT.log"
+  cp "$WORK/$1.log" "$DOC"
+  FIX_SIZE=$(file_size "$DOC")
+  FIX_SHA=$(file_sha256 "$DOC")
+  open_windowed "$DOC" 2
+  check "word wrap is off in the editor" "$(e2e_read "$DL" "String(__auto.getEditorState().wordWrap)")" "false"
+}
+# Re-indent with `window.__cmp` the text the window must show afterwards: no
+# window is installed, the text and the scroll are as expected. $1 names the case.
+reindent_in_place() {
+  local inst view
+  inst=$(ginfo windowInstalls)
+  view=$(view_state)
+  reindent
+  check "$1: no window was installed" "$(ginfo windowInstalls)" "$inst"
+  check "$1: the window shows what it showed, the first line as expected" "$(e2e_read "$DL" "String(__auto.getContent()===window.__cmp)")" "true"
+  check "$1: the window and the scroll are where they were" "$(view_state)" "$view"
+}
+# Save and compare the file's bytes with the SHA-256 $2.
+file_is() {
+  save_active
+  check "$1" "$(file_sha256 "$DOC")" "$2"
+}
+LONG_LINE=$((N_LINES - 12))
+# Cases 1 and 3: the selection runs from 0:0 to a line near the end, whose
+# window shows long lines above it; the one at LONG_LINE has been opened by
+# its marker.
+long_end_window() {
+  begin_fixture longend
+  if [ "$1" = spaces ]; then
+    type_two_spaces_at_start
+  fi
+  select_to_near_end
+  check "the window is away from the file's start" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine>0)")" "true"
+  check "the marker of line $LONG_LINE was clicked" "$(e2e_read "$DL" "String(__auto.windowedMarkerClick($LONG_LINE,0))")" "true"
+  settle
+  check "line $LONG_LINE shows its opened part" "$(e2e_read "$DL" "String(__auto.getContent().split('\n')[$LONG_LINE-__auto.windowedInfo().windowStartLine].length>=1000000)")" "true"
+  evl "$DL" "window.__cmp=__auto.getContent();1" >/dev/null
+}
+echo "--- 1. the window does not start the file, two spaces on its first line ---"
+long_end_window spaces
+reindent_in_place "case 1"
+check "case 1: the file is as long as without the two spaces" "$(total)" "$FIX_SIZE"
+file_is "case 1: the file is the fixture" "$FIX_SHA"
+undo_to "$((FIX_SIZE + 2))"
+file_is "case 1: one undo brings the two spaces back" "$(python3 "$WORK/chk.py" sha-prefixed "$WORK/longend.log" '  ')"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- 2. the window starts the file, no hole in the first line ---"
+begin_fixture longstart
+type_two_spaces_at_start
+select_to_near_end
+scroll_window_to_top
+check "the window starts the file" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "0"
+evl "$DL" "(()=>{const c=__auto.getContent();window.__cmp=c.startsWith('  ')?c.slice(2):null;return 1;})()" >/dev/null
+reindent_in_place "case 2"
+check "case 2: the file is as long as without the two spaces" "$(total)" "$FIX_SIZE"
+file_is "case 2: the file is the fixture" "$FIX_SHA"
+undo_to "$((FIX_SIZE + 2))"
+file_is "case 2: one undo brings the two spaces back" "$(python3 "$WORK/chk.py" sha-prefixed "$WORK/longstart.log" '  ')"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- 3. nothing to remove: the window stays exactly as it is ---"
+long_end_window plain
+reindent_in_place "case 3"
+check "case 3: the file is as long as it was" "$(total)" "$FIX_SIZE"
+file_is "case 3: the file is the fixture" "$FIX_SHA"
+evl "$DL" "__auto.windowedUndo()" >/dev/null
+settle
+file_is "case 3: an undo changes nothing" "$FIX_SHA"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- 4. whitespace longer than the first line's loaded part ---"
+begin_fixture lead
+evl "$DL" "__t.focus()" >/dev/null
+check "the click at 0:0 was made" "$(e2e_read "$DL" "String(__auto.windowedPointerSelect(0))")" "true"
+settle
+check "line 0 shows 1 MiB of spaces and a marker" "$(e2e_read "$DL" "(()=>{const c=__auto.getContent();return String(c.indexOf('\uFFFC')===1048576 && c.slice(0,1048576).trim()==='');})()")" "true"
+evl "$DL" "(()=>{const c=__auto.getContent();window.__cmp='x'.repeat(1048576)+c.slice(1048576);return 1;})()" >/dev/null
+reindent_in_place "case 4"
+check "case 4: the whitespace is gone from the file" "$(total)" "$((FIX_SIZE - 1258291))"
+file_is "case 4: the file is the fixture without the whitespace" "$(python3 "$WORK/chk.py" sha-stripped "$WORK/lead.log")"
+undo_to "$FIX_SIZE"
+file_is "case 4: one undo gives the fixture back" "$FIX_SHA"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- 5. the whitespace ends where the hidden part ends ---"
+begin_fixture leadhole
+# The first line shows its first 1 MiB; its marker shows the next part, which
+# the line's end pulls back to start exactly after the spaces.
+check "the marker of line 0 was clicked" "$(e2e_read "$DL" "String(__auto.windowedMarkerClick(0,0))")" "true"
+e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedInfo().windowStartLine===0 && __auto.windowedGlobalInfo().settled)" "true"
+evl "$DL" "__t.focus()" >/dev/null
+check "the click at 0:0 was made" "$(e2e_read "$DL" "String(__auto.windowedPointerSelect(0))")" "true"
+settle
+check "line 0 is a marker and 1 MiB of x" "$(e2e_read "$DL" "(()=>{const c=__auto.getContent();return String(c[0]==='\uFFFC' && c.indexOf('\n')===1048577);})()")" "true"
+evl "$DL" "(()=>{window.__cmp=__auto.getContent().slice(1);return 1;})()" >/dev/null
+reindent_in_place "case 5"
+check "case 5: the whitespace is gone from the file" "$(total)" "$((FIX_SIZE - 307200))"
+file_is "case 5: the file is the fixture without the whitespace" "$(python3 "$WORK/chk.py" sha-stripped "$WORK/leadhole.log")"
+undo_to "$FIX_SIZE"
+file_is "case 5: one undo gives the fixture back" "$FIX_SHA"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+evl "$DL" "__auto.setWordWrap($ORIG_WRAP);1" >/dev/null
+e2e_wait_eval "$DL" "String(__auto.getEditorState().wordWrap)" "$ORIG_WRAP"
 check "no exception thrown in the whole run" "$(e2e_read "$DL" "$(js_errors)")" "0"
 fi
 
@@ -1526,6 +1689,7 @@ evl "$DL" "__auto.setLanguage('$ORIG_LANG')" >/dev/null
 e2e_wait_setting language "$ORIG_LANG"
 evl "$DL" "__auto.setLargeSelectAll('$ORIG_SELECT')" >/dev/null
 e2e_wait_setting large_select_all "$ORIG_SELECT"
+evl "$DL" "__auto.setWordWrap($ORIG_WRAP);1" >/dev/null
 quit_app
 wipe_test_docs
 rm -rf "$WORK"

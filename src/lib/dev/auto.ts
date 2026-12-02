@@ -346,6 +346,10 @@ export interface DocumentHooks {
   } | null;
   /** A pointer click at a global byte offset inside the loaded window. */
   windowedPointerSelect: (offset: number) => boolean;
+  /** A click on the `index`th marker of a global line, as the marker handles
+   *  it; false when the window does not hold the line or it has no such
+   *  marker. */
+  windowedMarkerClick: (line: number, index: number) => boolean;
   /** Whether the window swap now running leaves the editor open to input. */
   windowedSwapKeepsInput: () => boolean;
   /** Whether the large-file viewer's selection is the whole file. */

@@ -399,6 +399,7 @@
     };
     viewGeometry: () => WindowedViewGeometry | null;
     pointerSelect: (offset: number) => boolean;
+    markerClick: (line: number, index: number) => boolean;
     swapKeepsInputNow: () => boolean;
     focus: () => void;
     endComposition: () => Promise<void>;
@@ -2626,6 +2627,8 @@
           windowedGlobalInfo: () => windowedRef?.globalInfo() ?? null,
           windowedPointerSelect: (offset: number) =>
             windowedRef?.pointerSelect(offset) ?? false,
+          windowedMarkerClick: (line: number, index: number) =>
+            windowedRef?.markerClick(line, index) ?? false,
           windowedSwapKeepsInput: () =>
             windowedRef?.swapKeepsInputNow() ?? false,
           largeWholeFile: () => largeRef?.largeWholeFile() ?? false,

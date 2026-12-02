@@ -14,6 +14,7 @@
     Prec,
     Text,
     Transaction,
+    ChangeSet,
     type Extension,
     type RangeSet,
     type TransactionSpec,
@@ -90,6 +91,7 @@
     replayKind,
     replayReady,
     replaceRoute,
+    sameSelection,
     selectAllTarget,
     selectionAfterChange,
     selectionAfterSwap,
@@ -190,6 +192,7 @@
     clickScrollSpan,
     cutLines,
     docPos,
+    firstLineStart,
     forcedMoves,
     hiddenAt,
     hiddenEnds,
@@ -201,6 +204,7 @@
     keptRequest,
     keptSchedule,
     lineLength,
+    linePieces,
     livePos,
     mapKeptRequests,
     markerRead,
@@ -217,6 +221,8 @@
     runKeptList,
     runsRecordedCommand,
     setHoles,
+    setReadFor,
+    spliceLineHoles,
     viewSelection,
     windowHoles,
     type BudgetPhase,
@@ -2947,24 +2953,26 @@
     heldCaret = null;
     reportSelection();
   }
-  // Run a global operation behind the edits typed so far. False when it failed
-  // (the editor is locked then) or the editor is gone.
+  // Run a global operation behind the edits typed so far. Its result, or null
+  // when it failed (the editor is locked then) or the editor is gone.
   async function runGlobal(
     call: () => Promise<GlobalResult>,
-  ): Promise<boolean> {
+  ): Promise<GlobalResult | null> {
+    let result = null as GlobalResult | null;
     try {
       await behindApplies(async () => {
         const res = await call();
         if (!gone) {
           applyGlobalResult(res);
+          result = res;
         }
       });
-      return !gone;
+      return gone ? null : result;
     } catch (e) {
       if (!gone) {
         lock(t('editor.locked.write', { detail: String(e) }));
       }
-      return false;
+      return null;
     }
   }
   // The window swap that runs a global operation and shows its result. The
@@ -3691,7 +3699,7 @@
       return true;
     }
     const call = callFor(stop.action, stop.item);
-    return call !== null && (await runGlobal(call));
+    return call !== null && (await runGlobal(call)) !== null;
   }
   // Replay the queue into the core through the shadow, up to the slot of an
   // open composition. The selection it reached becomes the global one. Stops at
@@ -4611,6 +4619,95 @@
       click: opts?.click,
     });
   }
+  // The window as it is, with a core Re-indent's change shown in place: only
+  // the first line's leading whitespace goes, every other line keeps what it
+  // shows. `selBefore` is the global selection before the operation. False
+  // when the window has to be read again.
+  async function showReindentInPlace(
+    res: GlobalResult,
+    selBefore: LineSelection,
+  ): Promise<boolean> {
+    const v = view;
+    if (v === undefined) {
+      return false;
+    }
+    const edit = res.edits[0];
+    if (
+      res.edits.length > 1 ||
+      (edit !== undefined && (edit.start !== 0 || edit.text !== ''))
+    ) {
+      return false;
+    }
+    const w = edit?.end ?? 0;
+    // The window's text is unchanged: its selection stays the one it was read
+    // for, or becomes the one the operation leaves.
+    if (edit === undefined || windowStartLine > 0) {
+      windowStartOffset -= w;
+      windowEndOffset -= w;
+      if (sameSelection(readForOf(v.state), selBefore)) {
+        v.dispatch({ effects: setReadFor(res.sel) });
+      }
+      return true;
+    }
+    if (placedHoles(v.state).every((h) => h.line > 0)) {
+      const g = mainGeometry();
+      let landed: number;
+      applyingRemote = true;
+      try {
+        landed = mirrorEdits(v, g, res.edits);
+      } finally {
+        applyingRemote = false;
+      }
+      takeMainGeometry(g);
+      return landed === 1;
+    }
+    // The first line has a hole: it is read alone, from where the text that
+    // was shown after the whitespace begins.
+    const seq = editSeq;
+    let read: WindowRead;
+    try {
+      read = await invoke<WindowRead>('windowed_read', {
+        sessionId,
+        startLine: 0,
+        endLine: 1,
+        keep: [{ line: 0, start: firstLineStart(linePieces(v.state, 0), w) }],
+        view: screenLines(),
+      });
+    } catch (e) {
+      lock(t('editor.locked.read', { detail: String(e) }));
+      return false;
+    }
+    if (capture !== null || locked || view !== v || editSeq !== seq) {
+      return false;
+    }
+    const line = v.state.doc.line(1);
+    const changes = ChangeSet.of(
+      { from: 0, to: line.to, insert: read.text.replace(/(\r\n|\r|\n)$/, '') },
+      v.state.doc.length,
+    );
+    applyingRemote = true;
+    try {
+      v.dispatch({
+        changes,
+        effects: setHoles(
+          spliceLineHoles(
+            holesOf(v.state),
+            changes,
+            0,
+            read.holes,
+            markerLabel,
+          ),
+        ),
+      });
+    } finally {
+      applyingRemote = false;
+    }
+    const docAfter = v.state.doc.toString();
+    windowEndOffset =
+      windowStartOffset +
+      charToByte(docAfter, breaks, docAfter.length, holeSpans(v.state));
+    return true;
+  }
   // `op`, a global operation, runs behind the edits typed so far before the
   // window is read, and the window is then the one around the head of the
   // selection it leaves.
@@ -4679,11 +4776,34 @@
         if (pendingOp !== undefined) {
           const call = pendingOp;
           pendingOp = undefined;
-          if (!(await runGlobal(call))) {
+          const unshownBefore = unshownFrom;
+          const selBefore = globalSel;
+          const done = await runGlobal(call);
+          if (done === null) {
             endSwap();
             return;
           }
           globalRan = true;
+          if (
+            opts?.keepScroll === true &&
+            capture === null &&
+            unshownBefore === null &&
+            !locked &&
+            view !== undefined
+          ) {
+            if (await showReindentInPlace(done, selBefore)) {
+              unshownFrom = null;
+              trimLog();
+              alignViewToGlobal(view);
+              endSwap();
+              reportSelection();
+              return;
+            }
+            if (locked || view === undefined) {
+              endSwap();
+              return;
+            }
+          }
           w = nextWindow(
             opts?.keepScroll === true
               ? windowStartLine + MARGIN_LINES
@@ -6514,6 +6634,22 @@
       return false;
     }
     view.dispatch({ selection: { anchor: at }, userEvent: 'select.pointer' });
+    return true;
+  }
+  // DEV/automation: a click on the `index`th marker of global line `line`, as
+  // the marker's mousedown handles it. The marker need not be drawn: a long
+  // line without wrapping draws only its part near the view. False when the
+  // line has no such marker.
+  export function markerClick(line: number, index: number): boolean {
+    const local = line - windowStartLine;
+    if (view === undefined || local < 0 || local >= view.state.doc.lines) {
+      return false;
+    }
+    const hole = placedHoles(view.state).filter((h) => h.line === local)[index];
+    if (hole === undefined) {
+      return false;
+    }
+    onMarkerClick(view, hole.from);
     return true;
   }
   // Called by the host before a tab switch: ends an IME composition and
