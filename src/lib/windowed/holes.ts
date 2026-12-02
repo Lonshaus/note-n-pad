@@ -251,6 +251,23 @@ export function docPos(state: EditorState, pos: LinePos): number {
   }
   return line.from + Math.min(pos.col - extra, line.length);
 }
+/** The selection the view is given for the ends `anchor` and `head`: an
+ *  undirectional range (a Select Line, double-click or triple-click range) when
+ *  `undirectional` is set, else a directional one. */
+export function viewSelection(
+  anchor: number,
+  head: number,
+  undirectional: boolean,
+): EditorSelection {
+  return undirectional
+    ? EditorSelection.create([
+        EditorSelection.undirectionalRange(
+          Math.min(anchor, head),
+          Math.max(anchor, head),
+        ),
+      ])
+    : EditorSelection.single(anchor, head);
+}
 /** The length in columns of a window-local line as it is in the file: its
  *  document length plus what each hole stands for beyond its placeholder. */
 export function lineLength(state: EditorState, local: number): number {

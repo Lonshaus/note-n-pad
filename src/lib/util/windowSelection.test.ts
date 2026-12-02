@@ -17,6 +17,7 @@ import {
   movesSelection,
   nothingSelectableBefore,
   needsGlobalOp,
+  placedGlobal,
   queuedClipboardAction,
   queuedSelectEnds,
   replayKind,
@@ -26,6 +27,7 @@ import {
   selectAllTarget,
   selectionAfterChange,
   selectionAfterSwap,
+  toGlobalSelection,
   toLiveSelection,
   wholeFileAfter,
   wholeFileSelection,
@@ -453,7 +455,7 @@ describe('queuedSelectEnds', () => {
         convert,
         caret,
       ),
-    ).toEqual({ anchor: 1030, head: 1030 });
+    ).toEqual({ anchor: 1030, head: 1030, undirectional: false });
   });
   it('keeps the queued caret as the anchor of a shift-click', () => {
     expect(
@@ -463,7 +465,26 @@ describe('queuedSelectEnds', () => {
         convert,
         caret,
       ),
-    ).toEqual({ anchor: 900, head: 1040 });
+    ).toEqual({ anchor: 900, head: 1040, undirectional: false });
+  });
+  it('tells an undirectional range, a double-click range, from a directional one', () => {
+    const queue = (undirectional: boolean) =>
+      queuedSelectEnds(
+        { anchor: 5, head: 5 },
+        { anchor: 11, head: 47, undirectional },
+        convert,
+        caret,
+      );
+    expect(queue(true)).toEqual({
+      anchor: 1011,
+      head: 1047,
+      undirectional: true,
+    });
+    expect(queue(false)).toEqual({
+      anchor: 1011,
+      head: 1047,
+      undirectional: false,
+    });
   });
   it('tells which ends moved', () => {
     expect(movedEnds({ anchor: 1, head: 2 }, { anchor: 1, head: 3 })).toEqual({
@@ -788,7 +809,7 @@ describe('queuedSelectEnds with the ends the caller says moved', () => {
         { anchor: 900, head: 905 },
         { anchor: false, head: true },
       ),
-    ).toEqual({ anchor: 900, head: 1005 });
+    ).toEqual({ anchor: 900, head: 1005, undirectional: false });
   });
 });
 
@@ -1012,5 +1033,109 @@ describe('nothingSelectableBefore', () => {
         null,
       ),
     ).toBe(true);
+  });
+});
+
+describe('the undirectional flag of a selection', () => {
+  const flagged = (s: LineSelection): LineSelection => ({
+    ...s,
+    undirectional: true,
+  });
+
+  it('is carried to the global selection when set, and absent otherwise', () => {
+    expect(toGlobalSelection(flagged(sel(1, 0, 2, 0)), 100)).toEqual(
+      flagged(sel(101, 0, 102, 0)),
+    );
+    expect(toGlobalSelection(sel(1, 0, 2, 0), 100)).toStrictEqual(
+      sel(101, 0, 102, 0),
+    );
+  });
+
+  it("is the live selection's when an end moved", () => {
+    const global = flagged(sel(105, 0, 106, 0));
+    const prev = sel(5, 0, 6, 0);
+    expect(
+      selectionAfterChange(global, prev, sel(5, 0, 8, 0), 100, false),
+    ).toStrictEqual(sel(105, 0, 108, 0));
+    expect(
+      selectionAfterChange(
+        sel(105, 0, 106, 0),
+        prev,
+        flagged(sel(5, 0, 8, 0)),
+        100,
+        false,
+      ),
+    ).toEqual(flagged(sel(105, 0, 108, 0)));
+  });
+
+  it('is set by Select Line over the range already selected', () => {
+    const global = sel(105, 0, 106, 0);
+    const live = sel(5, 0, 6, 0);
+    expect(
+      selectionAfterChange(global, live, flagged(live), 100, false),
+    ).toEqual(flagged(global));
+  });
+
+  it("is the live range's when it drops the flag over the same positions", () => {
+    const live = sel(5, 0, 6, 0);
+    expect(
+      selectionAfterChange(
+        flagged(sel(105, 0, 106, 0)),
+        live,
+        live,
+        100,
+        false,
+      ),
+    ).toStrictEqual(sel(105, 0, 106, 0));
+  });
+
+  it('stays when neither end moved and the view drew a clamped image', () => {
+    // The global selection starts before the window; the view shows it clamped.
+    const global = flagged(sel(10, 2, 120, 5));
+    const clamped = sel(0, 0, 20, 5);
+    expect(selectionAfterChange(global, clamped, clamped, 100, false)).toEqual(
+      global,
+    );
+    expect(
+      selectionAfterChange(global, clamped, flagged(clamped), 100, false),
+    ).toEqual(global);
+    expect(
+      selectionAfterChange(
+        sel(10, 2, 120, 5),
+        clamped,
+        flagged(clamped),
+        100,
+        false,
+      ),
+    ).toStrictEqual(sel(10, 2, 120, 5));
+  });
+
+  it("is the live selection's on a document change and on a collapse", () => {
+    const global = flagged(sel(105, 0, 106, 0));
+    const live = sel(5, 0, 6, 0);
+    expect(
+      selectionAfterChange(global, live, flagged(live), 100, true),
+    ).toEqual(flagged(sel(105, 0, 106, 0)));
+    expect(selectionAfterChange(global, live, live, 100, true)).toStrictEqual(
+      sel(105, 0, 106, 0),
+    );
+    expect(
+      selectionAfterChange(global, live, sel(6, 0, 6, 0), 100, false),
+    ).toStrictEqual(sel(106, 0, 106, 0));
+    expect(
+      selectionAfterChange(
+        sel(105, 0, 106, 0),
+        live,
+        flagged(sel(6, 0, 6, 0)),
+        100,
+        false,
+      ),
+    ).toEqual(flagged(sel(106, 0, 106, 0)));
+  });
+
+  it('is added to a placed global selection when true, and left alone otherwise', () => {
+    const global = sel(5, 0, 6, 0);
+    expect(placedGlobal(global, true)).toEqual(flagged(global));
+    expect(placedGlobal(global, false)).toBe(global);
   });
 });

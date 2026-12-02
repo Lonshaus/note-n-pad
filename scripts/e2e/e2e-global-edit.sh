@@ -98,9 +98,58 @@ wipe_test_docs() {
 
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
-
+# One automation request per node start is slow where starting a process is
+# (Windows), so on bash 4 or later the requests go to one `auto.mjs --repl`
+# kept on descriptors 7 (requests) and 8 (responses). bash 3.2 has no coproc
+# and keeps a node per request.
+AUTO_PID=
+# How often settle and select_all check. A check through the client is cheap;
+# on bash 3.2 each check starts a node, so once a second as before.
+if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
+  POLL_SECS=0.1
+else
+  POLL_SECS=1
+fi
+auto_alive() {
+  [ -n "$AUTO_PID" ] && kill -0 "$AUTO_PID" 2>/dev/null
+}
+# Only from the top-level shell: a client started in a subshell ends with it.
+auto_start() {
+  exec 7>&- 8<&-
+  # A string, so that bash 3.2 never parses the coproc. The coproc's own
+  # descriptors are closed once copied, or the client never sees end of file.
+  eval 'coproc AUTO_CLIENT { exec node scripts/auto.mjs --repl; }
+    exec 7>&"${AUTO_CLIENT[1]}" 8<&"${AUTO_CLIENT[0]}"
+    AUTO_PID=$AUTO_CLIENT_PID
+    eval "exec ${AUTO_CLIENT[1]}>&- ${AUTO_CLIENT[0]}<&-"'
+}
+# Most requests come from subshells (`evl` is a pipeline), so the top-level
+# shell starts the client where it can: in `auto` and after each launch.
+auto_ensure() {
+  if [ "${BASH_VERSINFO[0]}" -ge 4 ] && [ "$BASH_SUBSHELL" -eq 0 ] && ! auto_alive; then
+    auto_start
+  fi
+}
+auto_stop() {
+  exec 7>&- 8<&-
+  if [ -n "$AUTO_PID" ]; then
+    wait "$AUTO_PID" 2>/dev/null
+    AUTO_PID=
+  fi
+  return 0
+}
 auto() {
-  node scripts/auto.mjs "$1" </dev/null
+  local line
+  auto_ensure
+  if [ "${BASH_VERSINFO[0]}" -lt 4 ] || ! auto_alive \
+    || ! (trap '' PIPE; printf '%s\n' "$1" >&7) 2>/dev/null; then
+    node scripts/auto.mjs "$1" </dev/null
+    return
+  fi
+  # End of file: the client ended on this request, which may have reached the
+  # app, so it is not sent again.
+  IFS= read -r line <&8 || return 1
+  printf '%s\n' "$line"
 }
 doc_label() {
   auto '{"id":3,"cmd":"list_windows"}' | jq -r '.data[]|select(.label|startswith("doc-"))|.label' | head -1
@@ -116,7 +165,7 @@ evl() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-global-edit$PART_SUFFIX.log" 2>&1 &
+  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-global-edit$PART_SUFFIX.log" 2>&1 7>&- 8<&- &
   e2e_report_port_holders
   local tries=0
   until e2e_automation_up; do
@@ -134,6 +183,7 @@ launch() {
   # the automation port does not mean vite got its port.
   e2e_report_port_holders
   sleep 4
+  auto_ensure
 }
 quit_app() {
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
@@ -160,6 +210,15 @@ if [ "$(uname -s)" = "Darwin" ]; then
 else
   DOC_START_KEY="Home"
   DOC_START_MODS="{ctrlKey:true,shiftKey:true}"
+fi
+# The syntax-move keys (section 4): Ctrl+Arrow on Darwin, Alt+Arrow elsewhere,
+# with and without Shift.
+if [ "$(uname -s)" = "Darwin" ]; then
+  SYNTAX_MODS="{ctrlKey:true}"
+  SYNTAX_SHIFT_MODS="{ctrlKey:true,shiftKey:true}"
+else
+  SYNTAX_MODS="{altKey:true}"
+  SYNTAX_SHIFT_MODS="{altKey:true,shiftKey:true}"
 fi
 # The page-side helpers every step below calls as __t.*.
 read -r -d '' HELPERS <<'JS'
@@ -204,10 +263,26 @@ file_sha256() {
     shasum -a 256 "$1" | cut -d' ' -f1
   fi
 }
+# e2e_wait_until checking every $POLL_SECS seconds: with the client, a check
+# right after a key often comes before the editor has settled, and a whole
+# second until the next one adds up over the rows.
+poll_until() {
+  local timeout="$1" started=$SECONDS what
+  shift
+  while ! "$@"; do
+    if [ $((SECONDS - started)) -ge "$timeout" ]; then
+      what="$*"
+      printf 'wait: gave up after %s s: %s\n' "$timeout" "${what:0:200}" >&2
+      return 1
+    fi
+    sleep "$POLL_SECS"
+  done
+  return 0
+}
 # Wait for no swap and an empty queue, then a moment for what a settled editor
 # may still start.
 settle() {
-  if ! e2e_wait_until "${1:-300}" _e2e_eval_equals "$DL" "$(js_settled)" "true"; then
+  if ! poll_until "${1:-300}" _e2e_eval_equals "$DL" "$(js_settled)" "true"; then
     bad "settle: the editor did not settle in ${1:-300} s"
   fi
   sleep 1
@@ -230,7 +305,7 @@ press_mod() {
 }
 select_all() {
   evl "$DL" "__t.focus();__t.mod('a')" >/dev/null
-  if ! e2e_wait_until 600 _e2e_eval_equals "$DL" "String(__t.isAll($END_LINE,$END_COL))" "true"; then
+  if ! poll_until 600 _e2e_eval_equals "$DL" "String(__t.isAll($END_LINE,$END_COL))" "true"; then
     bad "select_all: the selection never became the whole file"
   fi
 }
@@ -446,6 +521,7 @@ restore_state() {
     fi
   fi
   quit_app
+  auto_stop
   # Fallback: the app is dead now, so patch settings.json directly in case the
   # app-side restore above never reached a live automation port.
   if [ -f "$APPDIR/settings.json" ]; then
@@ -678,6 +754,10 @@ wleft|ArrowLeft|{altKey:true}
 wright|ArrowRight|{altKey:true}
 swleft|ArrowLeft|{altKey:true,shiftKey:true}
 swright|ArrowRight|{altKey:true,shiftKey:true}
+sxleft|ArrowLeft|{ctrlKey:true}
+sxright|ArrowRight|{ctrlKey:true}
+ssxleft|ArrowLeft|{ctrlKey:true,shiftKey:true}
+ssxright|ArrowRight|{ctrlKey:true,shiftKey:true}
 lbleft|ArrowLeft|{metaKey:true}
 lbright|ArrowRight|{metaKey:true}
 slbleft|ArrowLeft|{metaKey:true,shiftKey:true}
@@ -702,6 +782,10 @@ wleft|ArrowLeft|{ctrlKey:true}
 wright|ArrowRight|{ctrlKey:true}
 swleft|ArrowLeft|{ctrlKey:true,shiftKey:true}
 swright|ArrowRight|{ctrlKey:true,shiftKey:true}
+sxleft|ArrowLeft|{altKey:true}
+sxright|ArrowRight|{altKey:true}
+ssxleft|ArrowLeft|{altKey:true,shiftKey:true}
+ssxright|ArrowRight|{altKey:true,shiftKey:true}
 docstart|Home|{ctrlKey:true}
 docend|End|{ctrlKey:true}
 sdocstart|Home|{ctrlKey:true,shiftKey:true}
@@ -859,6 +943,110 @@ evl "$DL" "__auto.closeActiveTab()" >/dev/null
 e2e_wait_eval "$DL" "String(__auto.getTabs().length)" "2"
 evl "$DL" "__auto.switchTab($((WIN_TAB - 1)))" >/dev/null
 e2e_wait_eval "$DL" "String(__auto.getTabs()[$((WIN_TAB - 1))].active && __auto.isWindowedTab())" "true"
+echo "--- the syntax moves after Go To line 10000, and through a swap ---"
+# Without a language the syntax moves go to the start of the file, not of the
+# loaded part; a Select Line selection is turned toward the Shift key first.
+gends() {
+  gsel | jq -r '"\(.anchor.line):\(.anchor.col) \(.head.line):\(.head.col)"'
+}
+# Go To line 10000: a caret at line 9999 in a window that does not start the file.
+goto_10000() {
+  evl "$DL" "__auto.windowedGoto(10000)" >/dev/null
+  e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedGlobalSel().head.line===9999 && __auto.windowedInfo().windowStartLine>0 && __auto.windowedGlobalInfo().settled)" "true"
+  evl "$DL" "__t.focus()" >/dev/null
+  settle
+}
+goto_10000
+press ArrowLeft "$SYNTAX_MODS"
+settle
+check "Go To line 10000, syntax-left: a caret at the start of the file" "$(gends)" "0:0 0:0"
+check "Go To line 10000, syntax-left: the window starts the file" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "0"
+goto_10000
+press ArrowRight
+press ArrowRight
+press ArrowRight
+settle
+press ArrowRight "$SYNTAX_SHIFT_MODS"
+settle
+check "Go To line 10000, Right three times, Shift+syntax-right: the anchor stays, the head is at the start of the file" "$(gends)" "9999:3 0:0"
+goto_10000
+press "$LINE_KEY" "$LINE_MODS"
+settle
+press ArrowLeft "$SYNTAX_SHIFT_MODS"
+settle
+check "Go To line 10000, Select Line, Shift+syntax-left: turned first, the anchor is the end of the line" "$(gends)" "10000:0 0:0"
+goto_10000
+press ArrowDown '{shiftKey:true}'
+settle
+press "$LINE_KEY" "$LINE_MODS"
+settle
+press ArrowLeft "$SYNTAX_SHIFT_MODS"
+settle
+check "Go To line 10000, Shift+Down, Select Line, Shift+syntax-left: turned first" "$(gends)" "10000:0 0:0"
+# Select Line on line 5 in a window that starts the file, the window read away
+# from it and back, then Shift+syntax-left: the selection restored by the swap is
+# still a Select Line selection.
+evl "$DL" "__auto.windowedGoto(6)" >/dev/null
+e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedGlobalSel().head.line===5 && __auto.windowedInfo().windowStartLine===0 && __auto.windowedGlobalInfo().settled)" "true"
+evl "$DL" "__t.focus()" >/dev/null
+press "$LINE_KEY" "$LINE_MODS"
+settle
+check "Select Line on line 5: the selection is line 5" "$(gends)" "5:0 6:0"
+tries=0
+until [ "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine > 0)")" = "true" ]; do
+  evl "$DL" "(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=s.scrollHeight;return 1;})()" >/dev/null
+  sleep 2
+  tries=$((tries + 1))
+  if [ "$tries" -gt 60 ]; then
+    break
+  fi
+done
+check "the window moved away from the start of the file" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine > 0)")" "true"
+settle
+tries=0
+until [ "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine === 0 && __auto.windowedGlobalInfo().settled)")" = "true" ]; do
+  evl "$DL" "(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=0;return 1;})()" >/dev/null
+  sleep 2
+  tries=$((tries + 1))
+  if [ "$tries" -gt 60 ]; then
+    break
+  fi
+done
+check "the window starts the file again" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "0"
+check "the selection is still line 5" "$(gends)" "5:0 6:0"
+evl "$DL" "__t.focus()" >/dev/null
+press ArrowLeft "$SYNTAX_SHIFT_MODS"
+settle
+check "Shift+syntax-left after the swap: turned first, the anchor is the end of the line" "$(gends)" "6:0 0:0"
+# A double-click queued behind an undo is an undirectional range too: the
+# Shift key turns it. In one synchronous turn: the undo takes its hold, the y is
+# queued as text, the double-click on the run of x of line 10005 is queued, then
+# the key.
+goto_10000
+evl "$DL" "__t.focus();document.execCommand('insertText',false,'x')" >/dev/null
+settle
+QUEUED=$(e2e_read "$DL" "(()=>{
+  __t.mod('z');
+  __t.press('y');
+  const el = [...document.querySelectorAll('.cm-line')].find((e) => e.textContent.startsWith('0000010006 '));
+  const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode();
+  const range = document.createRange();
+  range.setStart(text, 20);
+  range.setEnd(text, 21);
+  const box = range.getBoundingClientRect();
+  const at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2, button: 0, bubbles: true, cancelable: true };
+  el.dispatchEvent(new MouseEvent('mousedown', Object.assign({ detail: 2 }, at)));
+  document.dispatchEvent(new MouseEvent('mouseup', at));
+  __t.press('ArrowLeft', $SYNTAX_SHIFT_MODS);
+  return String(__auto.windowedReplayLength());
+})()")
+check "the queue holds the y, the double-click and the key" "$QUEUED" "3"
+settle 600
+check "the double-click range was turned: the anchor is its end, the head the start of the file" "$(gends)" "10005:47 0:0"
+X36=$(printf 'x%.0s' $(seq 1 36))
+goto_10000
+check "the y went in at the caret the undo left, the typed x is gone" "$(e2e_read "$DL" "(()=>{const i = __auto.windowedInfo(); return __auto.getContent().split('\\n')[9999 - i.windowStartLine];})()")" "y0000010000 $X36"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
 close_windowed
 fi
 if [ "$GLOBAL_EDIT_PART" = main ]; then

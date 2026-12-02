@@ -159,13 +159,16 @@ export function selectionOutside(
 export function inputOutside(sel: LineSelection, win: WindowLines): boolean {
   return selectionOutside(sel, win) || coreOp(sel, win.holes);
 }
-/** Whether a move to the start or end of the file, `spec` being one of the
- *  four doc-edge selection commands, ends outside the loaded window. */
+/** Whether a move to the start or end of the file, `spec` being a doc-edge or
+ *  syntax-move selection command, ends outside the loaded window. */
 export function docEdgeOutside(
   spec: SelectSpec,
   win: WindowLines,
   totalLines: number,
 ): boolean {
+  if (spec.type === 'extendSyntax') {
+    return win.startLine > 0;
+  }
   if (spec.type !== 'docEdge' && spec.type !== 'extendDoc') {
     return false;
   }
@@ -302,6 +305,9 @@ export type SelectSpec =
   /** Moves the head by the replay; `forward` turns a Select Line selection. */
   | { type: 'extend'; forward: boolean | null }
   | { type: 'extendDoc'; end: boolean }
+  /** Moves the head to the start of the file; `forward` turns a Select Line
+   *  selection. */
+  | { type: 'extendSyntax'; forward: boolean }
   | { type: 'simplify' }
   | { type: 'line' }
   /** Acts at the head, or leaves the selection as it was. */
@@ -391,7 +397,8 @@ classify(
   ],
   LINE_BOUNDARY,
 );
-classify([cursorDocStart], {
+// Without a language the syntax moves go to the start of the file.
+classify([cursorDocStart, cursorSyntaxLeft, cursorSyntaxRight], {
   type: 'select',
   select: { type: 'docEdge', end: false },
 });
@@ -444,6 +451,14 @@ classify([selectDocEnd], {
   type: 'select',
   select: { type: 'extendDoc', end: true },
 });
+classify([selectSyntaxLeft], {
+  type: 'select',
+  select: { type: 'extendSyntax', forward: false },
+});
+classify([selectSyntaxRight], {
+  type: 'select',
+  select: { type: 'extendSyntax', forward: true },
+});
 classify([simplifySelection], {
   type: 'select',
   select: { type: 'simplify' },
@@ -472,19 +487,8 @@ classify([insertNewlineAndIndent], { type: 'enter' });
 classify([splitLine], { type: 'split' });
 classify([indentMore, tabKey], { type: 'indent' });
 classify([indentLess, shiftTabKey], { type: 'outdent' });
-// The syntax moves jump to the ends of the window, not of the file, without a
-// language; they run on the window until they are classed with the doc edges.
-classify(
-  [
-    toggleTabFocusMode,
-    selectAll,
-    cursorSyntaxLeft,
-    cursorSyntaxRight,
-    selectSyntaxLeft,
-    selectSyntaxRight,
-  ],
-  { type: 'normal' },
-);
+// Run on the window as they are.
+classify([toggleTabFocusMode, selectAll], { type: 'normal' });
 // Edits that are no goal of the global path, and the ones that do nothing
 // without a language or on a selection: they stay as they were.
 classify(
@@ -620,23 +624,30 @@ function clipAction(
     cut: { copy, remove, linewise: caret, refuseSupply },
   };
 }
-/** The doc-edge command a key is, when its target lies outside the window. */
+/** The doc-edge command a key is, when its target lies outside the window. A
+ *  selecting syntax move also goes when the window does not hold `sel`: the
+ *  view cannot turn a Select Line selection it holds clamped. */
 export function docEdgeSelect(i: {
   commands: readonly Command[];
   panelOpen: boolean;
   own: OwnCommands;
   totalLines: number;
   win: WindowLines;
+  sel: LineSelection;
 }): SelectSpec | undefined {
   for (const command of i.commands) {
     const cls = classifyCommand(command, i.own);
     if (cls === undefined || (cls.type === 'closeBox' && !i.panelOpen)) {
       continue;
     }
-    return cls.type === 'select' &&
-      docEdgeOutside(cls.select, i.win, i.totalLines)
-      ? cls.select
-      : undefined;
+    if (cls.type !== 'select') {
+      return undefined;
+    }
+    const goes =
+      docEdgeOutside(cls.select, i.win, i.totalLines) ||
+      (cls.select.type === 'extendSyntax' &&
+        !insideWindow(i.sel, i.win.startLine, i.win.lineCount, i.win.holes));
+    return goes ? cls.select : undefined;
   }
   return undefined;
 }
@@ -846,6 +857,15 @@ const before = (a: LinePos, b: LinePos): boolean =>
 const same = (a: LinePos, b: LinePos): boolean =>
   a.line === b.line && a.col === b.col;
 const cursorAt = (p: LinePos): LineSelection => ({ anchor: p, head: p });
+/** Whether a Shift key toward `forward` first turns the selection: a Select
+ *  Line selection whose head is on the other side. */
+function turns(sel: LineSelection, forward: boolean | null): boolean {
+  return (
+    sel.undirectional === true &&
+    forward !== null &&
+    !before(sel.head, sel.anchor) !== forward
+  );
+}
 /** Whether `globalSelectAction` needs the end of the file. */
 export function needsEndPos(spec: SelectSpec): boolean {
   return (
@@ -889,16 +909,22 @@ export function globalSelectAction(
         restore: null,
       };
     case 'extend': {
-      const turn =
-        sel.undirectional === true &&
-        spec.forward !== null &&
-        !before(sel.head, sel.anchor) !== spec.forward;
+      const turn = turns(sel, spec.forward);
       return {
         sel: turn ? { anchor: sel.head, head: sel.anchor } : sel,
         replay: true,
         restore: null,
       };
     }
+    case 'extendSyntax':
+      return {
+        sel: {
+          anchor: turns(sel, spec.forward) ? sel.head : sel.anchor,
+          head: start,
+        },
+        replay: false,
+        restore: null,
+      };
     case 'extendDoc':
       return {
         sel: { anchor: sel.anchor, head: spec.end ? end : start },

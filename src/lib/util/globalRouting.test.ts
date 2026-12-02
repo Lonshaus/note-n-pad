@@ -9,10 +9,12 @@ import {
   type StateCommand,
   type Transaction,
 } from '@codemirror/state';
-import type { Command, KeyBinding } from '@codemirror/view';
+import { Direction, type Command, type KeyBinding } from '@codemirror/view';
 import {
   cursorDocEnd,
   cursorDocStart,
+  cursorSyntaxLeft,
+  cursorSyntaxRight,
   indentLess,
   indentMore,
   insertNewlineAndIndent,
@@ -21,6 +23,8 @@ import {
   selectLine,
   selectLineDown,
   selectLineUp,
+  selectSyntaxLeft,
+  selectSyntaxRight,
   simplifySelection,
 } from '@codemirror/commands';
 import { REBINDABLE, buildKeymap } from '../editor/keymap';
@@ -29,6 +33,7 @@ import {
   classifyCommand,
   dequeueStep,
   docEdgeOutside,
+  docEdgeSelect,
   globalItemAction,
   globalOpPath,
   globalSelectAction,
@@ -859,6 +864,49 @@ const select = (select: SelectSpec): GlobalAction => ({
   type: 'select',
   select,
 });
+// The four syntax moves of each platform and the class each one has.
+const SYNTAX_ROWS: [string, Ev, SelectSpec][] = [
+  [
+    'macos',
+    keyEv('ArrowLeft', { ctrlKey: true }),
+    { type: 'docEdge', end: false },
+  ],
+  [
+    'macos',
+    keyEv('ArrowRight', { ctrlKey: true }),
+    { type: 'docEdge', end: false },
+  ],
+  [
+    'macos',
+    keyEv('ArrowLeft', { ctrlKey: true, shiftKey: true }),
+    { type: 'extendSyntax', forward: false },
+  ],
+  [
+    'macos',
+    keyEv('ArrowRight', { ctrlKey: true, shiftKey: true }),
+    { type: 'extendSyntax', forward: true },
+  ],
+  [
+    'windows',
+    keyEv('ArrowLeft', { altKey: true }),
+    { type: 'docEdge', end: false },
+  ],
+  [
+    'windows',
+    keyEv('ArrowRight', { altKey: true }),
+    { type: 'docEdge', end: false },
+  ],
+  [
+    'windows',
+    keyEv('ArrowLeft', { altKey: true, shiftKey: true }),
+    { type: 'extendSyntax', forward: false },
+  ],
+  [
+    'windows',
+    keyEv('ArrowRight', { altKey: true, shiftKey: true }),
+    { type: 'extendSyntax', forward: true },
+  ],
+];
 
 describe('the command table', () => {
   it('has a row for every command of the windowed keymap on every platform', () => {
@@ -905,16 +953,20 @@ describe('the command table', () => {
     }
   });
 
-  it('keeps the syntax moves as normal for now', () => {
-    expect(actionOf('macos', keyEv('ArrowLeft', { ctrlKey: true }))).toEqual({
-      type: 'normal',
-    });
-    expect(
-      actionOf(
-        'windows',
-        keyEv('ArrowRight', { altKey: true, shiftKey: true }),
-      ),
-    ).toEqual({ type: 'normal' });
+  it('classes the syntax moves as the start of the file', () => {
+    for (const [os, e, spec] of SYNTAX_ROWS) {
+      const classes = commandChain(layersFor(os), e, os).map((c) =>
+        classifyCommand(c, own),
+      );
+      expect(classes, `${os} ${e.key}`).toContainEqual({
+        type: 'select',
+        select: spec,
+      });
+      expect(
+        actionOf(os, e, { sel: LARGE }),
+        `${os} ${e.key} ${e.shiftKey}`,
+      ).toEqual(select(spec));
+    }
   });
 });
 
@@ -1485,6 +1537,246 @@ describe('a move to the start or end of the file from inside the window', () => 
       head: END,
     });
     expect(act(EXTEND_END, cursor).replay).toBe(false);
+  });
+});
+describe('the syntax moves without a language', () => {
+  const TOP = { startLine: 0, lineCount: 100 };
+  const MID = { startLine: 4000, lineCount: 100 };
+  const BOTTOM = { startLine: 8900, lineCount: 100 };
+  const flagged = (s: LineSelection): LineSelection => ({
+    ...s,
+    undirectional: true,
+  });
+  const chainOf = (os: string, e: Ev): Command[] =>
+    commandChain(layersFor(os), e, os);
+  const docEdgeFor = (
+    os: string,
+    e: Ev,
+    inWin: WindowLines,
+    from: LineSelection,
+  ): SelectSpec | undefined =>
+    docEdgeSelect({
+      commands: chainOf(os, e),
+      panelOpen: false,
+      own,
+      totalLines: TOTAL,
+      win: inWin,
+      sel: from,
+    });
+  const actionIn = (
+    os: string,
+    e: Ev,
+    inWin: WindowLines,
+    from: LineSelection,
+  ): GlobalAction =>
+    globalItemAction({
+      item: { kind: 'key' },
+      sel: from,
+      commands: chainOf(os, e),
+      panelOpen: false,
+      own,
+      totalLines: TOTAL,
+      win: inWin,
+    });
+  const MAC_SELECT_ROWS = SYNTAX_ROWS.filter(
+    ([os, e]) => os === 'macos' && e.shiftKey,
+  );
+
+  it('is outside the window only when the window does not start the file', () => {
+    for (const forward of [false, true]) {
+      const spec: SelectSpec = { type: 'extendSyntax', forward };
+      expect(docEdgeOutside(spec, TOP, TOTAL), String(forward)).toBe(false);
+      expect(docEdgeOutside(spec, MID, TOTAL), String(forward)).toBe(true);
+      expect(docEdgeOutside(spec, BOTTOM, TOTAL), String(forward)).toBe(true);
+    }
+  });
+
+  it('is a selection action for a selection the window holds only when the window does not start the file', () => {
+    for (const [os, e, spec] of SYNTAX_ROWS) {
+      const held = sel(4010, 0, 4020, 0);
+      expect(docEdgeFor(os, e, MID, held), `${os} ${e.key}`).toEqual(spec);
+      expect(actionIn(os, e, MID, held), `${os} ${e.key}`).toEqual(
+        select(spec),
+      );
+      const top = sel(10, 0, 20, 0);
+      expect(docEdgeFor(os, e, TOP, top), `${os} ${e.key}`).toBeUndefined();
+      expect(actionIn(os, e, TOP, top), `${os} ${e.key}`).toEqual({
+        type: 'normal',
+      });
+    }
+  });
+
+  it('is a selection action for the selecting key at a window that starts the file but does not hold the selection', () => {
+    const spec = (e: Ev): SelectSpec | undefined =>
+      MAC_SELECT_ROWS.find(([, row]) => row === e)?.[2];
+    const outside = flagged(sel(200, 0, 210, 0));
+    const large = flagged(sel(300, 0, 5000, 0));
+    for (const from of [outside, large]) {
+      for (const [os, e] of MAC_SELECT_ROWS) {
+        expect(docEdgeFor(os, e, TOP, from), e.key).toEqual(spec(e));
+        expect(actionIn(os, e, TOP, from), e.key).toEqual(
+          select(spec(e) as SelectSpec),
+        );
+      }
+      const [os, left] = MAC_SELECT_ROWS[0] as [string, Ev, SelectSpec];
+      const action = actionIn(os, left, TOP, from);
+      if (action.type !== 'select') {
+        throw new Error('not a selection action');
+      }
+      expect(globalSelectAction(action.select, from, END).sel).toEqual(
+        sel(from.head.line, from.head.col, 0, 0),
+      );
+    }
+  });
+
+  it('leaves the moving key to the window that starts the file, whatever the selection', () => {
+    const outside = sel(200, 0, 210, 0);
+    for (const [os, e, spec] of SYNTAX_ROWS) {
+      if (spec.type !== 'docEdge') {
+        continue;
+      }
+      expect(docEdgeFor(os, e, TOP, outside), `${os} ${e.key}`).toBeUndefined();
+      expect(actionIn(os, e, TOP, outside), `${os} ${e.key}`).toEqual({
+        type: 'normal',
+      });
+    }
+  });
+
+  it('is a selection action for a selection too large for a window wherever the window is', () => {
+    for (const [os, e, spec] of SYNTAX_ROWS) {
+      for (const inWin of [TOP, MID, BOTTOM]) {
+        expect(actionIn(os, e, inWin, LARGE), `${os} ${e.key}`).toEqual(
+          select(spec),
+        );
+      }
+    }
+  });
+
+  it('is a keySelect step in the drain and in the shadow', () => {
+    for (const [os, e, spec] of SYNTAX_ROWS) {
+      const input = {
+        item: { kind: 'key' } as RoutedItem,
+        sel: sel(4010, 0, 4020, 0),
+        commands: chainOf(os, e),
+        panelOpen: false,
+        own,
+        headMapping: false,
+        ready: true,
+        composing: false,
+        totalLines: TOTAL,
+        win: MID,
+      };
+      const drain = dequeueStep({ ...input, swapping: false, holds: 0 });
+      expect(drain.step, `drain ${os} ${e.key}`).toBe('keySelect');
+      expect(drain.action).toEqual(select(spec));
+      const shadow = shadowStep(input);
+      expect(shadow.step, `shadow ${os} ${e.key}`).toBe('keySelect');
+      expect(shadow.action).toEqual(select(spec));
+    }
+  });
+
+  describe('the selection after a Shift syntax move', () => {
+    const left: SelectSpec = { type: 'extendSyntax', forward: false };
+    const right: SelectSpec = { type: 'extendSyntax', forward: true };
+    const mine = (spec: SelectSpec, from: LineSelection) =>
+      globalSelectAction(spec, from, END);
+
+    it('puts the head at the start of the file without a replay', () => {
+      for (const spec of [left, right]) {
+        expect(mine(spec, sel(2000, 5, 4000, 7))).toEqual({
+          sel: sel(2000, 5, 0, 0),
+          replay: false,
+          restore: null,
+        });
+      }
+    });
+
+    it('keeps the anchor of a caret, a forward range and a backward range', () => {
+      for (const spec of [left, right]) {
+        expect(mine(spec, caret(40, 3)).sel).toEqual(sel(40, 3, 0, 0));
+        expect(mine(spec, sel(10, 2, 20, 5)).sel).toEqual(sel(10, 2, 0, 0));
+        expect(mine(spec, sel(20, 5, 10, 2)).sel).toEqual(sel(20, 5, 0, 0));
+      }
+    });
+
+    it('turns an undirectional range toward the key first', () => {
+      const lines = flagged(sel(10, 0, 20, 0));
+      expect(mine(left, lines).sel).toEqual(sel(20, 0, 0, 0));
+      expect(mine(right, lines).sel).toEqual(sel(10, 0, 0, 0));
+      const backward = flagged(sel(20, 0, 10, 0));
+      expect(mine(left, backward).sel).toEqual(sel(20, 0, 0, 0));
+      expect(mine(right, backward).sel).toEqual(sel(10, 0, 0, 0));
+    });
+
+    it('does not need the end of the file', () => {
+      expect(needsEndPos(left)).toBe(false);
+      expect(needsEndPos(right)).toBe(false);
+    });
+  });
+
+  describe('against the commands of CodeMirror without a language', () => {
+    const text = 'alpha beta\ngamma delta\nepsilon zeta\neta theta';
+    const base = EditorState.create({ doc: text });
+    const offset = (p: LinePos): number =>
+      base.doc.line(p.line + 1).from + p.col;
+    const lineOf = (offsetAt: number): LinePos => {
+      const line = base.doc.lineAt(offsetAt);
+      return { line: line.number - 1, col: offsetAt - line.from };
+    };
+    // The members of a view that moveBySyntax and the commands read.
+    const run = (
+      command: Command,
+      from: LineSelection,
+    ): { anchor: LinePos; head: LinePos } => {
+      const range = from.undirectional
+        ? EditorSelection.undirectionalRange(
+            offset(from.anchor),
+            offset(from.head),
+          )
+        : EditorSelection.range(offset(from.anchor), offset(from.head));
+      let state = EditorState.create({
+        doc: text,
+        selection: EditorSelection.create([range]),
+      });
+      command({
+        state,
+        dispatch: (tr: Transaction) => {
+          state = tr.state;
+        },
+        textDirectionAt: () => Direction.LTR,
+      } as never);
+      const main = state.selection.main;
+      return { anchor: lineOf(main.anchor), head: lineOf(main.head) };
+    };
+    const SELECTIONS: [string, LineSelection][] = [
+      ['a caret', caret(2, 4)],
+      ['a forward range', sel(1, 2, 2, 5)],
+      ['a backward range', sel(2, 5, 1, 2)],
+      ['an undirectional range', flagged(sel(1, 2, 2, 5))],
+    ];
+    const COMMANDS: [string, Command][] = [
+      ['cursorSyntaxLeft', cursorSyntaxLeft],
+      ['cursorSyntaxRight', cursorSyntaxRight],
+      ['selectSyntaxLeft', selectSyntaxLeft],
+      ['selectSyntaxRight', selectSyntaxRight],
+    ];
+
+    it('gives what the table says for every selection', () => {
+      for (const [name, command] of COMMANDS) {
+        const cls = classifyCommand(command, own);
+        if (cls?.type !== 'select') {
+          throw new Error(`${name} is not a selection command`);
+        }
+        for (const [what, from] of SELECTIONS) {
+          const got = run(command, from);
+          const want = globalSelectAction(cls.select, from, END).sel;
+          expect(got, `${name} on ${what}`).toEqual({
+            anchor: want.anchor,
+            head: want.head,
+          });
+        }
+      }
+    });
   });
 });
 describe('a copy or cut through a clip', () => {
