@@ -158,11 +158,24 @@ const holeField = StateField.define<RangeSet<HoleValue>>({
     return next;
   },
 });
+const setReadForEffect = StateEffect.define<LineSelection | null>();
+/** The effect that replaces the selection the window was read focused on. */
+export function setReadFor(value: LineSelection | null): StateEffect<unknown> {
+  return setReadForEffect.of(value);
+}
 // The selection the state's window was read focused on; any document change
 // ends it, since the read no longer shows what the selection stands on.
 const readForField = StateField.define<LineSelection | null>({
   create: () => null,
-  update: (value, tr) => (tr.docChanged ? null : value),
+  update(value, tr) {
+    let next = tr.docChanged ? null : value;
+    for (const e of tr.effects) {
+      if (e.is(setReadForEffect)) {
+        next = e.value;
+      }
+    }
+    return next;
+  },
 });
 /** The holes of the state's window, in document order. */
 export function holesOf(state: EditorState): RangeSet<HoleValue> {
@@ -311,6 +324,75 @@ export function rangeHasPlaceholder(
     return undefined;
   });
   return found;
+}
+/** Whether the window starts the file (`startLine` 0) and the whitespace its
+ *  first line opens with runs into a part not loaded. */
+export function reindentNeedsCore(
+  state: EditorState,
+  startLine: number,
+): boolean {
+  if (startLine !== 0) {
+    return false;
+  }
+  const line = state.doc.line(1);
+  const run = /^\s*/.exec(line.text)?.[0].length ?? 0;
+  return rangeHasPlaceholder(state, line.from + run, line.from + run + 1);
+}
+/** A loaded part of a line, as byte offsets into the line's content. */
+export interface LinePiece {
+  start: number;
+  end: number;
+}
+/** The loaded parts of a window-local line, in order. */
+export function linePieces(state: EditorState, local: number): LinePiece[] {
+  const line = state.doc.line(local + 1);
+  const out: LinePiece[] = [];
+  let at = 0;
+  let byte = 0;
+  const part = (to: number): void => {
+    const bytes = byteLength(line.text.slice(at, to));
+    if (bytes > 0) {
+      out.push({ start: byte, end: byte + bytes });
+    }
+    byte += bytes;
+  };
+  for (const h of lineHoles(state, line)) {
+    part(h.at);
+    at = h.at + 1;
+    byte += h.bytes;
+  }
+  part(line.length);
+  return out;
+}
+/** Where a read of the first line starts, in bytes of the line once its leading
+ *  `w` bytes are gone: the first loaded part that reaches past them, from where
+ *  it was (from the new start when the removal cuts into it); 0 when no loaded
+ *  part remains. */
+export function firstLineStart(
+  pieces: readonly LinePiece[],
+  w: number,
+): number {
+  const piece = pieces.find((p) => p.end > w);
+  return piece === undefined ? 0 : Math.max(piece.start, w) - w;
+}
+/** The holes of a window after `changes` replaced a whole line, starting at
+ *  `lineFrom`, by a read of it: the other lines' holes mapped through the
+ *  changes (those of the replaced line go with its text), and the read's holes
+ *  placed from `lineFrom`. */
+export function spliceLineHoles(
+  oldSet: RangeSet<HoleValue>,
+  changes: ChangeDesc,
+  lineFrom: number,
+  readHoles: readonly ReadHole[],
+  label: (bytes: number) => string,
+): RangeSet<HoleValue> {
+  const added = readHoles.map((h) =>
+    new HoleValue(h.bytes, h.units, h.budget, h.in_view, label(h.bytes)).range(
+      lineFrom + h.at,
+      lineFrom + h.at + 1,
+    ),
+  );
+  return oldSet.map(changes).update({ add: added, sort: true });
 }
 /** Which ends of a global selection lie inside a hole of the window that starts
  *  at global line `startLine`. */

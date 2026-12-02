@@ -4644,6 +4644,82 @@ fn indent_result(
     generation: stats.generation,
   })
 }
+/// Core of `windowed_reindent_first`: `indentSelection` with no language, where
+/// only byte 0 has an indentation (0), empties the whitespace line 0 opens with
+/// and moves the two ends through the removal, when the selection starts on
+/// that line. The whitespace is scanned in blocks and removed as one step (a
+/// long run spills), in the three phases of `replace_range_core`. With nothing
+/// to remove nothing changes and no step is made.
+#[allow(clippy::too_many_arguments)]
+fn reindent_first_core(
+  state: &WindowedState,
+  session_id: u64,
+  anchor: &Pos,
+  head: &Pos,
+  new_group: bool,
+  chunk: usize,
+  interval: u64,
+  between: &mut dyn FnMut(usize),
+) -> Result<IndentResult, String> {
+  let ctx = state.pass_ctx(chunk, interval);
+  let (generation, _busy) = begin_pass(state, state.lock_idle(session_id)?, session_id)?;
+  let doc = Unlocked::new(state, session_id, generation, between);
+  // Only a selection that starts on line 0 covers it.
+  let covers = anchor.line.min(head.line) == 0;
+  let lead = if covers {
+    leading_space(&doc, 0, chunk)?.0
+  } else {
+    Prefix::new()
+  };
+  let end = lead.bytes;
+  if end == 0 {
+    let stats = install(state, session_id, generation, |s| Ok(s.stats()))?;
+    return Ok(reindent_result(Vec::new(), *anchor, *head, stats));
+  }
+  let removed = plan_removed(&doc, 0, end, ctx.as_ref())?;
+  let edits = vec![Edit {
+    start: 0,
+    end,
+    text: String::new(),
+    keep_start: false,
+    cascade: false,
+  }];
+  let stats = install(state, session_id, generation, |s| {
+    s.apply_prepared(edits, new_group, ctx.as_ref(), removed.map(|r| (0, r)))
+  })?;
+  // The columns of line 0 move left by the units removed, none below 0.
+  let moved = |p: &Pos| Pos {
+    line: p.line,
+    col: if p.line == 0 {
+      p.col.saturating_sub(lead.units)
+    } else {
+      p.col
+    },
+  };
+  Ok(reindent_result(
+    vec![applied_text(0, end, "", false)],
+    moved(anchor),
+    moved(head),
+    stats,
+  ))
+}
+/// What `windowed_reindent_first` reports.
+fn reindent_result(
+  edits: Vec<AppliedEdit>,
+  anchor: Pos,
+  head: Pos,
+  stats: DocStats,
+) -> IndentResult {
+  IndentResult {
+    edits,
+    anchor,
+    head,
+    total_bytes: stats.total_bytes,
+    total_lines: stats.total_lines,
+    clean: stats.clean,
+    generation: stats.generation,
+  }
+}
 /// Replace the text between two positions (either order) with `text`, whose line
 /// breaks are `insert_sep` already, as one undoable step. The ends are converted
 /// and a long removal copied to a spill with the session's lock released between
@@ -5044,6 +5120,28 @@ pub fn windowed_indent_range(
     outdent,
     &insert_sep,
     map_lines,
+    new_group,
+    SCAN_CHUNK,
+    CHECKPOINT_INTERVAL,
+    &mut |_| {},
+  )
+}
+/// Re-indent over a selection from `anchor` to `head` when the window cannot do
+/// it: CodeMirror's `indentSelection` with no language, which only empties the
+/// whitespace the file's first line opens with (see `reindent_first_core`).
+#[tauri::command(async)]
+pub fn windowed_reindent_first(
+  state: State<WindowedState>,
+  session_id: u64,
+  anchor: Pos,
+  head: Pos,
+  new_group: bool,
+) -> Result<IndentResult, String> {
+  reindent_first_core(
+    &state,
+    session_id,
+    &anchor,
+    &head,
     new_group,
     SCAN_CHUNK,
     CHECKPOINT_INTERVAL,
@@ -10885,6 +10983,7 @@ mod heavy_io_command_threading_tests {
     "windowed_replace_range",
     "windowed_enter",
     "windowed_indent_range",
+    "windowed_reindent_first",
     "clip_copy_session",
     "windowed_paste_clip",
     "windowed_paste_system",
@@ -10945,6 +11044,7 @@ mod heavy_io_command_threading_tests {
       "fn replace_range_core",
       "fn enter_core",
       "fn indent_range_core",
+      "fn reindent_first_core",
       "fn history_tracked_core",
       "fn clip_copy_session_core",
       "fn paste_core",
@@ -11769,6 +11869,198 @@ mod range_tests {
     ] {
       assert!(names.iter().any(|n| n.contains(needle)), "no row {needle}");
     }
+  }
+  // --- windowed_reindent_first ---------------------------------------------------
+  #[derive(serde::Deserialize)]
+  struct ReindentRow {
+    name: String,
+    input: String,
+    anchor: FixturePos,
+    head: FixturePos,
+    dispatched: bool,
+    lines: Vec<String>,
+    #[serde(rename = "resultAnchor")]
+    result_anchor: FixturePos,
+    #[serde(rename = "resultHead")]
+    result_head: FixturePos,
+  }
+  fn reindent_fixture() -> Vec<ReindentRow> {
+    serde_json::from_str(include_str!(
+      "../../src/lib/util/__fixtures__/cm-reindent.json"
+    ))
+    .unwrap()
+  }
+  /// Block sizes that put an edge inside a multi-byte space, between `\r` and
+  /// `\n`, and nowhere near either.
+  const REINDENT_CHUNKS: [usize; 8] = [1, 2, 3, 4, 7, 16, 4096, 1 << 20];
+
+  impl Rig {
+    fn reindent(&self, a: (u64, u64), h: (u64, u64), chunk: usize) -> IndentResult {
+      reindent_first_core(
+        &self.state,
+        ID,
+        &pos(a),
+        &pos(h),
+        true,
+        chunk,
+        INTERVAL,
+        &mut |_| {},
+      )
+      .unwrap()
+    }
+  }
+  #[test]
+  fn reindent_first_matches_codemirror_for_every_fixture_row() {
+    for row in reindent_fixture() {
+      for sep in ["\n", "\r\n", "\r"] {
+        for min in [1u64 << 20, 4] {
+          for chunk in REINDENT_CHUNKS {
+            let what = format!("{} {sep:?} min {min} chunk {chunk}", row.name);
+            let content = row.input.replace('\n', sep);
+            let rig = Rig::new(content.as_bytes(), min);
+            let before = breaks(&rig.whole());
+            let r = rig.reindent(xy(&row.anchor), xy(&row.head), chunk);
+            let after = rig.whole();
+            assert_eq!(
+              String::from_utf16(&norm(&after)).unwrap(),
+              row.lines.join("\n"),
+              "{what}: lines"
+            );
+            // An empty file has no line to number.
+            if !after.is_empty() {
+              assert_doc(&rig, &after, &what);
+            }
+            assert_eq!(
+              (r.anchor.line, r.anchor.col),
+              xy(&row.result_anchor),
+              "{what}: anchor"
+            );
+            assert_eq!(
+              (r.head.line, r.head.col),
+              xy(&row.result_head),
+              "{what}: head"
+            );
+            assert_eq!(!r.edits.is_empty(), row.dispatched, "{what}: edits");
+            assert_eq!(breaks(&after), before, "{what}: breaks");
+            if row.dispatched {
+              let removed = (content.len() - after.len()) as u64;
+              assert_eq!(r.edits.len(), 1, "{what}");
+              assert_eq!((r.edits[0].start, r.edits[0].end), (0, removed), "{what}");
+              assert_eq!(
+                r.edits[0].len.unwrap_or(0) + r.edits[0].text.len() as u64,
+                0
+              );
+              assert_eq!(r.total_bytes, after.len() as u64, "{what}: total");
+            }
+          }
+        }
+      }
+    }
+  }
+  #[test]
+  fn the_reindent_fixture_has_the_rows_the_rules_need() {
+    let names: Vec<String> = reindent_fixture().into_iter().map(|r| r.name).collect();
+    for needle in [
+      "tabs",
+      "U+00A0",
+      "U+3000",
+      "U+FEFF",
+      "U+2028",
+      "whole line",
+      "an empty run",
+      "a caret inside the run",
+      "a range across lines",
+      "a caret on line 2",
+    ] {
+      assert!(names.iter().any(|n| n.contains(needle)), "no row {needle}");
+    }
+  }
+  #[test]
+  fn one_undo_restores_the_whitespace_of_the_first_line() {
+    for sep in ["\n", "\r\n", "\r"] {
+      for min in [1u64 << 20, 4] {
+        let content = format!("  \t\u{3000}abc{sep}  def{sep}x");
+        let rig = Rig::new(content.as_bytes(), min);
+        let r = rig.reindent((0, 6), (2, 1), CHUNK);
+        assert_eq!(r.edits.len(), 1);
+        assert_eq!((r.anchor.line, r.anchor.col), (0, 2), "{sep:?}");
+        assert_eq!(rig.whole(), format!("abc{sep}  def{sep}x").as_bytes());
+        rig.undo();
+        assert_doc(&rig, content.as_bytes(), "undone");
+        rig.redo();
+        assert_eq!(rig.whole(), format!("abc{sep}  def{sep}x").as_bytes());
+        assert_eq!(rig.with(|s| s.undo_stack.len()), 1, "one journal step");
+      }
+    }
+  }
+  #[test]
+  fn an_empty_run_changes_nothing_and_makes_no_journal_step() {
+    let rig = Rig::new(b"abc\n  def", 1 << 20);
+    let marks = rig.marks();
+    let r = rig.reindent((1, 5), (0, 2), CHUNK);
+    assert!(r.edits.is_empty());
+    assert_eq!((r.anchor, r.head), (pos((1, 5)), pos((0, 2))));
+    assert_eq!(rig.marks(), marks);
+    assert_eq!(rig.whole(), b"abc\n  def");
+    assert_eq!(r.total_bytes, 9);
+    assert_eq!(r.total_lines, 2);
+  }
+  #[test]
+  fn a_run_longer_than_one_block_is_removed_whole_as_one_step() {
+    let run = 5000usize;
+    for min in [1u64 << 20, 64] {
+      let content = format!("{}x\nabc\n", " ".repeat(run));
+      let rig = Rig::new(content.as_bytes(), min);
+      let r = rig.reindent((0, run as u64 + 1), (0, run as u64 + 1), CHUNK);
+      assert_eq!(rig.whole(), b"x\nabc\n");
+      assert_eq!((r.edits[0].start, r.edits[0].end), (0, run as u64));
+      assert_eq!((r.head.line, r.head.col), (0, 1));
+      if min == 64 {
+        assert_eq!(rig.spill_files(), 1, "the removal");
+      }
+      assert_eq!(rig.with(|s| s.undo_stack.len()), 1, "one journal step");
+      rig.undo();
+      assert_doc(&rig, content.as_bytes(), "undone");
+    }
+  }
+  #[test]
+  fn a_run_that_is_the_whole_file_is_removed() {
+    let rig = Rig::new(b" \t  ", 1 << 20);
+    let r = rig.reindent((0, 4), (0, 4), 2);
+    assert_eq!(rig.whole(), b"");
+    assert_eq!((r.anchor, r.head), (pos((0, 0)), pos((0, 0))));
+  }
+  #[test]
+  fn a_scan_over_a_long_run_holds_a_few_buffers() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("big.txt");
+    let mut content = " ".repeat(32 << 20);
+    content.push_str("x\ny\n");
+    fs::write(&path, content).unwrap();
+    let (table, _, fingerprint, index, digest) = build_table(&path).unwrap();
+    let state = WindowedState::new(Some(dir.path().join("spills")));
+    state.sessions.lock().unwrap().insert(
+      ID,
+      Session::new(table, path.clone(), fingerprint, index, digest),
+    );
+    let before = crate::test_alloc::live();
+    crate::test_alloc::reset_peak();
+    let result = reindent_first_core(
+      &state,
+      ID,
+      &pos((0, 0)),
+      &pos((1, 1)),
+      true,
+      SCAN_CHUNK,
+      CHECKPOINT_INTERVAL,
+      &mut |_| {},
+    )
+    .unwrap();
+    let peak = crate::test_alloc::peak() - before;
+    assert!(peak <= 4 << 20, "peak {peak}");
+    assert_eq!(result.total_bytes, 4);
+    assert_eq!((result.edits[0].start, result.edits[0].end), (0, 32 << 20));
+    assert_eq!((result.head.line, result.head.col), (1, 1));
   }
   // --- windowed_enter ------------------------------------------------------------
   /// Bytes read by an Enter on the line of 5000 spaces after `head`, which is

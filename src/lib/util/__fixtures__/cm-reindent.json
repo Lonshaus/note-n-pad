@@ -1,0 +1,508 @@
+[
+  {
+    "name": "spaces: a caret before the run",
+    "input": "  abc\ndef",
+    "anchor": {
+      "line": 0,
+      "col": 0
+    },
+    "head": {
+      "line": 0,
+      "col": 0
+    },
+    "dispatched": true,
+    "lines": ["abc", "def"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 0
+    }
+  },
+  {
+    "name": "spaces: a caret inside the run",
+    "input": "    abc\ndef",
+    "anchor": {
+      "line": 0,
+      "col": 2
+    },
+    "head": {
+      "line": 0,
+      "col": 2
+    },
+    "dispatched": true,
+    "lines": ["abc", "def"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 0
+    }
+  },
+  {
+    "name": "spaces: a caret at the end of the run",
+    "input": "  abc\ndef",
+    "anchor": {
+      "line": 0,
+      "col": 2
+    },
+    "head": {
+      "line": 0,
+      "col": 2
+    },
+    "dispatched": true,
+    "lines": ["abc", "def"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 0
+    }
+  },
+  {
+    "name": "spaces: a caret after the run",
+    "input": "  abc\ndef",
+    "anchor": {
+      "line": 0,
+      "col": 4
+    },
+    "head": {
+      "line": 0,
+      "col": 4
+    },
+    "dispatched": true,
+    "lines": ["abc", "def"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 2
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 2
+    }
+  },
+  {
+    "name": "tabs: a caret inside the run",
+    "input": "\t\tx\ny",
+    "anchor": {
+      "line": 0,
+      "col": 1
+    },
+    "head": {
+      "line": 0,
+      "col": 1
+    },
+    "dispatched": true,
+    "lines": ["x", "y"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 0
+    }
+  },
+  {
+    "name": "U+00A0: a caret after the run",
+    "input": "  x\ny",
+    "anchor": {
+      "line": 0,
+      "col": 3
+    },
+    "head": {
+      "line": 0,
+      "col": 3
+    },
+    "dispatched": true,
+    "lines": ["x", "y"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 1
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 1
+    }
+  },
+  {
+    "name": "U+3000: a caret at the end of the run",
+    "input": "　x\ny",
+    "anchor": {
+      "line": 0,
+      "col": 1
+    },
+    "head": {
+      "line": 0,
+      "col": 1
+    },
+    "dispatched": true,
+    "lines": ["x", "y"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 0
+    }
+  },
+  {
+    "name": "U+FEFF: a caret inside the run",
+    "input": "﻿ ﻿x\ny",
+    "anchor": {
+      "line": 0,
+      "col": 1
+    },
+    "head": {
+      "line": 0,
+      "col": 1
+    },
+    "dispatched": true,
+    "lines": ["x", "y"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 0
+    }
+  },
+  {
+    "name": "U+2028 inside the run",
+    "input": "   x\ny",
+    "anchor": {
+      "line": 0,
+      "col": 3
+    },
+    "head": {
+      "line": 0,
+      "col": 3
+    },
+    "dispatched": true,
+    "lines": ["x", "y"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 0
+    }
+  },
+  {
+    "name": "a mixed run of tab, space and U+00A0",
+    "input": " \t x y\nz",
+    "anchor": {
+      "line": 0,
+      "col": 5
+    },
+    "head": {
+      "line": 0,
+      "col": 5
+    },
+    "dispatched": true,
+    "lines": ["x y", "z"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 2
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 2
+    }
+  },
+  {
+    "name": "a run that is the whole line",
+    "input": "   \nabc",
+    "anchor": {
+      "line": 0,
+      "col": 2
+    },
+    "head": {
+      "line": 0,
+      "col": 2
+    },
+    "dispatched": true,
+    "lines": ["", "abc"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 0
+    }
+  },
+  {
+    "name": "an empty run",
+    "input": "abc\n  def",
+    "anchor": {
+      "line": 0,
+      "col": 1
+    },
+    "head": {
+      "line": 0,
+      "col": 1
+    },
+    "dispatched": false,
+    "lines": ["abc", "  def"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 1
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 1
+    }
+  },
+  {
+    "name": "U+0085 is no whitespace",
+    "input": "  x\ny",
+    "anchor": {
+      "line": 0,
+      "col": 2
+    },
+    "head": {
+      "line": 0,
+      "col": 2
+    },
+    "dispatched": false,
+    "lines": ["  x", "y"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 2
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 2
+    }
+  },
+  {
+    "name": "an empty document",
+    "input": "",
+    "anchor": {
+      "line": 0,
+      "col": 0
+    },
+    "head": {
+      "line": 0,
+      "col": 0
+    },
+    "dispatched": false,
+    "lines": [""],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 0
+    }
+  },
+  {
+    "name": "a range inside the run",
+    "input": "      abc\ndef",
+    "anchor": {
+      "line": 0,
+      "col": 1
+    },
+    "head": {
+      "line": 0,
+      "col": 4
+    },
+    "dispatched": true,
+    "lines": ["abc", "def"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 0
+    }
+  },
+  {
+    "name": "a range from inside the run to after it",
+    "input": "    abc\ndef",
+    "anchor": {
+      "line": 0,
+      "col": 2
+    },
+    "head": {
+      "line": 0,
+      "col": 6
+    },
+    "dispatched": true,
+    "lines": ["abc", "def"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 2
+    }
+  },
+  {
+    "name": "a reversed range from after the run into it",
+    "input": "    abc\ndef",
+    "anchor": {
+      "line": 0,
+      "col": 6
+    },
+    "head": {
+      "line": 0,
+      "col": 2
+    },
+    "dispatched": true,
+    "lines": ["abc", "def"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 2
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 0
+    }
+  },
+  {
+    "name": "a range across lines from the run",
+    "input": "  a\n  b\n  c",
+    "anchor": {
+      "line": 0,
+      "col": 1
+    },
+    "head": {
+      "line": 2,
+      "col": 2
+    },
+    "dispatched": true,
+    "lines": ["a", "  b", "  c"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 2,
+      "col": 2
+    }
+  },
+  {
+    "name": "a range across lines ending at column 0",
+    "input": "  a\n  b\nc",
+    "anchor": {
+      "line": 0,
+      "col": 1
+    },
+    "head": {
+      "line": 2,
+      "col": 0
+    },
+    "dispatched": true,
+    "lines": ["a", "  b", "c"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 2,
+      "col": 0
+    }
+  },
+  {
+    "name": "a range ending at column 0 of line 2",
+    "input": "  a\nb",
+    "anchor": {
+      "line": 0,
+      "col": 0
+    },
+    "head": {
+      "line": 1,
+      "col": 0
+    },
+    "dispatched": true,
+    "lines": ["a", "b"],
+    "resultAnchor": {
+      "line": 0,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 1,
+      "col": 0
+    }
+  },
+  {
+    "name": "a reversed range across lines",
+    "input": "  a\n  b\n  c",
+    "anchor": {
+      "line": 2,
+      "col": 1
+    },
+    "head": {
+      "line": 0,
+      "col": 0
+    },
+    "dispatched": true,
+    "lines": ["a", "  b", "  c"],
+    "resultAnchor": {
+      "line": 2,
+      "col": 1
+    },
+    "resultHead": {
+      "line": 0,
+      "col": 0
+    }
+  },
+  {
+    "name": "a caret on line 2 with whitespace",
+    "input": "  a\n  b",
+    "anchor": {
+      "line": 1,
+      "col": 1
+    },
+    "head": {
+      "line": 1,
+      "col": 1
+    },
+    "dispatched": false,
+    "lines": ["  a", "  b"],
+    "resultAnchor": {
+      "line": 1,
+      "col": 1
+    },
+    "resultHead": {
+      "line": 1,
+      "col": 1
+    }
+  },
+  {
+    "name": "a range of the lines after line 1",
+    "input": "  a\n  b\n  c",
+    "anchor": {
+      "line": 1,
+      "col": 0
+    },
+    "head": {
+      "line": 2,
+      "col": 2
+    },
+    "dispatched": false,
+    "lines": ["  a", "  b", "  c"],
+    "resultAnchor": {
+      "line": 1,
+      "col": 0
+    },
+    "resultHead": {
+      "line": 2,
+      "col": 2
+    }
+  }
+]

@@ -145,12 +145,16 @@ export function drainStep(s: {
   ready: boolean;
   /** A composition no capture covers is open in the window. */
   composing: boolean;
+  /** The view was left where it is on purpose (an operation that keeps the
+   *  scroll ran, or a key that does nothing was dropped): with nothing queued
+   *  the drain ends without a swap back to the selection. */
+  keptScroll?: boolean | undefined;
 }): 'run' | 'select' | 'map' | 'undo' | 'swap' | 'wait' | 'done' {
   if (s.swapping || s.holds > 0) {
     return 'wait';
   }
   if (s.head === null) {
-    return s.ready ? 'done' : 'swap';
+    return s.ready || s.keptScroll === true ? 'done' : 'swap';
   }
   if (s.head === 'slot') {
     return 'wait';
@@ -162,6 +166,19 @@ export function drainStep(s: {
     return s.composing ? 'wait' : 'undo';
   }
   return s.ready ? 'run' : 'swap';
+}
+/** Whether the view is still to be left where it is after the drain's `step`:
+ *  a dropped Re-indent key sets it, a wait keeps it, any other step clears
+ *  it. */
+export function keptScrollAfter(
+  step: string,
+  isReindentKey: boolean,
+  kept: boolean,
+): boolean {
+  if (step === 'wait') {
+    return kept;
+  }
+  return step === 'drop' && isReindentKey;
 }
 /** Whether a composition the window holds (one no capture covers) is open and
  *  not given up. */

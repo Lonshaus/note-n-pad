@@ -17,6 +17,7 @@ import {
   cursorSyntaxRight,
   indentLess,
   indentMore,
+  indentSelection,
   insertNewlineAndIndent,
   selectDocEnd,
   selectDocStart,
@@ -40,11 +41,14 @@ import {
   globalStartAction,
   groupDecision,
   inputOutside,
+  isReindentChain,
   joinAfterStep,
   keepsInput,
   needsEndPos,
   normalizeBreaks,
   opText,
+  reindentAction,
+  reindentKey,
   selectionOutside,
   shadowStep,
   trackOf,
@@ -62,6 +66,7 @@ import {
   composingInWindow,
   copiedRange,
   coreKeyBindings,
+  keptScrollAfter,
   type KeyLayers,
 } from './replayKeys';
 import {
@@ -461,6 +466,233 @@ describe('cm-indent-enter fixture', () => {
       const same = row.lines.join('\n') === row.input.replace(/\r\n?/g, '\n');
       if (row.op !== 'outdent' || !row.name.includes('do not change')) {
         expect(same, row.name).toBe(false);
+      }
+    }
+  });
+});
+// One case of the Re-indent fixture: what `indentSelection` does with no
+// language. `dispatched` is whether it made a change at all.
+interface ReindentRow {
+  name: string;
+  input: string;
+  anchor: At;
+  head: At;
+  dispatched: boolean;
+  lines: string[];
+  resultAnchor: At;
+  resultHead: At;
+}
+type ReindentCase = Pick<ReindentRow, 'name' | 'input' | 'anchor' | 'head'>;
+const REINDENT_FIXTURE = new URL(
+  './__fixtures__/cm-reindent.json',
+  import.meta.url,
+);
+function runReindent(c: ReindentCase): ReindentRow {
+  const state = EditorState.create({ doc: c.input });
+  const selected = state.update({
+    selection: EditorSelection.single(pos(state, c.anchor), pos(state, c.head)),
+  }).state;
+  let after = selected;
+  let dispatched = false;
+  indentSelection({
+    state: selected,
+    dispatch: (tr) => {
+      dispatched = true;
+      after = tr.state;
+    },
+  });
+  const range = after.selection.main;
+  return {
+    ...c,
+    dispatched,
+    lines: after.doc.toJSON(),
+    resultAnchor: where(after, range.anchor),
+    resultHead: where(after, range.head),
+  };
+}
+const REINDENT_CASES: ReindentCase[] = [
+  {
+    name: 'spaces: a caret before the run',
+    input: '  abc\ndef',
+    anchor: at(0, 0),
+    head: at(0, 0),
+  },
+  {
+    name: 'spaces: a caret inside the run',
+    input: '    abc\ndef',
+    anchor: at(0, 2),
+    head: at(0, 2),
+  },
+  {
+    name: 'spaces: a caret at the end of the run',
+    input: '  abc\ndef',
+    anchor: at(0, 2),
+    head: at(0, 2),
+  },
+  {
+    name: 'spaces: a caret after the run',
+    input: '  abc\ndef',
+    anchor: at(0, 4),
+    head: at(0, 4),
+  },
+  {
+    name: 'tabs: a caret inside the run',
+    input: '\t\tx\ny',
+    anchor: at(0, 1),
+    head: at(0, 1),
+  },
+  {
+    name: 'U+00A0: a caret after the run',
+    input: '\u00a0\u00a0x\ny',
+    anchor: at(0, 3),
+    head: at(0, 3),
+  },
+  {
+    name: 'U+3000: a caret at the end of the run',
+    input: '\u3000x\ny',
+    anchor: at(0, 1),
+    head: at(0, 1),
+  },
+  {
+    name: 'U+FEFF: a caret inside the run',
+    input: '\ufeff \ufeffx\ny',
+    anchor: at(0, 1),
+    head: at(0, 1),
+  },
+  {
+    name: 'U+2028 inside the run',
+    input: ' \u2028 x\ny',
+    anchor: at(0, 3),
+    head: at(0, 3),
+  },
+  {
+    name: 'a mixed run of tab, space and U+00A0',
+    input: ' \t\u00a0x y\nz',
+    anchor: at(0, 5),
+    head: at(0, 5),
+  },
+  {
+    name: 'a run that is the whole line',
+    input: '   \nabc',
+    anchor: at(0, 2),
+    head: at(0, 2),
+  },
+  {
+    name: 'an empty run',
+    input: 'abc\n  def',
+    anchor: at(0, 1),
+    head: at(0, 1),
+  },
+  {
+    name: 'U+0085 is no whitespace',
+    input: '\u0085  x\ny',
+    anchor: at(0, 2),
+    head: at(0, 2),
+  },
+  {
+    name: 'an empty document',
+    input: '',
+    anchor: at(0, 0),
+    head: at(0, 0),
+  },
+  {
+    name: 'a range inside the run',
+    input: '      abc\ndef',
+    anchor: at(0, 1),
+    head: at(0, 4),
+  },
+  {
+    name: 'a range from inside the run to after it',
+    input: '    abc\ndef',
+    anchor: at(0, 2),
+    head: at(0, 6),
+  },
+  {
+    name: 'a reversed range from after the run into it',
+    input: '    abc\ndef',
+    anchor: at(0, 6),
+    head: at(0, 2),
+  },
+  {
+    name: 'a range across lines from the run',
+    input: '  a\n  b\n  c',
+    anchor: at(0, 1),
+    head: at(2, 2),
+  },
+  {
+    name: 'a range across lines ending at column 0',
+    input: '  a\n  b\nc',
+    anchor: at(0, 1),
+    head: at(2, 0),
+  },
+  {
+    name: 'a range ending at column 0 of line 2',
+    input: '  a\nb',
+    anchor: at(0, 0),
+    head: at(1, 0),
+  },
+  {
+    name: 'a reversed range across lines',
+    input: '  a\n  b\n  c',
+    anchor: at(2, 1),
+    head: at(0, 0),
+  },
+  {
+    name: 'a caret on line 2 with whitespace',
+    input: '  a\n  b',
+    anchor: at(1, 1),
+    head: at(1, 1),
+  },
+  {
+    name: 'a range of the lines after line 1',
+    input: '  a\n  b\n  c',
+    anchor: at(1, 0),
+    head: at(2, 2),
+  },
+];
+describe('cm-reindent fixture', () => {
+  it('has a row for every case, with names that are unique', () => {
+    expect(new Set(REINDENT_CASES.map((c) => c.name)).size).toBe(
+      REINDENT_CASES.length,
+    );
+  });
+  it('holds what CodeMirror does for every case', () => {
+    const rows = REINDENT_CASES.map(runReindent);
+    if (process.env['UPDATE_FIXTURE'] === '1') {
+      writeFileSync(REINDENT_FIXTURE, `${JSON.stringify(rows, null, 2)}\n`);
+    }
+    // Parsed values are compared, never the formatting.
+    const stored: unknown = JSON.parse(readFileSync(REINDENT_FIXTURE, 'utf8'));
+    expect(stored).toEqual(rows);
+  });
+  it('changes only the first line, and only when the selection covers it and its run is not empty', () => {
+    for (const row of REINDENT_CASES.map(runReindent)) {
+      const before = row.input.split('\n');
+      for (let i = 1; i < before.length; i += 1) {
+        expect(row.lines[i], `${row.name} line ${i}`).toBe(before[i]);
+      }
+      const run = /^\s*/.exec(before[0] ?? '')?.[0] ?? '';
+      const covers = Math.min(row.anchor.line, row.head.line) === 0;
+      expect(row.dispatched, row.name).toBe(covers && run !== '');
+      expect(row.lines[0], row.name).toBe(
+        covers ? (before[0] ?? '').slice(run.length) : before[0],
+      );
+    }
+  });
+  it('moves a column of the first line left by the run, to 0 at the least', () => {
+    for (const row of REINDENT_CASES.map(runReindent)) {
+      if (!row.dispatched) {
+        expect(row.resultAnchor, row.name).toEqual(row.anchor);
+        expect(row.resultHead, row.name).toEqual(row.head);
+        continue;
+      }
+      const run = (/^\s*/.exec(row.input)?.[0] ?? '').length;
+      for (const [from, to] of [
+        [row.anchor, row.resultAnchor],
+        [row.head, row.resultHead],
+      ] as const) {
+        const col = from.line === 0 ? Math.max(0, from.col - run) : from.col;
+        expect(to, row.name).toEqual({ line: from.line, col });
       }
     }
   });
@@ -1161,6 +1393,201 @@ describe('globalItemAction', () => {
     expect(actionOf('windows', ev('l', 76, { altKey: true }))).toEqual(
       select({ type: 'line' }),
     );
+  });
+});
+
+describe('Re-indent', () => {
+  const REINDENT: Record<(typeof OSES)[number], Ev> = {
+    macos: ev('\\', 220, { altKey: true, metaKey: true }),
+    windows: ev('\\', 220, { altKey: true, ctrlKey: true }),
+    linux: ev('\\', 220, { altKey: true, ctrlKey: true }),
+  };
+  const chainOf = (os: (typeof OSES)[number]) =>
+    commandChain(layersFor(os), REINDENT[os], os);
+  const OP = op('reindentFirst');
+  // A window of 2000 lines from `startLine`; `core` is what its first line's
+  // whitespace needs.
+  const windowAt = (startLine: number, core: boolean): WindowLines => ({
+    startLine,
+    lineCount: 2000,
+    reindentCore: () => core,
+  });
+  const routed = (
+    os: (typeof OSES)[number],
+    sel: LineSelection,
+    win: WindowLines,
+  ) =>
+    globalItemAction({
+      item: { kind: 'key' },
+      sel,
+      commands: chainOf(os),
+      panelOpen: false,
+      own,
+      totalLines: TOTAL,
+      win,
+    });
+  const keyOf = (
+    os: (typeof OSES)[number],
+    sel: LineSelection,
+    win: WindowLines,
+  ) =>
+    reindentKey({
+      commands: chainOf(os),
+      panelOpen: false,
+      own,
+      sel,
+      win,
+    });
+  it('is the Re-indent class on every platform', () => {
+    for (const os of OSES) {
+      expect(chainOf(os), os).toHaveLength(1);
+      expect(classifyCommand(chainOf(os)[0] as Command, own), os).toEqual({
+        type: 'reindentFirst',
+      });
+      expect(isReindentChain(chainOf(os), false, own), os).toBe(true);
+    }
+    expect(
+      isReindentChain(
+        commandChain(layersFor('macos'), keyEv('Tab'), 'macos'),
+        false,
+        own,
+      ),
+    ).toBe(false);
+  });
+  it('runs the operation for a core-op selection starting on line 0', () => {
+    for (const os of OSES) {
+      expect(routed(os, LARGE, windowAt(0, false)), os).toEqual(OP);
+      expect(routed(os, sel(5000, 0, 0, 3), windowAt(1000, false)), os).toEqual(
+        OP,
+      );
+    }
+  });
+  it('drops it for a core-op selection starting on a later line', () => {
+    for (const os of OSES) {
+      expect(routed(os, sel(1, 0, 5000, 0), windowAt(0, true)), os).toEqual({
+        type: 'drop',
+      });
+    }
+  });
+  it('runs the operation for a caret on line 0 when the first line needs the core', () => {
+    for (const os of OSES) {
+      const win = windowAt(0, true);
+      expect(routed(os, caret(0, 2), win), os).toEqual(OP);
+      expect(keyOf(os, caret(0, 2), win), os).toBe(true);
+    }
+  });
+  it('leaves the key to the view when the window shows the first line whole', () => {
+    for (const os of OSES) {
+      expect(routed(os, caret(0, 2), windowAt(0, false)), os).toEqual({
+        type: 'normal',
+      });
+      expect(keyOf(os, caret(0, 2), windowAt(0, false)), os).toBe(false);
+    }
+  });
+  it('leaves a selection the window holds that does not start on line 0 to the view', () => {
+    for (const os of OSES) {
+      for (const win of [windowAt(0, true), windowAt(0, false)]) {
+        expect(routed(os, caret(5, 0), win), os).toEqual({ type: 'normal' });
+        expect(keyOf(os, caret(5, 0), win), os).toBe(false);
+      }
+      expect(routed(os, caret(1500, 0), windowAt(1000, false)), os).toEqual({
+        type: 'normal',
+      });
+    }
+  });
+  it('covers the five branches of reindentAction', () => {
+    const win = windowAt(1000, false);
+    // A core-op selection: line 0 runs, later lines drop.
+    expect(reindentAction(sel(0, 0, 5000, 0), win, true)).toEqual(OP);
+    expect(reindentAction(sel(2, 0, 5000, 0), win, true)).toEqual({
+      type: 'drop',
+    });
+    // Held: the view runs it unless the first line needs the core.
+    expect(reindentAction(caret(1200, 0), win, false)).toEqual({
+      type: 'normal',
+    });
+    expect(reindentAction(caret(0, 1), windowAt(0, true), false)).toEqual(OP);
+    // Not held, on line 0 or not.
+    expect(reindentAction(sel(0, 0, 10, 0), win, false)).toEqual(OP);
+    expect(reindentAction(sel(10, 0, 20, 0), win, false)).toEqual({
+      type: 'drop',
+    });
+  });
+  it('runs the operation from a window that starts above 0, whatever its first line holds', () => {
+    // Line 1 of the window has no leading whitespace: `reindentCore` is false.
+    const win = windowAt(1000, false);
+    for (const os of OSES) {
+      expect(routed(os, LARGE, win), os).toEqual(OP);
+      expect(keyOf(os, LARGE, win), os).toBe(true);
+      expect(routed(os, sel(0, 0, 10, 0), win), os).toEqual(OP);
+      expect(keyOf(os, sel(0, 0, 10, 0), win), os).toBe(true);
+      expect(routed(os, sel(10, 0, 20, 0), win), os).toEqual({ type: 'drop' });
+      expect(keyOf(os, sel(10, 0, 20, 0), win), os).toBe(true);
+    }
+  });
+  it('is the drain and the shadow that hand the operation to the whole-file path', () => {
+    const commands = chainOf('macos');
+    const input = {
+      item: { kind: 'key' } as RoutedItem,
+      sel: LARGE,
+      commands,
+      panelOpen: false,
+      own,
+      headMapping: false,
+      ready: false,
+      totalLines: TOTAL,
+      win: windowAt(0, false),
+    };
+    expect(
+      dequeueStep({ ...input, swapping: false, holds: 0, composing: false }),
+    ).toEqual({
+      step: 'global',
+      action: OP,
+    });
+    expect(shadowStep(input)).toEqual({ step: 'global', action: OP });
+    expect(afterShadowStop(OP)).toBe('reread');
+  });
+  it('drops the key as a step, and with the scroll kept an empty queue after it is done', () => {
+    const commands = chainOf('macos');
+    const dropped = dequeueStep({
+      item: { kind: 'key' },
+      sel: sel(10, 0, 5000, 0),
+      commands,
+      panelOpen: false,
+      own,
+      swapping: false,
+      holds: 0,
+      headMapping: false,
+      ready: false,
+      composing: false,
+      totalLines: TOTAL,
+      win: windowAt(0, false),
+    });
+    expect(dropped.step).toBe('drop');
+    const kept = keptScrollAfter(
+      dropped.step,
+      isReindentChain(commands, false, own),
+      false,
+    );
+    expect(kept).toBe(true);
+    const next = (keptScroll: boolean) =>
+      dequeueStep({
+        item: undefined,
+        sel: sel(10, 0, 5000, 0),
+        commands: [],
+        panelOpen: false,
+        own,
+        swapping: false,
+        holds: 0,
+        headMapping: false,
+        ready: false,
+        composing: false,
+        totalLines: TOTAL,
+        win: windowAt(0, false),
+        keptScroll,
+      }).step;
+    expect(next(kept)).toBe('done');
+    expect(next(false)).toBe('swap');
   });
 });
 

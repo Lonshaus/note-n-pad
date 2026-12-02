@@ -1,8 +1,10 @@
 // Copyright © 2026 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
-
+/// <reference types="node" />
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { Annotation, EditorState, Transaction } from '@codemirror/state';
+import { indentLess, indentMore, indentSelection } from '@codemirror/commands';
 import {
   applyBreaks,
   byteLength,
@@ -26,6 +28,7 @@ import {
   mirrorStep,
   nextWindow,
   rejectDuringSwap,
+  reindentFilter,
   replaceBreaks,
   scanBreaks,
   SCAN_CHUNK,
@@ -2344,5 +2347,153 @@ describe('byteToCharAt work bound', () => {
     scanWork.steps = 0;
     expect(byteToCharAt(line, [], 1_048_576 - 5)).toBe(1_048_576 - 5);
     expect(scanWork.steps).toBeLessThanOrEqual(SCAN_CHUNK);
+  });
+});
+
+describe('reindentFilter', () => {
+  interface FixtureRow {
+    name: string;
+    lines: string[];
+    resultAnchor: { line: number; col: number };
+    resultHead: { line: number; col: number };
+  }
+  const row = (name: string): FixtureRow => {
+    const rows = JSON.parse(
+      readFileSync(
+        new URL('./__fixtures__/cm-reindent.json', import.meta.url),
+        'utf8',
+      ),
+    ) as FixtureRow[];
+    const found = rows.find((r) => r.name === name);
+    if (found === undefined) {
+      throw new Error(`no fixture row ${name}`);
+    }
+    return found;
+  };
+  const DOC = '  abc\n  def';
+  const stateWith = (startLine: number, doc = DOC): EditorState =>
+    EditorState.create({
+      doc,
+      selection: { anchor: 4 },
+      extensions: reindentFilter(() => startLine),
+    });
+  // The transaction a command dispatches, with the filters applied.
+  const dispatched = (
+    state: EditorState,
+    command: (target: {
+      state: EditorState;
+      dispatch: (tr: Transaction) => void;
+    }) => boolean,
+  ): Transaction | null => {
+    let out: Transaction | null = null;
+    command({
+      state,
+      dispatch: (tr) => {
+        out = tr;
+      },
+    });
+    return out;
+  };
+
+  it('drops the change of Re-indent while the window starts above line 0', () => {
+    for (const startLine of [1, 500, 99_999]) {
+      const tr = dispatched(stateWith(startLine), indentSelection);
+      expect(tr, `${startLine}`).not.toBeNull();
+      expect(tr?.docChanged, `${startLine}`).toBe(false);
+      expect(tr?.state.doc.toString(), `${startLine}`).toBe(DOC);
+      expect(tr?.state.selection.main.head, `${startLine}`).toBe(4);
+    }
+  });
+
+  it('passes Indent, Outdent and typed text', () => {
+    const state = stateWith(500, '  abc');
+    expect(dispatched(state, indentMore)?.docChanged).toBe(true);
+    expect(dispatched(state, indentLess)?.docChanged).toBe(true);
+    expect(
+      state.update({
+        changes: { from: 5, insert: 'X' },
+        userEvent: 'input.type',
+      }).docChanged,
+    ).toBe(true);
+  });
+
+  it('passes Re-indent when the window starts the file, with the fixture result', () => {
+    const want = row('spaces: a caret after the run');
+    const state = EditorState.create({
+      doc: '  abc\ndef',
+      selection: { anchor: 4 },
+      extensions: reindentFilter(() => 0),
+    });
+    const tr = dispatched(state, indentSelection);
+    expect(tr?.docChanged).toBe(true);
+    expect(tr?.state.doc.toJSON()).toEqual(want.lines);
+    const head = tr?.state.selection.main.head;
+    expect(head).toBe(want.resultHead.col);
+    expect(tr?.state.selection.main.anchor).toBe(want.resultAnchor.col);
+  });
+
+  it('reads the start line when the transaction runs', () => {
+    let startLine = 0;
+    const state = EditorState.create({
+      doc: DOC,
+      selection: { anchor: 4 },
+      extensions: reindentFilter(() => startLine),
+    });
+    expect(dispatched(state, indentSelection)?.docChanged).toBe(true);
+    startLine = 3;
+    expect(dispatched(state, indentSelection)?.docChanged).toBe(false);
+  });
+
+  describe('with the global filters', () => {
+    const LARGE: LineSelection = {
+      anchor: { line: 0, col: 0 },
+      head: { line: 5000, col: 0 },
+    };
+    // The editor registers the Re-indent filter before the global filters.
+    const build = (reindentFirst: boolean) => {
+      const keys: string[] = [];
+      const e = 'chord';
+      const globals = globalFilters<string>({
+        swapping: () => false,
+        locked: () => false,
+        holds: () => 0,
+        capturing: () => false,
+        pendingIme: () => false,
+        late: () => false,
+        replayPending: () => false,
+        draining: () => false,
+        keyActive: () => false,
+        keydown: () => e,
+        globalSel: () => LARGE,
+        outside: () => true,
+        exempt: () => false,
+        captureMark: () => false,
+        chord: () => true,
+        bound: () => true,
+        defer: (run) => run(),
+        queueText: () => {},
+        queueKey: (key) => keys.push(key),
+      });
+      const filter = reindentFilter(() => 500);
+      const state = EditorState.create({
+        doc: DOC,
+        selection: { anchor: 4 },
+        extensions: reindentFirst ? [filter, globals] : [globals, filter],
+      });
+      return { state, keys };
+    };
+
+    it('queues the key once for Re-indent on a window line 1 with whitespace', () => {
+      const { state, keys } = build(true);
+      const tr = dispatched(state, indentSelection);
+      expect(tr?.docChanged).toBe(false);
+      expect(keys).toEqual(['chord']);
+    });
+
+    it('would lose the key with the filters registered the other way round', () => {
+      const { state, keys } = build(false);
+      dispatched(state, indentSelection);
+      expect(keys).toEqual([]);
+    });
   });
 });

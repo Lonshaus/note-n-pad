@@ -3260,6 +3260,7 @@ pub fn run() {
       windowed::windowed_replace_range,
       windowed::windowed_enter,
       windowed::windowed_indent_range,
+      windowed::windowed_reindent_first,
       windowed::clip_copy_session,
       windowed::windowed_paste_clip,
       windowed::windowed_paste_system,
