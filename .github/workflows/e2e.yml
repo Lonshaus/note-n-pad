@@ -74,7 +74,7 @@ jobs:
         # combination without `os`.
         shard: >-
           ${{ fromJSON((inputs.suites == null || inputs.suites == '' || inputs.suites == 'all')
-          && '[{"n":1,"limit":62},{"n":2,"limit":105},{"n":3,"limit":116},{"n":4,"limit":100},{"n":5,"limit":62}]'
+          && '[{"n":1,"limit":62},{"n":2,"limit":105},{"n":3,"limit":105},{"n":4,"limit":100},{"n":5,"limit":73}]'
           || '[{"n":0,"limit":340}]') }}
     steps:
       - uses: actions/checkout@v7

@@ -1441,7 +1441,7 @@ scroll_window_to_top() {
   local tries=0
   until [ "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine===0)")" = "true" ]; do
     evl "$DL" "(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=0;return 1;})()" >/dev/null
-    sleep 2
+    sleep 1
     tries=$((tries + 1))
     if [ "$tries" -gt 60 ]; then
       break
@@ -1553,8 +1553,9 @@ def line(i):
 
 
 def long_line(i):
-    # 1.5 MiB in 16-byte blocks, so that every position reads differently.
-    return ''.join(f'{i % 100000:05d}{k:06d}abcde' for k in range(98304))
+    # 1153440 bytes, over the 1 MiB line cap, in 16-byte blocks, so that every
+    # position reads differently.
+    return ''.join(f'{i % 100000:05d}{k:06d}abcde' for k in range(72090))
 
 
 def write(name, lines):
@@ -1563,14 +1564,14 @@ def write(name, lines):
 
 
 base = [line(i) for i in range(1, n + 1)]
-for name, at in (('longend', n - 12), ('longstart', 3)):
+for name, at in (('longend', n - 12), ('longstart', 40)):
     lines = list(base)
     for i in range(at, at + 3):
         lines[i] = long_line(i)
     write(name, lines)
 short = [line(i) for i in range(1, 101)]
-write('lead', [' ' * 1258291 + 'x' * (3 * MIB // 2)] + short)
-write('leadhole', [' ' * 307200 + 'x' * MIB] + short)
+write('lead', [' ' * 1153434 + 'x' * 1153440] + short)
+write('leadhole', [' ' * 65536 + 'x' * MIB] + short)
 PYEOF
 # Open a copy of fixture $1 as tab 2; FIX_SIZE and FIX_SHA are the fixture's.
 begin_fixture() {
@@ -1615,6 +1616,10 @@ file_is() {
   check "$1" "$(file_sha256 "$DOC")" "$2"
 }
 LONG_LINE=$((N_LINES - 12))
+HOLDS_LONG_JS="(()=>{const s=__auto.windowedInfo().windowStartLine;return String(s<=$LONG_LINE && $LONG_LINE<s+__auto.getContent().split('\n').length);})()"
+SCROLL_END_JS="(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=s.scrollHeight;return 1;})()"
+SCROLL_TOP_JS="(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=0;return 1;})()"
+LINE0_SPACES_JS="(()=>{const l=__auto.getContent().split('\n')[0];return String(__auto.windowedGlobalInfo().settled && l.startsWith('  ') && l.indexOf('￼')<0);})()"
 # Cases 1 and 3: the selection runs from 0:0 to a line near the end, whose
 # window shows long lines above it; the one at LONG_LINE has been opened by
 # its marker.
@@ -1625,6 +1630,16 @@ long_end_window() {
   fi
   select_to_near_end
   check "the window is away from the file's start" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine>0)")" "true"
+  # On macOS the view can land at the window's top after the budget re-read,
+  # and a swap then takes LONG_LINE out of the window: scroll back to the end.
+  local round=0
+  while [ "$round" -lt 5 ] && [ "$(e2e_read "$DL" "$HOLDS_LONG_JS")" != "true" ]; do
+    diag_window "window without line $LONG_LINE"
+    evl "$DL" "$SCROLL_END_JS" >/dev/null
+    settle
+    round=$((round + 1))
+  done
+  check "the window holds line $LONG_LINE" "$(e2e_read "$DL" "$HOLDS_LONG_JS")" "true"
   local clicked
   clicked=$(e2e_read "$DL" "String(__auto.windowedMarkerClick($LONG_LINE,0))")
   check "the marker of line $LONG_LINE was clicked" "$clicked" "true"
@@ -1650,6 +1665,11 @@ type_two_spaces_at_start
 select_to_near_end
 scroll_window_to_top
 check "the window starts the file" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "0"
+# The screen at the top: the budget check reads the screen lines first, so the
+# first line is loaded with its two spaces.
+evl "$DL" "$SCROLL_TOP_JS" >/dev/null
+e2e_wait_until 60 _e2e_eval_equals "$DL" "$LINE0_SPACES_JS" "true"
+check "line 0 is loaded and starts with two spaces" "$(e2e_read "$DL" "$LINE0_SPACES_JS")" "true"
 evl "$DL" "(()=>{const c=__auto.getContent();window.__cmp=c.startsWith('  ')?c.slice(2):null;return 1;})()" >/dev/null
 diag_window "case 2 before Re-indent"
 reindent_in_place "case 2"
@@ -1678,7 +1698,7 @@ CASE4_JS="(()=>{const c=__auto.getContent();return String(c.indexOf('\uFFFC')===
 check "line 0 shows 1 MiB of spaces and a marker" "$(e2e_read "$DL" "$CASE4_JS")" "true"
 evl "$DL" "(()=>{const c=__auto.getContent();window.__cmp='x'.repeat(1048576)+c.slice(1048576);return 1;})()" >/dev/null
 reindent_in_place "case 4"
-check "case 4: the whitespace is gone from the file" "$(total)" "$((FIX_SIZE - 1258291))"
+check "case 4: the whitespace is gone from the file" "$(total)" "$((FIX_SIZE - 1153434))"
 file_is "case 4: the file is the fixture without the whitespace" "$(python3 "$WORK/chk.py" sha-stripped "$WORK/lead.log")"
 undo_to "$FIX_SIZE"
 file_is "case 4: one undo gives the fixture back" "$FIX_SHA"
@@ -1696,7 +1716,7 @@ settle
 check "line 0 is a marker and 1 MiB of x" "$(e2e_read "$DL" "(()=>{const c=__auto.getContent();return String(c[0]==='\uFFFC' && c.indexOf('\n')===1048577);})()")" "true"
 evl "$DL" "(()=>{window.__cmp=__auto.getContent().slice(1);return 1;})()" >/dev/null
 reindent_in_place "case 5"
-check "case 5: the whitespace is gone from the file" "$(total)" "$((FIX_SIZE - 307200))"
+check "case 5: the whitespace is gone from the file" "$(total)" "$((FIX_SIZE - 65536))"
 file_is "case 5: the file is the fixture without the whitespace" "$(python3 "$WORK/chk.py" sha-stripped "$WORK/leadhole.log")"
 undo_to "$FIX_SIZE"
 file_is "case 5: one undo gives the fixture back" "$FIX_SHA"
