@@ -4,6 +4,8 @@
 import { settingsState } from '../state/settings.svelte';
 import { interpolate } from './locale';
 import { localeRegistry } from './localeRegistry.svelte';
+import { nameVariant } from '../state/nameVariant.svelte';
+import { applyVariant, pickTemplate } from './nameVariantText';
 import { zhTW } from './zh-TW';
 import { ja } from './ja';
 import { en } from './en';
@@ -32,7 +34,13 @@ export const I18N_KEYS = Object.keys(zhTW) as I18nKey[];
 /** The English text for a key — the editor's reference column, and the same
  *  string `t()` falls back to when a data locale lacks the key. */
 export function englishText(key: I18nKey): string {
-  return en[key];
+  return pickTemplate({
+    stored: undefined,
+    builtin: en[key],
+    english: en[key],
+    variant: nameVariant.ui['en']?.[key],
+    base: undefined,
+  });
 }
 
 /** The compiled locales, keyed by id. Complete by construction (`satisfies`),
@@ -49,7 +57,29 @@ const BUILTIN_DICTS: Record<string, Record<I18nKey, string>> = {
 export function builtinStrings(
   id: string,
 ): Record<I18nKey, string> | undefined {
-  return BUILTIN_DICTS[id];
+  const dict = BUILTIN_DICTS[id];
+  if (dict === undefined) {
+    return undefined;
+  }
+  return applyVariant(id, dict, dict, en, nameVariant.ui, nameVariant.base);
+}
+
+/** The strings the locale editor starts a draft from: the stored data file, or
+ *  else the compiled dictionary, with the name variant's text in the fields the
+ *  user has not edited. */
+export function draftStrings(id: string): Record<string, string> {
+  const stored = localeRegistry.get(id)?.strings;
+  if (stored === undefined) {
+    return builtinStrings(id) ?? {};
+  }
+  return applyVariant(
+    id,
+    stored,
+    BUILTIN_DICTS[id],
+    en,
+    nameVariant.ui,
+    nameVariant.base,
+  );
 }
 
 /** Translate a key in the active locale. Reads `settingsState.resolvedLocale`
@@ -75,10 +105,13 @@ export function translate(
   params: Record<string, string | number> | undefined,
 ): string {
   const locale = settingsState.resolvedLocale;
-  const template =
-    localeRegistry.get(locale)?.strings[key] ??
-    BUILTIN_DICTS[locale]?.[key] ??
-    en[key];
+  const template = pickTemplate({
+    stored: localeRegistry.get(locale)?.strings[key],
+    builtin: BUILTIN_DICTS[locale]?.[key],
+    english: en[key],
+    variant: nameVariant.ui[locale]?.[key],
+    base: nameVariant.base[locale]?.[key],
+  });
   if (params === undefined) {
     return template;
   }

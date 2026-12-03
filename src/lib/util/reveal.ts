@@ -7,9 +7,12 @@ import { settingsState } from '../state/settings.svelte';
 import { themeRegistry } from '../theme/themeRegistry.svelte';
 import { localeRegistry } from '../i18n/localeRegistry.svelte';
 import { editionState } from '../state/edition.svelte';
+import { nameVariant } from '../state/nameVariant.svelte';
 /** Load what the first paint of the window's chrome waits for: the theme and
- *  locale registries, the edition and the settings, flushed into the DOM. */
+ *  locale registries, the name variant, the edition and the settings, flushed
+ *  into the DOM. */
 export async function loadChrome(): Promise<void> {
+  await nameVariant.load();
   // Load custom themes and data locales before settings, so a stored custom
   // theme id or data-locale language resolves instead of falling back — the
   // settings derivations (resolvedLocale, theme) read both registries.

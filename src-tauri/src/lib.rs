@@ -37,6 +37,7 @@ mod locale_store;
 mod mac_bookmark;
 #[cfg(target_os = "macos")]
 mod mac_single_instance;
+mod name_variant;
 mod navigation;
 mod note_store;
 mod path_guard;
@@ -2899,6 +2900,7 @@ pub fn run() {
         previous_hook(info);
       }));
       let handle = app.handle();
+      name_variant::init_variant(handle);
       // Without the WebView2 Runtime not one window can be built, so the launch
       // would end in a panic with nothing on screen. Say so in a native message
       // box — the only surface available when no webview can exist — and stop.
@@ -3174,6 +3176,7 @@ pub fn run() {
       locale_store::restore_default_locale,
       licenses::list_acknowledgements,
       privacy::read_privacy_policy,
+      name_variant::name_variant_ui,
       windows::new_sticky_note,
       windows::open_document_window,
       windows::launch_window_collapsing,

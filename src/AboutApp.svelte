@@ -11,6 +11,7 @@
   import { themeRegistry } from './lib/theme/themeRegistry.svelte';
   import { localeRegistry } from './lib/i18n/localeRegistry.svelte';
   import { t } from './lib/i18n';
+  import { nameVariant } from './lib/state/nameVariant.svelte';
   import { nativeSelectAll } from './lib/util/menuBar';
 
   let version = $state('');
@@ -53,7 +54,7 @@
 </script>
 
 <main class="about">
-  <h1 class="name">Note&Pad</h1>
+  <h1 class="name">{nameVariant.name}</h1>
   <p class="version">{t('about.version', { version })}</p>
   <p class="desc">{t('about.desc')}</p>
   <p class="license">
