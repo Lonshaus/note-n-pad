@@ -2502,13 +2502,11 @@ fn build_tray(
   // The window icon cannot serve here — it is full colour on a white plate,
   // which the bar renders as a white square beside the system's own symbols.
   #[cfg(target_os = "macos")]
-  let tray = tray
-    .icon(tauri::image::Image::new(
-      include_bytes!("../icons/tray-macos-template.rgba"),
-      TRAY_TEMPLATE_SIZE,
-      TRAY_TEMPLATE_SIZE,
-    ))
-    .icon_as_template(true);
+  let tray = tray.icon_templated(tauri::image::Image::new(
+    include_bytes!("../icons/tray-macos-template.rgba"),
+    TRAY_TEMPLATE_SIZE,
+    TRAY_TEMPLATE_SIZE,
+  ));
   // Elsewhere a tray icon is expected to be the app's own, in colour.
   #[cfg(not(target_os = "macos"))]
   let tray = tray.icon(app.default_window_icon().unwrap().clone());
