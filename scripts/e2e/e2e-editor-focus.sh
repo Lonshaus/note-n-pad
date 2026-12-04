@@ -239,6 +239,8 @@ wipe_test_docs
 echo "=== scenario B: oversized gate keeps the keyboard on window focus ==="
 launch
 open_doc "$WORK/huge.txt"
+# typeText does nothing until the editor holds the loaded file.
+e2e_wait_eval "$DL" "String(__auto.getContent().length===$(file_size "$WORK/huge.txt"))" "true"
 evl "$DL" "__auto.typeText('X')" >/dev/null
 sleep 1
 check "huge tab dirty after typing" "$(e2e_read "$DL" "JSON.stringify(__auto.getTabs())" | jq -r '.[]|select(.active)|.dirty')" "true"

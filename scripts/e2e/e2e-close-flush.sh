@@ -245,6 +245,8 @@ check "clean window closed without a prompt" "$(doc_count)" "0"
 echo "=== scenario B: oversized dirty close gate ==="
 open_doc "$WORK/huge.txt"
 check "huge.txt opened as an editable tab" "$(e2e_read "$DL" "String(__auto.isLargeTab())")" "false"
+# typeText does nothing until the editor holds the loaded file.
+e2e_wait_eval "$DL" "String(__auto.getContent().length===$(file_size "$WORK/huge.txt"))" "true"
 evl "$DL" "__auto.typeText('X')" >/dev/null
 sleep 1
 check "dirty after typing" "$(e2e_read "$DL" "JSON.stringify(__auto.getTabs())" | jq -r '.[]|select(.active)|.dirty')" "true"
