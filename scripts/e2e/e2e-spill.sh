@@ -206,6 +206,7 @@ close_windowed() {
 delete_screenful() {
   evl "$DL" "__auto.windowedGoto($1)" >/dev/null
   e2e_wait_eval "$DL" "String(__auto.windowedInfo().windowStartLine <= $1 && $1 < __auto.windowedInfo().windowStartLine + __auto.getContent().split('\\n').length)" "true"
+  e2e_wait_eval "$DL" "__auto.windowedIdle().then(String)" "true"
   evl "$DL" "__t.focus();__t.mod('a')" >/dev/null
   e2e_wait_eval "$DL" "String(__t.inside() && !__t.collapsed())" "true"
   local sel a h
