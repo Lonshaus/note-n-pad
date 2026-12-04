@@ -53,9 +53,6 @@ count_kind() {
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
 
-auto() {
-  node scripts/auto.mjs "$1"
-}
 boot_label() {
   auto '{"id":1,"cmd":"list_windows"}' | jq -r '.data[]|select(.label|startswith("note-") or startswith("doc-"))|.label' | head -1
 }
@@ -101,7 +98,8 @@ _pane_taller_than() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-table.log" 2>&1 &
+  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-table.log" 2>&1 7>&- 8<&- &
+  auto_ensure
   e2e_report_port_holders
   if ! e2e_wait_until 240 e2e_automation_up; then
     e2e_report_port_holders
@@ -116,6 +114,9 @@ launch() {
   sleep 4
 }
 quit_app() {
+  if ! e2e_app_running && _e2e_owned_ports_free; then
+    return 0
+  fi
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
   e2e_wait_until 20 e2e_app_gone
   e2e_kill_owned_ports
@@ -195,6 +196,7 @@ fi
 cleanup() {
   trap '' INT TERM
   quit_app
+  auto_stop
   for f in "$STORE"/*.json; do
     if [ "$(jq -r '.kind' "$f" 2>/dev/null)" = "document" ]; then
       FP=$(jq -r '.file_path // empty' "$f" 2>/dev/null)

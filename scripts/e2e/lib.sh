@@ -141,6 +141,24 @@ e2e_wait_until() {
   done
   return 0
 }
+# How often settle and select_all check. A check through the client is cheap.
+POLL_SECS=0.1
+# e2e_wait_until checking every $POLL_SECS seconds: with the client, a check
+# right after a key often comes before the editor has settled, and a whole
+# second until the next one adds up over the rows.
+poll_until() {
+  local timeout="$1" started=$SECONDS what
+  shift
+  while ! "$@"; do
+    if [ $((SECONDS - started)) -ge "$timeout" ]; then
+      what="$*"
+      printf 'wait: gave up after %s s: %s\n' "$timeout" "${what:0:200}" >&2
+      return 1
+    fi
+    sleep "$POLL_SECS"
+  done
+  return 0
+}
 # <value> as the logs show it: itself, or for a value over 2,000 characters its
 # length, SHA-256 and first 200 characters. A comparison of a whole file's text
 # would otherwise put megabytes of it in a log line.
@@ -595,6 +613,64 @@ e2e_automation_up() {
 _e2e_automation_down() {
   ! e2e_automation_up
 }
+# One automation request per node start is slow where starting a process is
+# (Windows), so the requests go to one `auto.mjs --repl` kept on descriptors 7
+# (requests) and 8 (responses): a coproc on bash 4 or later, a pair of named
+# pipes on bash 3.2.
+AUTO_PID=
+auto_alive() {
+  [ -n "$AUTO_PID" ] && kill -0 "$AUTO_PID" 2>/dev/null
+}
+# Only from the top-level shell: a client started in a subshell ends with it.
+auto_start() {
+  exec 7>&- 8<&-
+  if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
+    # A string, so that bash 3.2 never parses the coproc. The coproc's own
+    # descriptors are closed once copied, or the client never sees end of file.
+    eval 'coproc AUTO_CLIENT { exec node scripts/auto.mjs --repl; }
+      exec 7>&"${AUTO_CLIENT[1]}" 8<&"${AUTO_CLIENT[0]}"
+      AUTO_PID=$AUTO_CLIENT_PID
+      eval "exec ${AUTO_CLIENT[1]}>&- ${AUTO_CLIENT[0]}<&-"'
+  else
+    local dir
+    dir=$(mktemp -d "$OUT/auto.XXXXXX")
+    mkfifo "$dir/in" "$dir/out"
+    # Opened in the same order on both sides; the open descriptors keep the
+    # pipes after the directory is gone. node on macOS never sees end of file
+    # on a named pipe, so cat hands it a plain pipe.
+    cat <"$dir/in" 7>&- 8<&- | node scripts/auto.mjs --repl >"$dir/out" 7>&- 8<&- &
+    AUTO_PID=$!
+    exec 7>"$dir/in" 8<"$dir/out"
+    rm -rf "$dir"
+  fi
+}
+# Most requests come from subshells (`evl` is a pipeline), so the top-level
+# shell starts the client where it can: in `auto` and after each launch.
+auto_ensure() {
+  if [ "$BASH_SUBSHELL" -eq 0 ] && ! auto_alive; then
+    auto_start
+  fi
+}
+auto_stop() {
+  exec 7>&- 8<&-
+  if [ -n "$AUTO_PID" ]; then
+    wait "$AUTO_PID" 2>/dev/null
+    AUTO_PID=
+  fi
+  return 0
+}
+auto() {
+  local line
+  auto_ensure
+  if ! auto_alive || ! (trap '' PIPE; printf '%s\n' "$1" >&7) 2>/dev/null; then
+    node scripts/auto.mjs "$1" </dev/null
+    return
+  fi
+  # End of file: the client ended on this request, which may have reached the
+  # app, so it is not sent again.
+  IFS= read -r line <&8 || return 1
+  printf '%s\n' "$line"
+}
 
 # Called by every suite's launch() the moment its readiness loop exits. The loop
 # only proves something answered; this proves the app actually holds the port.
@@ -646,4 +722,44 @@ e2e_require_clean_slate() {
   done
   echo "FATAL: a previous app instance is still alive; refusing to launch"
   exit 1
+}
+# The file of <n> lines, each '%010d ' and 36 'x' (47 characters) and an LF, none
+# after the last line. Generated once into $OUT/fixture-cache and copied to <dest>.
+e2e_lines_fixture() {
+  local dest="$1" n="$2"
+  local dir="$OUT/fixture-cache"
+  local cached="$dir/lines-$n.log"
+  mkdir -p "$dir"
+  if [ ! -f "$cached" ] || [ "$(file_size "$cached")" != "$((n * 48 - 1))" ]; then
+    rm -f "$cached.sha256"
+    python3 - "$cached.tmp.$$" "$n" <<'PYEOF'
+import sys
+path, n = sys.argv[1], int(sys.argv[2])
+with open(path, 'w', newline='') as f:
+    buf = []
+    first = True
+    for i in range(1, n + 1):
+        buf.append(f'{i:010d} ' + 'x' * 36)
+        if len(buf) == 20000 or i == n:
+            if not first:
+                f.write('\n')
+            f.write('\n'.join(buf))
+            first = False
+            buf = []
+PYEOF
+    [ $? -eq 0 ] || { rm -f "$cached.tmp.$$"; return 1; }
+    mv -f "$cached.tmp.$$" "$cached" || return 1
+  fi
+  if [ ! -f "$cached.sha256" ]; then
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum "$cached" | cut -d' ' -f1 >"$cached.sha256"
+    else
+      shasum -a 256 "$cached" | cut -d' ' -f1 >"$cached.sha256"
+    fi
+  fi
+  cp "$cached" "$dest"
+}
+# The SHA-256 of the file e2e_lines_fixture made for <n> lines.
+e2e_lines_sha() {
+  cat "$OUT/fixture-cache/lines-$1.log.sha256"
 }

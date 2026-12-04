@@ -1111,6 +1111,7 @@ export async function runKeptList(
 export function keptSchedule(run: (released: boolean) => void): {
   schedule: (delay: number, released: boolean) => void;
   cancel: () => void;
+  armed: () => boolean;
 } {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let released = false;
@@ -1132,6 +1133,9 @@ export function keptSchedule(run: (released: boolean) => void): {
       closed = true;
       clearTimeout(timer);
       timer = undefined;
+    },
+    armed() {
+      return timer !== undefined;
     },
   };
 }

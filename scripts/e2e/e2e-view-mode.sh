@@ -54,9 +54,6 @@ count_kind() {
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
 
-auto() {
-  node scripts/auto.mjs "$1"
-}
 doc_label() {
   auto '{"id":3,"cmd":"list_windows"}' | jq -r '.data[]|select(.label|startswith("doc-"))|.label' | head -1
 }
@@ -93,7 +90,8 @@ disabled_count() {
 
 launch() {
   e2e_require_clean_slate
-  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-view-mode.log" 2>&1 &
+  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-view-mode.log" 2>&1 7>&- 8<&- &
+  auto_ensure
   e2e_report_port_holders
   local tries=0
   until e2e_automation_up; do
@@ -113,6 +111,9 @@ launch() {
   sleep 4
 }
 quit_app() {
+  if ! e2e_app_running && _e2e_owned_ports_free; then
+    return 0
+  fi
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
   local tries=0
   while e2e_app_running; do
@@ -1102,7 +1103,7 @@ if [ "$BIG_SIZE" -le 104857600 ]; then
   exit 1
 fi
 
-trap 'quit_app' EXIT
+trap 'quit_app; auto_stop' EXIT
 trap 'exit 1' INT TERM
 launch
 open_doc
@@ -1310,7 +1311,7 @@ restore_mode() {
       && mv "$APPDIR/settings.json.tmp" "$APPDIR/settings.json"
   fi
 }
-trap 'quit_app; restore_mode' EXIT
+trap 'quit_app; auto_stop; restore_mode' EXIT
 trap 'exit 1' INT TERM
 evl "$DL" "__auto.setLargeOpenMode('view')" >/dev/null
 e2e_wait_setting large_open_mode "view"

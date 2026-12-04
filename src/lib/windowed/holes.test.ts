@@ -1,7 +1,7 @@
 // Copyright © 2026 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChangeSet, EditorState, Text } from '@codemirror/state';
 import { accumulate, finishCapture, startCapture } from '../util/imeCapture';
 import { byteLength, charToByte, mirrorStep } from '../util/windowedEdit';
@@ -23,6 +23,7 @@ import {
   holeSetOf,
   holeSpans,
   holesOf,
+  keptSchedule,
   lineLength,
   linePieces,
   livePos,
@@ -1205,5 +1206,31 @@ describe('setReadFor', () => {
       effects: setReadFor(other),
     }).state;
     expect(readForOf(state)).toEqual(other);
+  });
+});
+describe('keptSchedule.armed', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  it('is false before schedule and true while the timer waits', () => {
+    vi.useFakeTimers();
+    const timer = keptSchedule(() => {});
+    expect(timer.armed()).toBe(false);
+    timer.schedule(100, false);
+    expect(timer.armed()).toBe(true);
+  });
+  it('is false after the timer ran', () => {
+    vi.useFakeTimers();
+    const timer = keptSchedule(() => {});
+    timer.schedule(100, false);
+    vi.advanceTimersByTime(100);
+    expect(timer.armed()).toBe(false);
+  });
+  it('is false after cancel', () => {
+    vi.useFakeTimers();
+    const timer = keptSchedule(() => {});
+    timer.schedule(100, false);
+    timer.cancel();
+    expect(timer.armed()).toBe(false);
   });
 });

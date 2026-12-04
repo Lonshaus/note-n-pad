@@ -58,9 +58,6 @@ count_kind() {
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
 
-auto() {
-  node scripts/auto.mjs "$1"
-}
 boot_label() {
   auto '{"id":1,"cmd":"list_windows"}' | jq -r '.data[]|select(.label|startswith("note-") or startswith("doc-"))|.label' | head -1
 }
@@ -131,7 +128,8 @@ wait_gate() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-longline.log" 2>&1 &
+  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-longline.log" 2>&1 7>&- 8<&- &
+  auto_ensure
   e2e_report_port_holders
   local tries=0
   until e2e_automation_up; do
@@ -151,6 +149,9 @@ launch() {
   sleep 4
 }
 quit_app() {
+  if ! e2e_app_running && _e2e_owned_ports_free; then
+    return 0
+  fi
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
   local tries=0
   while e2e_app_running; do
@@ -238,6 +239,7 @@ echo "original ask_long_line_open: $ORIG_ASK"
 restore_settings() {
   trap '' INT TERM
   quit_app
+  auto_stop
   # App is dead now; patch settings.json directly so ask_long_line_open reverts
   # even if a live restore never reached the automation port.
   if [ -n "${ORIG_ASK:-}" ] && [ -f "$APPDIR/settings.json" ]; then

@@ -69,9 +69,6 @@ wipe_test_docs() {
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
 
-auto() {
-  node scripts/auto.mjs "$1"
-}
 doc_label() {
   auto '{"id":3,"cmd":"list_windows"}' | jq -r '.data[]|select(.label|startswith("doc-"))|.label' | head -1
 }
@@ -86,7 +83,8 @@ evl() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTENPAD_SPILL_MIN="$SPILL_MIN" NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-spill.log" 2>&1 &
+  NOTENPAD_SPILL_MIN="$SPILL_MIN" NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-spill.log" 2>&1 7>&- 8<&- &
+  auto_ensure
   e2e_report_port_holders
   local tries=0
   until e2e_automation_up; do
@@ -106,6 +104,9 @@ launch() {
   sleep 4
 }
 quit_app() {
+  if ! e2e_app_running && _e2e_owned_ports_free; then
+    return 0
+  fi
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
   local tries=0
   while e2e_app_running; do
@@ -270,6 +271,7 @@ restore_state() {
     evl "$dl" "__auto.setLargeSelectAll('$ORIG_SELECT')" >/dev/null 2>&1
   fi
   quit_app
+  auto_stop
   # Fallback: the app is dead now, so patch settings.json directly in case the
   # app-side restore above never reached a live automation port.
   if [ -f "$APPDIR/settings.json" ] && [ -n "${ORIG_SELECT:-}" ]; then

@@ -68,6 +68,7 @@
     mirrorRefused,
     mirrorStep,
     nextWindow,
+    quietAfterFrames,
     reindentFilter,
     scanBreaks,
     selectionFilters,
@@ -76,6 +77,7 @@
     WINDOW_LINES,
     MARGIN_LINES,
     swapTarget,
+    editorIdle,
   } from '../util/windowedEdit';
   import {
     clipboardBlocked,
@@ -576,6 +578,9 @@
   // Applies queued or running, for the exits that must not leave with one in
   // flight.
   let pendingApplies = 0;
+  // DEV/automation: bumped wherever follow-on work starts, for `idle`.
+  let activity = 0;
+  const IDLE_FRAME_CAP_MS = 1000;
 
   const wrapCompartment = new Compartment();
   const themeCompartment = new Compartment();
@@ -965,6 +970,7 @@
           },
         }),
         EditorView.updateListener.of((update) => {
+          activity += 1;
           anchorOnUpdate(update);
           if (update.docChanged && keptList.length > 0) {
             keptList = mapKeptRequests(keptList, update.changes);
@@ -4334,6 +4340,7 @@
     }
     capture = null;
     captureStart = null;
+    activity += 1;
     lateUntil = Date.now() + LATE_MS;
     // The lost compositionend: CodeMirror stops composing on it.
     if (mode.synthesizeEnd && v !== undefined) {
@@ -4717,6 +4724,7 @@
     op?: () => Promise<GlobalResult>,
     opts?: LoadOpts,
   ): Promise<void> {
+    activity += 1;
     // The swap back to the caret starts with a composition open: the editor
     // stays open to it and the queue drains in a shadow meanwhile.
     if (
@@ -5114,6 +5122,7 @@
   // ended without a `compositionend`.
   const keptTimer = keptSchedule((released) => void runKept(released));
   function scheduleKept(delay: number, released: boolean): void {
+    activity += 1;
     if (released) {
       releaseGen = compositionGen;
     }
@@ -5190,6 +5199,7 @@
   // It never runs inside CodeMirror's measure or update phase, where a dispatch
   // throws.
   function budgetFrame(epoch: number): void {
+    activity += 1;
     requestAnimationFrame(() => {
       setTimeout(() => {
         if (gone || epoch !== budgetEpoch) {
@@ -5205,6 +5215,7 @@
     if (budgetState !== 'due' || budgetTimer !== undefined || gone) {
       return;
     }
+    activity += 1;
     budgetTimer = setTimeout(() => {
       budgetTimer = undefined;
       runBudget();
@@ -5409,6 +5420,7 @@
   // Layout is read in the read phase and scrollTop written in the write phase;
   // an update inside a measure is refused, so a reveal waits for a microtask.
   function requestAnchorMeasure(): void {
+    activity += 1;
     view?.requestMeasure({
       key: anchorKey,
       read: (v) => {
@@ -5583,6 +5595,7 @@
   }
 
   function onScroll(): void {
+    activity += 1;
     endHold('scroll');
     if (!swapping) {
       void maybeSwap();
@@ -6591,6 +6604,29 @@
       applies: applyCalls,
       globalOps: globalCalls,
     };
+  }
+  // DEV/automation: resolves true when nothing is running, armed or held and
+  // nothing started during the last two frames. It changes no state.
+  export async function idle(): Promise<boolean> {
+    const quiet = await quietAfterFrames({
+      frame: (cb) => requestAnimationFrame(() => cb()),
+      task: (cb, ms) => void setTimeout(cb, ms),
+      activity: () => activity,
+      capMs: IDLE_FRAME_CAP_MS,
+    });
+    return editorIdle({
+      settled: isSettled() && replayQueue.length === 0,
+      swapInFlight,
+      pendingApplies,
+      budgetTimerArmed: budgetTimer !== undefined,
+      lateOpen: Date.now() < lateUntil,
+      keptArmed: keptTimer.armed(),
+      shadowActive: shadow !== null,
+      globalOpRunning: ownGlobalOp,
+      draining,
+      holds,
+      quiet,
+    });
   }
   // DEV/automation: what the view has drawn, and how far it is scrolled.
   export function viewGeometry(): {
