@@ -2778,6 +2778,8 @@
         { ...pasteEnv, focusStill: editorFocused },
         item.mark,
         via,
+        // A read the focus leaving cuts off goes to the core, in order.
+        { onFocusLeft: 'system' },
       );
     } catch {
       // Nothing is pasted.
