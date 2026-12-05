@@ -16,17 +16,14 @@ fn document_for(locale: Locale) -> &'static str {
   }
 }
 
-/// Absolute path of one bundled policy (see `tauri.conf.json`'s
-/// `bundle.resources` mapping and `scripts/gen-privacy.mjs`).
-fn resource_file(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
-  Ok(
-    app
-      .path()
-      .resource_dir()
-      .map_err(|e| e.to_string())?
-      .join("privacy")
-      .join(name),
-  )
+/// The folder holding the policies: the name variant's when it ships its own
+/// (see `scripts/gen-privacy.mjs` for the bundled ones).
+fn policy_dir(app: &AppHandle) -> Result<PathBuf, String> {
+  let resources = app.path().resource_dir().map_err(|e| e.to_string())?;
+  Ok(crate::name_variant::privacy_dir(
+    crate::name_variant::global(),
+    &resources,
+  ))
 }
 
 /// Read `path`, falling back to the English document when the chosen language's
@@ -48,10 +45,7 @@ fn read_with_fallback(dir: &Path, name: &str) -> Result<String, String> {
 pub fn read_privacy_policy(app: AppHandle) -> Result<String, String> {
   let locale = crate::i18n::current_locale(&crate::settings::app_settings(&app).language);
   let name = document_for(locale);
-  let dir = resource_file(&app, name)?
-    .parent()
-    .ok_or_else(|| "privacy resource has no parent directory".to_string())?
-    .to_path_buf();
+  let dir = policy_dir(&app)?;
   read_with_fallback(&dir, name)
 }
 

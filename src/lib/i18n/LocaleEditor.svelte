@@ -3,7 +3,7 @@
   // SPDX-License-Identifier: GPL-3.0-only
 
   import { open, save as saveDialog, ask } from '@tauri-apps/plugin-dialog';
-  import { t, englishText, builtinStrings, I18N_KEYS } from '.';
+  import { t, englishText, draftStrings, I18N_KEYS } from '.';
   import { BUILTIN_LABELS, type LocaleData } from './locale';
   import { localeRegistry } from './localeRegistry.svelte';
   import { isLite } from '../state/edition.svelte';
@@ -49,7 +49,7 @@
   function loadDraft(): void {
     const entry = localeRegistry.get(id);
     label = entry?.label ?? BUILTIN_LABELS[id] ?? id;
-    strings = { ...(entry?.strings ?? builtinStrings(id) ?? {}) };
+    strings = { ...draftStrings(id) };
     dirty = false;
     error = '';
     ondirty(false);

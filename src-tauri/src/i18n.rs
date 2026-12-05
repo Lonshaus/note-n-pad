@@ -2471,9 +2471,14 @@ fn show_in_file_browser_strings() -> [&'static str; 15] {
   }
 }
 
-/// Translate `key` into `locale`. Exhaustive over `Locale`, so adding a language
-/// forces every call site to account for it.
+/// Translate `key` into `locale`, using the name variant's text when it has one.
 pub fn tr(locale: Locale, key: Key) -> &'static str {
+  crate::name_variant::lookup(crate::name_variant::global(), locale, key)
+}
+
+/// The built-in text of `key` in `locale`. Exhaustive over `Locale`, so adding a
+/// language forces every call site to account for it.
+pub fn base_text(locale: Locale, key: Key) -> &'static str {
   let s = strings(key);
   let idx = match locale {
     Locale::ZhTw => 0,
