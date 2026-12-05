@@ -11,8 +11,14 @@ import {
 } from '@codemirror/state';
 import { Direction, type Command, type KeyBinding } from '@codemirror/view';
 import {
+  cursorCharRight,
   cursorDocEnd,
   cursorDocStart,
+  cursorGroupLeft,
+  cursorGroupRight,
+  cursorLineDown,
+  cursorPageDown,
+  cursorPageUp,
   cursorSyntaxLeft,
   cursorSyntaxRight,
   indentLess,
@@ -3117,5 +3123,168 @@ describe('the drain and the shadow for a head key that reaches a part not loaded
     expect(
       dequeueStep({ ...drain, ready: false, decision: 'refuse' }).step,
     ).toBe('swap');
+  });
+});
+
+describe('the selection keys the end-to-end run no longer sends', () => {
+  const text = Array.from({ length: 12 }, (_, i) => `alpha beta ${i}`).join(
+    '\n',
+  );
+  const base = EditorState.create({ doc: text });
+  const offset = (p: LinePos): number => base.doc.line(p.line + 1).from + p.col;
+  const lineOf = (offsetAt: number): LinePos => {
+    const line = base.doc.lineAt(offsetAt);
+    return { line: line.number - 1, col: offsetAt - line.from };
+  };
+  const docEnd = lineOf(text.length);
+  const refuse = (): never => {
+    throw new Error('the empty-range path ran');
+  };
+  // The members of a view that the commands read on a non-empty range.
+  const run = (
+    command: Command,
+    from: LineSelection,
+  ): { anchor: LinePos; head: LinePos } => {
+    let state = EditorState.create({
+      doc: text,
+      selection: EditorSelection.create([
+        EditorSelection.range(offset(from.anchor), offset(from.head)),
+      ]),
+    });
+    command({
+      state,
+      dispatch: (tr: Transaction) => {
+        state = tr.state;
+      },
+      textDirectionAt: () => Direction.LTR,
+      scrollDOM: { clientHeight: 400, scrollHeight: 400 },
+      dom: { ownerDocument: { defaultView: { innerHeight: 800 } } },
+      defaultLineHeight: 20,
+      moveVertically: refuse,
+      moveByChar: refuse,
+      moveByGroup: refuse,
+    } as never);
+    const main = state.selection.main;
+    return { anchor: lineOf(main.anchor), head: lineOf(main.head) };
+  };
+  const RANGES: [string, LineSelection][] = [
+    ['a forward range', sel(2, 3, 7, 5)],
+    ['a backward range', sel(7, 5, 2, 3)],
+  ];
+  // The first layer with a binding for the key.
+  const layerOf = (os: string, e: Ev): number =>
+    layersFor(os).findIndex((layer) => commandChain([layer], e, os).length > 0);
+  const PAGE_UP = ev('PageUp', 33);
+  const PAGE_DOWN = ev('PageDown', 34);
+  const ALT = { altKey: true };
+  const ALT_SHIFT = { altKey: true, shiftKey: true };
+  // Per key: platform, event, class, stock command, the kept key that must
+  // resolve in the same layer, and that layer (0 offscreen, 2 normal).
+  const ROWS: [string, string, Ev, SelectSpec, Command, Ev, number][] = [
+    ...(['macos', 'windows', 'linux'] as const).flatMap(
+      (os): [string, string, Ev, SelectSpec, Command, Ev, number][] => [
+        [
+          `${os} right`,
+          os,
+          keyEv('ArrowRight'),
+          { type: 'collapse', forward: true },
+          cursorCharRight,
+          keyEv('ArrowLeft'),
+          2,
+        ],
+        [
+          `${os} down`,
+          os,
+          keyEv('ArrowDown'),
+          { type: 'collapse', forward: true },
+          cursorLineDown,
+          keyEv('ArrowUp'),
+          0,
+        ],
+        [
+          `${os} pageup`,
+          os,
+          PAGE_UP,
+          { type: 'collapse', forward: false },
+          cursorPageUp,
+          keyEv('ArrowLeft'),
+          2,
+        ],
+        [
+          `${os} pagedown`,
+          os,
+          PAGE_DOWN,
+          { type: 'collapse', forward: true },
+          cursorPageDown,
+          keyEv('ArrowLeft'),
+          2,
+        ],
+      ],
+    ),
+    [
+      'macos wleft',
+      'macos',
+      keyEv('ArrowLeft', ALT),
+      { type: 'collapse', forward: false },
+      cursorGroupLeft,
+      keyEv('ArrowLeft'),
+      2,
+    ],
+    [
+      'macos wright',
+      'macos',
+      keyEv('ArrowRight', ALT),
+      { type: 'collapse', forward: true },
+      cursorGroupRight,
+      keyEv('ArrowLeft'),
+      2,
+    ],
+    ...(['windows', 'linux'] as const).flatMap(
+      (os): [string, string, Ev, SelectSpec, Command, Ev, number][] => [
+        [
+          `${os} sxright`,
+          os,
+          keyEv('ArrowRight', ALT),
+          { type: 'docEdge', end: false },
+          cursorSyntaxRight,
+          keyEv('ArrowLeft', ALT),
+          2,
+        ],
+        [
+          `${os} ssxleft`,
+          os,
+          keyEv('ArrowLeft', ALT_SHIFT),
+          { type: 'extendSyntax', forward: false },
+          selectSyntaxLeft,
+          keyEv('ArrowRight', ALT_SHIFT),
+          2,
+        ],
+      ],
+    ),
+  ];
+
+  it('resolves each key to its selection spec on a large selection', () => {
+    for (const [name, os, e, spec] of ROWS) {
+      expect(actionOf(os, e, { sel: LARGE }), name).toEqual(select(spec));
+    }
+  });
+
+  it('gives what the stock command gives on a forward and a backward range', () => {
+    for (const [name, , , spec, command] of ROWS) {
+      for (const [what, from] of RANGES) {
+        const want = globalSelectAction(spec, from, docEnd).sel;
+        expect(run(command, from), `${name} on ${what}`).toEqual({
+          anchor: want.anchor,
+          head: want.head,
+        });
+      }
+    }
+  });
+
+  it('resolves each key in the layer of the kept key next to it', () => {
+    for (const [name, os, e, , , kept, layer] of ROWS) {
+      expect(layerOf(os, e), name).toBe(layer);
+      expect(layerOf(os, kept), `${name} kept`).toBe(layer);
+    }
   });
 });

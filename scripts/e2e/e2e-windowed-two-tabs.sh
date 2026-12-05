@@ -62,9 +62,6 @@ wipe_test_docs() {
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
 
-auto() {
-  node scripts/auto.mjs "$1"
-}
 doc_label() {
   auto '{"id":3,"cmd":"list_windows"}' | jq -r '.data[]|select(.label|startswith("doc-"))|.label' | head -1
 }
@@ -76,7 +73,8 @@ evl() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-windowed-two-tabs.log" 2>&1 &
+  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-windowed-two-tabs.log" 2>&1 7>&- 8<&- &
+  auto_ensure
   e2e_report_port_holders
   local tries=0
   until e2e_automation_up; do
@@ -96,6 +94,9 @@ launch() {
   sleep 4
 }
 quit_app() {
+  if ! e2e_app_running && _e2e_owned_ports_free; then
+    return 0
+  fi
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
   local tries=0
   while e2e_app_running; do
@@ -148,6 +149,7 @@ PYEOF
 restore_state() {
   trap '' INT TERM
   quit_app
+  auto_stop
   wipe_test_docs
   e2e_kill_owned_ports
 }

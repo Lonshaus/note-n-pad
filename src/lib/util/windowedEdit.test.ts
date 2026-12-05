@@ -14,6 +14,7 @@ import {
   COALESCE_MS,
   decideNewGroup,
   detectBreakStyle,
+  editorIdle,
   dropSwapSelect,
   fullyVisibleLineSpan,
   fillBreaks,
@@ -27,6 +28,7 @@ import {
   mirrorRefused,
   mirrorStep,
   nextWindow,
+  quietAfterFrames,
   rejectDuringSwap,
   reindentFilter,
   replaceBreaks,
@@ -2495,5 +2497,146 @@ describe('reindentFilter', () => {
       dispatched(state, indentSelection);
       expect(keys).toEqual([]);
     });
+  });
+});
+describe('editorIdle', () => {
+  const clear = {
+    settled: true,
+    swapInFlight: false,
+    pendingApplies: 0,
+    budgetTimerArmed: false,
+    lateOpen: false,
+    keptArmed: false,
+    shadowActive: false,
+    globalOpRunning: false,
+    draining: false,
+    holds: 0,
+    quiet: true,
+  };
+  it('is true for the all-clear state', () => {
+    expect(editorIdle(clear)).toBe(true);
+  });
+  it.each([
+    ['settled', { settled: false }],
+    ['quiet', { quiet: false }],
+    ['swapInFlight', { swapInFlight: true }],
+    ['pendingApplies', { pendingApplies: 1 }],
+    ['budgetTimerArmed', { budgetTimerArmed: true }],
+    ['lateOpen', { lateOpen: true }],
+    ['keptArmed', { keptArmed: true }],
+    ['shadowActive', { shadowActive: true }],
+    ['globalOpRunning', { globalOpRunning: true }],
+    ['draining', { draining: true }],
+    ['holds', { holds: 1 }],
+  ])('is false when only %s is set', (_name, change) => {
+    expect(editorIdle({ ...clear, ...change })).toBe(false);
+  });
+});
+describe('quietAfterFrames', () => {
+  // Runs queued frames and tasks by hand, in the order they were asked for.
+  function rig(capMs = 1000) {
+    const frames: (() => void)[] = [];
+    const tasks: { cb: () => void; ms: number }[] = [];
+    const calls: string[] = [];
+    let activity = 0;
+    const result: { value?: boolean } = {};
+    const promise = quietAfterFrames({
+      frame: (cb) => frames.push(cb),
+      task: (cb, ms) => tasks.push({ cb, ms }),
+      activity: () => activity,
+      capMs,
+    }).then((v) => {
+      calls.push('resolved');
+      result.value = v;
+    });
+    return {
+      promise,
+      result,
+      calls,
+      bump: () => (activity += 1),
+      frame: () => {
+        calls.push('frame');
+        frames.shift()?.();
+      },
+      trailing: () => {
+        calls.push('task');
+        const i = tasks.findIndex((t) => t.ms === 0);
+        if (i >= 0) {
+          tasks.splice(i, 1)[0]?.cb();
+        }
+      },
+      cap: () => {
+        calls.push('cap');
+        const i = tasks.findIndex((t) => t.ms === capMs);
+        tasks.splice(i, 1)[0]?.cb();
+      },
+    };
+  }
+  it('is true with no activity', async () => {
+    const r = rig();
+    r.frame();
+    r.frame();
+    r.trailing();
+    await r.promise;
+    expect(r.result.value).toBe(true);
+  });
+  it('is false with a bump during the first frame', async () => {
+    const r = rig();
+    r.bump();
+    r.frame();
+    r.frame();
+    r.trailing();
+    await r.promise;
+    expect(r.result.value).toBe(false);
+  });
+  it('is false with a bump during the second frame', async () => {
+    const r = rig();
+    r.frame();
+    r.bump();
+    r.frame();
+    r.trailing();
+    await r.promise;
+    expect(r.result.value).toBe(false);
+  });
+  it('is false with a bump in the trailing task', async () => {
+    const r = rig();
+    r.frame();
+    r.frame();
+    r.bump();
+    r.trailing();
+    await r.promise;
+    expect(r.result.value).toBe(false);
+  });
+  it('resolves at the cap when no frame fires', async () => {
+    const r = rig();
+    r.cap();
+    await r.promise;
+    expect(r.result.value).toBe(true);
+  });
+  it('is false at the cap when activity came before it', async () => {
+    const r = rig();
+    r.bump();
+    r.cap();
+    await r.promise;
+    expect(r.result.value).toBe(false);
+  });
+  it('queues the trailing task only after the second frame', async () => {
+    const r = rig();
+    r.frame();
+    r.trailing();
+    await Promise.resolve();
+    expect(r.result.value).toBeUndefined();
+  });
+  it('resolves only after the second frame and the trailing task', async () => {
+    const r = rig();
+    r.frame();
+    await Promise.resolve();
+    expect(r.result.value).toBeUndefined();
+    r.frame();
+    await Promise.resolve();
+    expect(r.result.value).toBeUndefined();
+    r.trailing();
+    await r.promise;
+    expect(r.calls).toEqual(['frame', 'frame', 'task', 'resolved']);
   });
 });

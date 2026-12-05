@@ -70,9 +70,6 @@ wipe_test_docs() {
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
 
-auto() {
-  node scripts/auto.mjs "$1"
-}
 # jq is a native binary on Windows and writes CRLF, so every value captured
 # from it is stripped before it is compared.
 evl() {
@@ -153,7 +150,8 @@ drop() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-file-drop.log" 2>&1 &
+  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-file-drop.log" 2>&1 7>&- 8<&- &
+  auto_ensure
   e2e_report_port_holders
   local tries=0
   until e2e_automation_up; do
@@ -172,6 +170,9 @@ launch() {
   sleep 4
 }
 quit_app() {
+  if ! e2e_app_running && _e2e_owned_ports_free; then
+    return 0
+  fi
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
   local tries=0
   while e2e_app_running; do
@@ -260,6 +261,7 @@ restore_state() {
   fi
   delete_created_sticky "$dl"
   quit_app
+  auto_stop
   remove_created_sticky_file
   restore_workspace_bounds
   # The app is gone now; patch the file in case the call above never landed.

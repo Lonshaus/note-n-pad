@@ -1239,3 +1239,126 @@ describe('fieldPaste', () => {
     expect(f.setRangeText).not.toHaveBeenCalled();
   });
 });
+
+describe('resolveClip with onFocusLeft: system', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const toCore = { onFocusLeft: 'system' } as const;
+  /** A focusStill that turns false once the read has started. */
+  function leavesDuringRead(h: Harness, answer: SystemTextRead): void {
+    let left = false;
+    h.deps.focusStill = () => !left;
+    h.readSystemText.mockImplementation(() => {
+      left = true;
+      return Promise.resolve(answer);
+    });
+    h.readText.mockImplementation(() => {
+      left = true;
+      return Promise.reject(new Error('not focused'));
+    });
+  }
+
+  it('hands the paste to the core when the focus has left before the read', async () => {
+    const h = harness({ focusStill: () => false });
+    expect(await resolveClip(h.deps, 3, 'web', toCore)).toEqual({
+      kind: 'system',
+    });
+    expect(h.readSystemText).not.toHaveBeenCalled();
+    expect(h.redispatchPaste).not.toHaveBeenCalled();
+    expect(h.textEnd).toHaveBeenCalledTimes(1);
+    expect(h.tokens.tokens()).toEqual([]);
+  });
+
+  it('hands the paste to the core when the core answers not_key, and has no paste sent', async () => {
+    const h = harness();
+    h.readSystemText.mockResolvedValue({ kind: 'not_key' });
+    expect(await resolveClip(h.deps, 3, 'web', toCore)).toEqual({
+      kind: 'system',
+    });
+    expect(h.redispatchPaste).not.toHaveBeenCalled();
+    expect(h.textEnd).toHaveBeenCalledTimes(1);
+    expect(h.tokens.tokens()).toEqual([]);
+  });
+
+  it('hands the paste to the core when the core does not send to this window', async () => {
+    const h = harness();
+    h.redispatchPaste.mockResolvedValue('not-key');
+    expect(await resolveClip(h.deps, 3, 'web', toCore)).toEqual({
+      kind: 'system',
+    });
+    expect(h.textEnd).toHaveBeenCalledTimes(1);
+    expect(h.tokens.tokens()).toEqual([]);
+  });
+
+  it('hands the paste to the core off macOS when the read fails as the focus leaves', async () => {
+    const h = harness({ platform: 'windows' });
+    leavesDuringRead(h, { kind: 'other' });
+    expect(await resolveClip(h.deps, 3, 'web', toCore)).toEqual({
+      kind: 'system',
+    });
+    expect(h.textEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the core answering none as nothing on macOS, even with the focus gone', async () => {
+    const h = harness();
+    leavesDuringRead(h, { kind: 'none' });
+    expect(await resolveClip(h.deps, 3, 'web', toCore)).toEqual({
+      kind: 'none',
+    });
+    expect(h.redispatchPaste).not.toHaveBeenCalled();
+    expect(h.textEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps empty text with the focus still there as nothing', async () => {
+    const h = harness({ platform: 'windows' });
+    h.readText.mockResolvedValue('');
+    expect(await resolveClip(h.deps, 3, 'web', toCore)).toEqual({
+      kind: 'none',
+    });
+  });
+
+  it('keeps text the core no longer held the gate for as nothing', async () => {
+    const h = harness();
+    h.readSystemText.mockResolvedValue({ kind: 'text', text: 'maybe ours' });
+    h.textEnd.mockResolvedValue(false);
+    expect(await resolveClip(h.deps, 3, 'web', toCore)).toEqual({
+      kind: 'none',
+    });
+  });
+
+  it('keeps a gate the core revoked as nothing, even with the focus gone', async () => {
+    const h = harness();
+    let answer: (found: SystemTextRead) => void = () => {};
+    let left = false;
+    h.deps.focusStill = () => !left;
+    h.readSystemText.mockImplementation(() => {
+      left = true;
+      return new Promise<SystemTextRead>((resolve) => (answer = resolve));
+    });
+    const pending = resolveClip(h.deps, 3, 'web', toCore);
+    await vi.advanceTimersByTimeAsync(PASTE_SLOW_MS + 1000);
+    h.revoked.fire(5);
+    expect(await pending).toEqual({ kind: 'none' });
+    answer({ kind: 'not_key' });
+    await settle();
+    expect(h.textEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps input after the slow notice as nothing', async () => {
+    const h = harness();
+    h.readSystemText.mockImplementation(
+      () => new Promise<SystemTextRead>(() => {}),
+    );
+    const pending = resolveClip(h.deps, 3, 'web', {
+      ...toCore,
+      onSlow: () => {},
+    });
+    await vi.advanceTimersByTimeAsync(PASTE_SLOW_MS);
+    h.userInput.fire();
+    expect(await pending).toEqual({ kind: 'none' });
+  });
+});

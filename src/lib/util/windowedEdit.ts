@@ -1012,3 +1012,57 @@ export function globalFilters<E>(deps: GlobalFilterDeps<E>): Extension[] {
     }),
   ];
 }
+/** What the editor has in flight after `settled`: true only when `settled` and
+ *  `quiet` hold and nothing else is running, armed or held. */
+export function editorIdle(s: {
+  settled: boolean;
+  swapInFlight: boolean;
+  pendingApplies: number;
+  budgetTimerArmed: boolean;
+  lateOpen: boolean;
+  keptArmed: boolean;
+  shadowActive: boolean;
+  globalOpRunning: boolean;
+  draining: boolean;
+  holds: number;
+  quiet: boolean;
+}): boolean {
+  return (
+    s.settled &&
+    s.quiet &&
+    !s.swapInFlight &&
+    s.pendingApplies === 0 &&
+    !s.budgetTimerArmed &&
+    !s.lateOpen &&
+    !s.keptArmed &&
+    !s.shadowActive &&
+    !s.globalOpRunning &&
+    !s.draining &&
+    s.holds === 0
+  );
+}
+/** Resolves true when `activity()` is unchanged after two frames and a task, or
+ *  after `capMs` when the frames do not come. */
+export function quietAfterFrames(deps: {
+  frame: (cb: () => void) => void;
+  task: (cb: () => void, ms: number) => void;
+  activity: () => number;
+  capMs: number;
+}): Promise<boolean> {
+  const before = deps.activity();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (): void => {
+      if (!done) {
+        done = true;
+        resolve(deps.activity() === before);
+      }
+    };
+    deps.frame(() => {
+      deps.frame(() => {
+        deps.task(finish, 0);
+      });
+    });
+    deps.task(finish, deps.capMs);
+  });
+}

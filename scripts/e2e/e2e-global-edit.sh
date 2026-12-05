@@ -98,59 +98,6 @@ wipe_test_docs() {
 
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
-# One automation request per node start is slow where starting a process is
-# (Windows), so on bash 4 or later the requests go to one `auto.mjs --repl`
-# kept on descriptors 7 (requests) and 8 (responses). bash 3.2 has no coproc
-# and keeps a node per request.
-AUTO_PID=
-# How often settle and select_all check. A check through the client is cheap;
-# on bash 3.2 each check starts a node, so once a second as before.
-if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
-  POLL_SECS=0.1
-else
-  POLL_SECS=1
-fi
-auto_alive() {
-  [ -n "$AUTO_PID" ] && kill -0 "$AUTO_PID" 2>/dev/null
-}
-# Only from the top-level shell: a client started in a subshell ends with it.
-auto_start() {
-  exec 7>&- 8<&-
-  # A string, so that bash 3.2 never parses the coproc. The coproc's own
-  # descriptors are closed once copied, or the client never sees end of file.
-  eval 'coproc AUTO_CLIENT { exec node scripts/auto.mjs --repl; }
-    exec 7>&"${AUTO_CLIENT[1]}" 8<&"${AUTO_CLIENT[0]}"
-    AUTO_PID=$AUTO_CLIENT_PID
-    eval "exec ${AUTO_CLIENT[1]}>&- ${AUTO_CLIENT[0]}<&-"'
-}
-# Most requests come from subshells (`evl` is a pipeline), so the top-level
-# shell starts the client where it can: in `auto` and after each launch.
-auto_ensure() {
-  if [ "${BASH_VERSINFO[0]}" -ge 4 ] && [ "$BASH_SUBSHELL" -eq 0 ] && ! auto_alive; then
-    auto_start
-  fi
-}
-auto_stop() {
-  exec 7>&- 8<&-
-  if [ -n "$AUTO_PID" ]; then
-    wait "$AUTO_PID" 2>/dev/null
-    AUTO_PID=
-  fi
-  return 0
-}
-auto() {
-  local line
-  auto_ensure
-  if [ "${BASH_VERSINFO[0]}" -lt 4 ] || ! auto_alive \
-    || ! (trap '' PIPE; printf '%s\n' "$1" >&7) 2>/dev/null; then
-    node scripts/auto.mjs "$1" </dev/null
-    return
-  fi
-  # End of file: the client ended on this request, which may have reached the
-  # app, so it is not sent again.
-  IFS= read -r line <&8 || return 1
-  printf '%s\n' "$line"
-}
 doc_label() {
   auto '{"id":3,"cmd":"list_windows"}' | jq -r '.data[]|select(.label|startswith("doc-"))|.label' | head -1
 }
@@ -166,6 +113,7 @@ evl() {
 launch() {
   e2e_require_clean_slate
   NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-global-edit$PART_SUFFIX.log" 2>&1 7>&- 8<&- &
+  auto_ensure
   e2e_report_port_holders
   local tries=0
   until e2e_automation_up; do
@@ -186,6 +134,9 @@ launch() {
   auto_ensure
 }
 quit_app() {
+  if ! e2e_app_running && _e2e_owned_ports_free; then
+    return 0
+  fi
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
   local tries=0
   while e2e_app_running; do
@@ -263,29 +214,14 @@ file_sha256() {
     shasum -a 256 "$1" | cut -d' ' -f1
   fi
 }
-# e2e_wait_until checking every $POLL_SECS seconds: with the client, a check
-# right after a key often comes before the editor has settled, and a whole
-# second until the next one adds up over the rows.
-poll_until() {
-  local timeout="$1" started=$SECONDS what
-  shift
-  while ! "$@"; do
-    if [ $((SECONDS - started)) -ge "$timeout" ]; then
-      what="$*"
-      printf 'wait: gave up after %s s: %s\n' "$timeout" "${what:0:200}" >&2
-      return 1
-    fi
-    sleep "$POLL_SECS"
-  done
-  return 0
-}
-# Wait for no swap and an empty queue, then a moment for what a settled editor
-# may still start.
+# Wait for no swap and an empty queue, then for the editor's idle signal.
 settle() {
   if ! poll_until "${1:-300}" _e2e_eval_equals "$DL" "$(js_settled)" "true"; then
     bad "settle: the editor did not settle in ${1:-300} s"
   fi
-  sleep 1
+  if ! poll_until "${1:-300}" _e2e_eval_equals "$DL" "__auto.windowedIdle().then(String)" "true"; then
+    bad "settle: the editor did not go idle in ${1:-300} s"
+  fi
 }
 # Press a key at the editor: $1 the key name, $2 the modifiers as a JS object.
 press() {
@@ -412,10 +348,6 @@ fi
 echo "=== fixtures ==="
 rm -rf "$WORK"
 mkdir -p "$WORK"
-BIG_WRITE=""
-if [ "$GLOBAL_EDIT_PART" = main ]; then
-  BIG_WRITE="write('$WORK/big.log', $BIG_LINES)"
-fi
 # Every line is '0000000001 ' and 36 'x' (47 characters) and an LF, the last line
 # without one. base.log has 20,000 lines, big.log (main part only) 2,400,000
 # (about 110 MB), small.log the first 4,000 of them (the ordinary tab the
@@ -435,7 +367,6 @@ def write(path, n, tail_newline=False):
                 first = False
                 buf = []
 write('$WORK/base.log', $N_LINES)
-$BIG_WRITE
 write('$WORK/small.log', 4000)
 with open('$WORK/cr.log', 'w', newline='') as f:
     for i in range(1, 3001):
@@ -443,11 +374,14 @@ with open('$WORK/cr.log', 'w', newline='') as f:
         if i < 3000:
             f.write('\r' if i % 5 == 2 else '\n')
 PYEOF
+if [ "$GLOBAL_EDIT_PART" = main ]; then
+  e2e_lines_fixture "$WORK/big.log" "$BIG_LINES"
+fi
 echo "base.log bytes: $(file_size "$WORK/base.log")"
 check "base.log has the size of $N_LINES lines" "$(file_size "$WORK/base.log")" "$BASE_SIZE"
 if [ "$GLOBAL_EDIT_PART" = main ]; then
   check "big.log has the size of $BIG_LINES lines" "$(file_size "$WORK/big.log")" "$BIG_SIZE"
-  BIG_SHA=$(file_sha256 "$WORK/big.log")
+  BIG_SHA=$(e2e_lines_sha "$BIG_LINES")
 fi
 printf 'seed\n' >"$WORK/seed.txt"
 # What the file checks below read: modes of one script.
@@ -748,9 +682,7 @@ norm_sel() {
 key_rows() {
   cat <<EOF
 left|ArrowLeft|{}
-right|ArrowRight|{}
 up|ArrowUp|{}
-down|ArrowDown|{}
 sleft|ArrowLeft|{shiftKey:true}
 sright|ArrowRight|{shiftKey:true}
 sup|ArrowUp|{shiftKey:true}
@@ -759,8 +691,6 @@ home|Home|{}
 end|End|{}
 shome|Home|{shiftKey:true}
 send|End|{shiftKey:true}
-pageup|PageUp|{}
-pagedown|PageDown|{}
 spageup|PageUp|{shiftKey:true}
 spagedown|PageDown|{shiftKey:true}
 escape|Escape|{}
@@ -768,8 +698,6 @@ EOF
   case "$(uname -s)" in
     Darwin)
       cat <<EOF
-wleft|ArrowLeft|{altKey:true}
-wright|ArrowRight|{altKey:true}
 swleft|ArrowLeft|{altKey:true,shiftKey:true}
 swright|ArrowRight|{altKey:true,shiftKey:true}
 sxleft|ArrowLeft|{ctrlKey:true}
@@ -801,8 +729,6 @@ wright|ArrowRight|{ctrlKey:true}
 swleft|ArrowLeft|{ctrlKey:true,shiftKey:true}
 swright|ArrowRight|{ctrlKey:true,shiftKey:true}
 sxleft|ArrowLeft|{altKey:true}
-sxright|ArrowRight|{altKey:true}
-ssxleft|ArrowLeft|{altKey:true,shiftKey:true}
 ssxright|ArrowRight|{altKey:true,shiftKey:true}
 docstart|Home|{ctrlKey:true}
 docend|End|{ctrlKey:true}

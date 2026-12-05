@@ -149,9 +149,6 @@ wipe_test_docs() {
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
 
-auto() {
-  node scripts/auto.mjs "$1" </dev/null
-}
 doc_labels() {
   auto '{"id":3,"cmd":"list_windows"}' | jq -r '.data[]|select(.label|startswith("doc-"))|.label' | tr -d '\r'
 }
@@ -259,7 +256,8 @@ evl() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTENPAD_LARGE_EDIT_MAX="$LARGE_EDIT_MAX_BYTES" NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-paste$PART_SUFFIX.log" 2>&1 &
+  NOTENPAD_LARGE_EDIT_MAX="$LARGE_EDIT_MAX_BYTES" NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-paste$PART_SUFFIX.log" 2>&1 7>&- 8<&- &
+  auto_ensure
   e2e_report_port_holders
   local tries=0
   until e2e_automation_up; do
@@ -276,6 +274,9 @@ launch() {
   sleep 4
 }
 quit_app() {
+  if ! e2e_app_running && _e2e_owned_ports_free; then
+    return 0
+  fi
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
   local tries=0
   while e2e_app_running; do
@@ -640,8 +641,7 @@ DEFAULT_EOL="$(default_eol)"
 CLIP_WRITES=""
 if [ "$PASTE_PART" = clip ]; then
   CLIP_WRITES="write(os.path.join(w, 'base.log'), $N_LINES)
-write(os.path.join(w, 'mid.log'), $MID_LINES)
-write(os.path.join(w, 'big.log'), $BIG_LINES)"
+write(os.path.join(w, 'mid.log'), $MID_LINES)"
 fi
 python3 - <<PYEOF
 import os
@@ -653,26 +653,29 @@ def body(n):
 def put(name, data):
     with open(os.path.join(w, name), 'wb') as f:
         f.write(data)
-paste_ok = (body(ok_n) + '\nend').encode()
-paste_emoji = (body(ok_n) + '\U0001F600').encode()
-put('paste-ok.txt', paste_ok)
-put('paste-emoji.txt', paste_emoji)
-put('paste-big.txt', body(big_n).encode())
-put('paste-note.txt', body(note_n).encode())
-put('paste-ok-default.txt', paste_ok.replace(b'\n', eol))
 put('seed.txt', b'seed\n')
 put('plain.txt', b'abc')
-put('crlf.txt', b'one\r\ntwo')
-put('sjis.txt', 'あいう'.encode('shift_jis'))
-put('bom.txt', b'\xef\xbb\xbfbom')
-put('ref-plain.txt', b'abc' + paste_ok)
-put('ref-crlf.txt', b'one\r\ntwo' + paste_ok.replace(b'\n', b'\r\n'))
-put('ref-sjis.txt', 'あいう'.encode('shift_jis') + paste_ok)
-put('ref-bom.txt', b'\xef\xbb\xbfbom' + paste_ok)
-put('ref-sjis-utf8.txt', 'あいう'.encode('utf-8') + paste_emoji)
-put('ref-big.txt', b'abc' + body(big_n).encode())
-put('ref-note.txt', body(note_n).encode())
-put('ref-note-default.txt', body(note_n).encode().replace(b'\n', eol))
+if '$PASTE_PART' == 'main':
+    body_ok = body(ok_n)
+    body_big = body(big_n).encode()
+    body_note = body(note_n).encode()
+    paste_ok = (body_ok + '\nend').encode()
+    paste_emoji = (body_ok + '\U0001F600').encode()
+    put('paste-ok.txt', paste_ok)
+    put('paste-emoji.txt', paste_emoji)
+    put('paste-big.txt', body_big)
+    put('paste-note.txt', body_note)
+    put('paste-ok-default.txt', paste_ok.replace(b'\n', eol))
+    put('crlf.txt', b'one\r\ntwo')
+    put('sjis.txt', 'あいう'.encode('shift_jis'))
+    put('bom.txt', b'\xef\xbb\xbfbom')
+    put('ref-plain.txt', b'abc' + paste_ok)
+    put('ref-crlf.txt', b'one\r\ntwo' + paste_ok.replace(b'\n', b'\r\n'))
+    put('ref-sjis.txt', 'あいう'.encode('shift_jis') + paste_ok)
+    put('ref-bom.txt', b'\xef\xbb\xbfbom' + paste_ok)
+    put('ref-sjis-utf8.txt', 'あいう'.encode('utf-8') + paste_emoji)
+    put('ref-big.txt', b'abc' + body_big)
+    put('ref-note-default.txt', body_note.replace(b'\n', eol))
 def write(path, n):
     with open(path, 'w', newline='') as f:
         buf = []
@@ -688,8 +691,9 @@ def write(path, n):
 $CLIP_WRITES
 PYEOF
 if [ "$PASTE_PART" = clip ]; then
+  e2e_lines_fixture "$WORK/big.log" "$BIG_LINES"
   BASE_SHA=$(file_sha256 "$WORK/base.log")
-  BIG_SHA=$(file_sha256 "$WORK/big.log")
+  BIG_SHA=$(e2e_lines_sha "$BIG_LINES")
   check "base.log has the size of $N_LINES lines" "$(file_size "$WORK/base.log")" "$BASE_SIZE"
   check "mid.log has the size of $MID_LINES lines" "$(file_size "$WORK/mid.log")" "$MID_SIZE"
   check "big.log has the size of $BIG_LINES lines" "$(file_size "$WORK/big.log")" "$BIG_SIZE"
@@ -719,6 +723,7 @@ restore_state() {
     fi
   fi
   quit_app
+  auto_stop
   if [ -f "$APPDIR/settings.json" ]; then
     for pair in "language:${ORIG_LANG:-}" "large_open_mode:${ORIG_MODE:-}" "large_select_all:${ORIG_SELECT:-}" "open_target:${ORIG_TARGET:-}"; do
       key="${pair%%:*}"

@@ -397,6 +397,7 @@
       applies: number;
       globalOps: number;
     };
+    idle: () => Promise<boolean>;
     viewGeometry: () => WindowedViewGeometry | null;
     pointerSelect: (offset: number) => boolean;
     markerClick: (line: number, index: number) => boolean;
@@ -2625,6 +2626,7 @@
           windowedReplayLength: () => windowedRef?.replayLength() ?? 0,
           windowedImeState: () => windowedRef?.imeState() ?? null,
           windowedGlobalInfo: () => windowedRef?.globalInfo() ?? null,
+          windowedIdle: () => windowedRef?.idle() ?? Promise.resolve(true),
           windowedPointerSelect: (offset: number) =>
             windowedRef?.pointerSelect(offset) ?? false,
           windowedMarkerClick: (line: number, index: number) =>

@@ -64,9 +64,6 @@ wipe_test_docs() {
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
 
-auto() {
-  node scripts/auto.mjs "$1"
-}
 doc_label() {
   auto '{"id":3,"cmd":"list_windows"}' | jq -r '.data[]|select(.label|startswith("doc-"))|.label' | head -1
 }
@@ -78,7 +75,8 @@ evl() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-close-flush.log" 2>&1 &
+  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-close-flush.log" 2>&1 7>&- 8<&- &
+  auto_ensure
   e2e_report_port_holders
   local tries=0
   until e2e_automation_up; do
@@ -98,6 +96,9 @@ launch() {
   sleep 4
 }
 quit_app() {
+  if ! e2e_app_running && _e2e_owned_ports_free; then
+    return 0
+  fi
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
   local tries=0
   while e2e_app_running; do
@@ -187,6 +188,7 @@ echo "clean.txt bytes: $(file_size "$WORK/clean.txt")"
 restore_state() {
   trap '' INT TERM
   quit_app
+  auto_stop
   wipe_test_docs
   e2e_kill_owned_ports
 }
@@ -243,6 +245,8 @@ check "clean window closed without a prompt" "$(doc_count)" "0"
 echo "=== scenario B: oversized dirty close gate ==="
 open_doc "$WORK/huge.txt"
 check "huge.txt opened as an editable tab" "$(e2e_read "$DL" "String(__auto.isLargeTab())")" "false"
+# typeText does nothing until the editor holds the loaded file.
+e2e_wait_eval "$DL" "String(__auto.getContent().length===$(file_size "$WORK/huge.txt"))" "true"
 evl "$DL" "__auto.typeText('X')" >/dev/null
 sleep 1
 check "dirty after typing" "$(e2e_read "$DL" "JSON.stringify(__auto.getTabs())" | jq -r '.[]|select(.active)|.dirty')" "true"

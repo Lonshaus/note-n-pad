@@ -344,6 +344,9 @@ export interface DocumentHooks {
     applies: number;
     globalOps: number;
   } | null;
+  /** Resolves true once no work is running, armed or held and nothing started
+   *  in the last two frames; true without a windowed editor. */
+  windowedIdle: () => Promise<boolean>;
   /** A pointer click at a global byte offset inside the loaded window. */
   windowedPointerSelect: (offset: number) => boolean;
   /** A click on the `index`th marker of a global line, as the marker handles
