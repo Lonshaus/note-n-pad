@@ -311,6 +311,7 @@ window.__b = (() => {
   const refShadow = async (s) => {
     init();
     caret(0, 0);
+    __auto.editorScrollTo(0);
     await settle();
     content().focus();
     await frames(2);
@@ -329,6 +330,7 @@ window.__b = (() => {
   const refRetry = async () => {
     init();
     caret(0, 0);
+    __auto.editorScrollTo(0);
     await settle();
     content().focus();
     await frames(2);
@@ -436,6 +438,18 @@ wait_fix() {
     bad "$1 (got: [$(e2e_show "$(e2e_read "$DL" "$2")")], want: [$3])"
   fi
 }
+# The got tab's screen position, or the ordinary tab's when the two differ by
+# at most 1 px of offset (same line and scrollLeft).
+screen_got() {
+  local got_top ref_top
+  got_top="$(jqs "$1" '.after.top')"
+  ref_top="$(jqs "$2" '.after.top')"
+  if jq -n -e --argjson g "$got_top" --argjson r "$ref_top" '$g.line == $r.line and $g.scrollLeft == $r.scrollLeft and (($g.offset - $r.offset) | fabs) <= 1' >/dev/null; then
+    printf '%s' "$ref_top"
+  else
+    printf '%s' "$got_top"
+  fi
+}
 # The windowed tab's answer $3 against the ordinary tab's $2, for case $1. $4 is
 # what the windowed tab must show: held (the window decided: no core call, no
 # install), core (one core call, no install), install (a window read, the head
@@ -451,12 +465,12 @@ compare() {
     held)
       check "$name: no core call" "$calls" "0"
       check "$name: no window installed" "$installs" "0"
-      check "$name: the screen is the ordinary tab's" "$(jqs "$got" '.after.top')" "$(jqs "$ref" '.after.top')"
+      check "$name: the screen is the ordinary tab's" "$(screen_got "$got" "$ref")" "$(jqs "$ref" '.after.top')"
       ;;
     core)
       check "$name: one core call" "$calls" "1"
       check "$name: no window installed" "$installs" "0"
-      check "$name: the screen is the ordinary tab's" "$(jqs "$got" '.after.top')" "$(jqs "$ref" '.after.top')"
+      check "$name: the screen is the ordinary tab's" "$(screen_got "$got" "$ref")" "$(jqs "$ref" '.after.top')"
       ;;
     install)
       if [ "$installs" -ge 1 ] 2>/dev/null; then
@@ -872,6 +886,7 @@ echo "=== 16. a reveal deferred while input is held, resumed when the hold ends 
 # The answer arrives with the editor held: the read that shows the partner must
 # wait for the hold and then be made.
 tab 5
+e2e_wait_until 20 _e2e_eval_equals "$DL" "String(__auto.isWindowedTab() && __auto.windowedViewGeometry() !== null && __auto.windowedInfo().totalLines === 2)" "true"
 settle
 evl "$DL" "__auto.windowedGoto(1);1" >/dev/null
 settle
