@@ -15,6 +15,7 @@ on:
         type: choice
         options:
           - all
+          - e2e-bracket
           - e2e-clip
           - e2e-close-flush
           - e2e-editor-focus
@@ -74,7 +75,7 @@ jobs:
         # combination without `os`.
         shard: >-
           ${{ fromJSON((inputs.suites == null || inputs.suites == '' || inputs.suites == 'all')
-          && '[{"n":1,"limit":73},{"n":2,"limit":105},{"n":3,"limit":105},{"n":4,"limit":89},{"n":5,"limit":73}]'
+          && '[{"n":1,"limit":84},{"n":2,"limit":105},{"n":3,"limit":105},{"n":4,"limit":89},{"n":5,"limit":73}]'
           || '[{"n":0,"limit":340}]') }}
     steps:
       - uses: actions/checkout@v7
@@ -180,7 +181,7 @@ jobs:
           # Minutes each suite may run, from measured run times with room to spare.
           minutes_for() {
             case "$1" in
-              e2e-close-flush | e2e-editor-focus | e2e-file-drop | e2e-goto | e2e-highlight | e2e-i18n | e2e-large | e2e-longline | e2e-range | e2e-windowed-two-tabs) echo 10 ;;
+              e2e-bracket | e2e-close-flush | e2e-editor-focus | e2e-file-drop | e2e-goto | e2e-highlight | e2e-i18n | e2e-large | e2e-longline | e2e-range | e2e-windowed-two-tabs) echo 10 ;;
               e2e-table | e2e-view-mode | e2e-windowed | e2e-clip | e2e-spill) echo 15 ;;
               e2e-select-all | e2e-global-edit | e2e-global-edit-keys | e2e-paste | e2e-paste-clip) echo 30 ;;
               *) return 1 ;;

@@ -142,6 +142,22 @@ export function selectionAfterChange(
   const flag = clamped ? global.undirectional : nextLive.undirectional;
   return flag === true ? { ...result, undirectional: true } : result;
 }
+/** Whether a position lies on a line of the loaded window, `end` being the
+ *  line after its last. A window that does not end the file (`endsFile` false)
+ *  has an empty stand-in line last, which holds the file's next line and so
+ *  only its column 0. */
+function onWindowLine(
+  pos: LinePos,
+  startLine: number,
+  end: number,
+  endsFile: boolean | undefined,
+): boolean {
+  return (
+    pos.line >= startLine &&
+    pos.line < end &&
+    (endsFile !== false || pos.line < end - 1 || pos.col === 0)
+  );
+}
 /** Whether both ends of the selection lie on lines of the loaded window, and
  *  neither is in a part of a line it does not hold (`holes`, when given). */
 export function insideWindow(
@@ -149,13 +165,12 @@ export function insideWindow(
   startLine: number,
   lineCount: number,
   holes?: WindowHoles,
+  endsFile?: boolean,
 ): boolean {
   const end = startLine + lineCount;
   return (
-    global.anchor.line >= startLine &&
-    global.anchor.line < end &&
-    global.head.line >= startLine &&
-    global.head.line < end &&
+    onWindowLine(global.anchor, startLine, end, endsFile) &&
+    onWindowLine(global.head, startLine, end, endsFile) &&
     (holes === undefined || !hiddenEnd(global, holes))
   );
 }
@@ -219,19 +234,18 @@ export function replayReady(
   lineCount: number,
   holes?: WindowHoles,
   decision?: ReachDecision,
+  endsFile?: boolean,
 ): boolean {
   if (decision === 'reload') {
     return false;
   }
   if (coreOp(global, holes)) {
-    const line = global.head.line;
     return (
-      line >= startLine &&
-      line < startLine + lineCount &&
+      onWindowLine(global.head, startLine, startLine + lineCount, endsFile) &&
       (holes === undefined || !holes.hidden(global.head))
     );
   }
-  return insideWindow(global, startLine, lineCount, holes);
+  return insideWindow(global, startLine, lineCount, holes, endsFile);
 }
 /** What Replace does with the selection: 'here' replaces in the window, 'reveal'
  *  first reads a window focused on it, 'find' acts as Find Next. A selection too
@@ -242,10 +256,13 @@ export function replaceRoute(
     startLine: number;
     lineCount: number;
     holes?: WindowHoles | undefined;
+    endsFile?: boolean | undefined;
   },
   revealed: boolean,
 ): 'here' | 'reveal' | 'find' {
-  if (insideWindow(sel, win.startLine, win.lineCount, win.holes)) {
+  if (
+    insideWindow(sel, win.startLine, win.lineCount, win.holes, win.endsFile)
+  ) {
     return 'here';
   }
   if (globalOpPath(sel) || revealed || coreOp(sel, win.holes)) {

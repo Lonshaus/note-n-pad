@@ -624,6 +624,10 @@ export interface ReadInput {
   sel?: LineSelection;
   /** `budget`: the read repeats the focus on `sel`. */
   focused?: boolean | undefined;
+  /** The first character of the partner bracket a bracket move left `sel` at:
+   *  a read focused on `sel` is focused on the bracket's edge away from the
+   *  anchor instead of the head, so the bracket is loaded. */
+  focusAt?: LinePos | undefined;
   /** `mount`: the restored caret, global. */
   caret?: LinePos | undefined;
   /** `click`: the line of the marker and what to show of it. */
@@ -648,8 +652,9 @@ function keepOf(cut: CutLine): KeepEntry | null {
 /** The request of one window read: the selection it is focused on (null for an
  *  unfocused read, which names the lines on screen instead) and the arguments
  *  for `windowed_read`. A focused read sends the head as `focus` and the anchor
- *  as `also`; `keep` shows every other cut line of the range as it was, and is
- *  sent only when `keepAllowed`. */
+ *  as `also` (with `focusAt`, the edge of the bracket there away from the
+ *  anchor as `focus`); `keep` shows every other cut line of the range as it was,
+ *  and is sent only when `keepAllowed`. */
 export function readRequest(input: ReadInput): {
   args: ReadArgs;
   readFor: LineSelection | null;
@@ -676,6 +681,13 @@ export function readRequest(input: ReadInput): {
   if (readFor !== null) {
     args.focus = readFor.head;
     args.also = readFor.anchor;
+    const at = input.focusAt;
+    if (at !== undefined && (mode === 'reveal' || mode === 'budget')) {
+      const before =
+        at.line < readFor.anchor.line ||
+        (at.line === readFor.anchor.line && at.col < readFor.anchor.col);
+      args.focus = before ? at : { line: at.line, col: at.col + 1 };
+    }
   }
   const unfocused = mode !== 'goto' && mode !== 'reveal' && mode !== 'mount';
   if (input.shadow !== true && unfocused && input.screen !== null) {

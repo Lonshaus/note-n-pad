@@ -20,13 +20,16 @@ import type { LineEnding } from '../util/text';
 import type { Language } from '../i18n/locale';
 import type { ViewMode } from '../util/viewModes';
 import {
+  heldBracket,
   heldGlobalOps,
   heldWindowedReads,
   heldWindowedResults,
+  holdBracket,
   holdClipStatus,
   holdGlobalOps,
   holdWindowedReads,
   holdWindowedResults,
+  releaseBracket,
   releaseClipStatus,
   releaseGlobalOps,
   releaseWindowedReads,
@@ -161,6 +164,15 @@ export interface WindowedViewGeometry {
   clientHeight: number;
   scrollHeight: number;
   visible: { from: number; to: number } | null;
+}
+/** A character of the windowed editor's file as the window holds it: `char` is
+ *  null where the window has no position for it and U+FFFC where a placeholder
+ *  starts; `box` is where it is drawn (null when it is not); `area` is the
+ *  visible text rect, gutters and scrollbars left out. */
+export interface WindowedCharProbe {
+  char: string | null;
+  box: { left: number; right: number; top: number; bottom: number } | null;
+  area: { left: number; right: number; top: number; bottom: number };
 }
 /** Document-window actions wired to the tabbed DocumentApp controller. */
 export interface DocumentHooks {
@@ -343,7 +355,13 @@ export interface DocumentHooks {
     windowInstalls: number;
     applies: number;
     globalOps: number;
+    /** How many `windowed_bracket` calls it has sent. */
+    bracketCalls: number;
   } | null;
+  /** Resolves once everything queued before the open composition (all of it,
+   *  with none open) is in the core; resolves at once without a windowed
+   *  editor. */
+  windowedFlushed: () => Promise<void>;
   /** Resolves true once no work is running, armed or held and nothing started
    *  in the last two frames; true without a windowed editor. */
   windowedIdle: () => Promise<boolean>;
@@ -362,6 +380,11 @@ export interface DocumentHooks {
   largeSelectAllMode: () => LargeSelectAll;
   setLargeSelectAll: (m: LargeSelectAll) => void;
   windowedTrace: () => unknown[];
+  /** The character at a global position of the windowed editor, or null
+   *  without one. */
+  windowedCharAt: (line: number, col: number) => WindowedCharProbe | null;
+  /** Takes (true) or releases (false) one input hold of the windowed editor. */
+  windowedHoldInput: (on: boolean) => void;
   windowedUndo: () => void;
   windowedRedo: () => void;
   windowedSave: () => Promise<'ok' | 'mismatch' | 'error'>;
@@ -541,6 +564,44 @@ function windowedPressKey(
   content.dispatchEvent(event);
   return event.defaultPrevented;
 }
+/** The first global line of the active editor's document: 0 for an ordinary
+ *  editor, the window's start for a windowed one. */
+function firstLineOf(hooks: DocumentHooks): number {
+  return hooks.isWindowedTab() ? hooks.windowedInfo().windowStartLine : 0;
+}
+/** What the active editor, ordinary or windowed, has at the top of its screen:
+ *  the global 0-based line there, how many pixels its top lies above the
+ *  scroller's edge, and the horizontal scroll. Null without an editor. */
+function editorViewTop(hooks: DocumentHooks): {
+  line: number;
+  offset: number;
+  scrollLeft: number;
+} | null {
+  const view = activeView();
+  if (view === null) {
+    return null;
+  }
+  const top = view.scrollDOM.getBoundingClientRect().top + 2 - view.documentTop;
+  const block = view.lineBlockAtHeight(top);
+  return {
+    line: firstLineOf(hooks) + view.state.doc.lineAt(block.from).number - 1,
+    offset: top - 2 - block.top,
+    scrollLeft: view.scrollDOM.scrollLeft,
+  };
+}
+/** Scrolls the active editor so that global 0-based `line` is at the top of
+ *  its screen; false when the editor does not hold the line. */
+function editorScrollTo(hooks: DocumentHooks, line: number): boolean {
+  const view = activeView();
+  const local = line - firstLineOf(hooks) + 1;
+  if (view === null || local < 1 || local > view.state.doc.lines) {
+    return false;
+  }
+  view.scrollDOM.scrollTop = view.lineBlockAt(
+    view.state.doc.line(local).from,
+  ).top;
+  return true;
+}
 /** The ends of the active editor's own (window-local) selection, 0-based. */
 function windowedLiveSelection(): {
   anchor: { line: number; col: number };
@@ -658,6 +719,11 @@ export function installDocumentAuto(hooks: DocumentHooks): void {
     holdGlobalOps,
     heldGlobalOps,
     releaseGlobalOps,
+    holdBracket,
+    heldBracket,
+    releaseBracket,
+    editorViewTop: () => editorViewTop(hooks),
+    editorScrollTo: (line: number) => editorScrollTo(hooks, line),
     windowedPressKey,
     windowedCompose,
     windowedLiveSelection,

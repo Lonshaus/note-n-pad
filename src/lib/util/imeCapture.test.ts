@@ -322,6 +322,7 @@ describe('captureStartAllowed', () => {
     wanted: true,
     outside: true,
     selectAllPending: false,
+    bracketPending: false,
   };
   it('captures a composition that starts with the caret outside', () => {
     expect(captureStartAllowed(ready)).toBe(true);
@@ -374,6 +375,33 @@ describe('captureStartAllowed', () => {
       expect(captureStartAllowed({ ...ready, ...over })).toBe(false);
     });
   }
+  describe('while the drain waits for the answer to a bracket key', () => {
+    const waiting = { ...ready, draining: true, bracketPending: true };
+    it('captures a composition although the queue is being replayed', () => {
+      expect(captureStartAllowed(waiting)).toBe(true);
+    });
+    it('captures it with the caret inside the window, and during a swap', () => {
+      expect(captureStartAllowed({ ...waiting, outside: false })).toBe(true);
+      expect(captureStartAllowed({ ...waiting, swapping: true })).toBe(true);
+    });
+    it('is still stopped by everything else', () => {
+      for (const over of [
+        { capturing: true },
+        { locked: true },
+        { holds: 1 },
+        { wanted: false },
+        { selectAllPending: true },
+      ]) {
+        expect(captureStartAllowed({ ...waiting, ...over })).toBe(false);
+      }
+    });
+    it('changes nothing when no key waits', () => {
+      expect(captureStartAllowed({ ...ready, draining: true })).toBe(false);
+      expect(
+        captureStartAllowed({ ...ready, swapping: true, outside: false }),
+      ).toBe(false);
+    });
+  });
 });
 
 describe('selectQueued', () => {
@@ -430,6 +458,7 @@ describe('the shadow leaves the capture and late-input rules as they were', () =
     wanted: true,
     outside: false,
     selectAllPending: false,
+    bracketPending: false,
   };
   it('captures the next composition of the run', () => {
     expect(captureStartAllowed(duringShadow)).toBe(true);
@@ -581,6 +610,7 @@ describe('compositionStartAction', () => {
       wanted: true,
       outside: true,
       selectAllPending: false,
+      bracketPending: false,
     };
     expect(captureStartAllowed(afterEnd)).toBe(true);
     expect(captureStartAllowed({ ...afterEnd, draining: true })).toBe(false);

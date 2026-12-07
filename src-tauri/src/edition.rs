@@ -559,6 +559,7 @@ mod gate_tests {
           "windowed_redo",
           "windowed_save",
           "windowed_find",
+          "windowed_bracket",
           "windowed_search",
           "windowed_replace_all",
           "windowed_end_pos",

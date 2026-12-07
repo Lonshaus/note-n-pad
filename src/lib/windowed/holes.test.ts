@@ -748,6 +748,120 @@ describe('readRequest', () => {
     expect(keepOfLines(args.keep)).toEqual([10]);
   });
 
+  describe('with the partner bracket a bracket move left (focusAt)', () => {
+    // A backward Select to Bracket: the head is after the `(` at column 100.
+    const backward = sel(20, 500, 20, 101);
+    // A forward one: the head is after the `)` at column 499.
+    const forward = sel(20, 10, 20, 500);
+    it('focuses a reveal on the edge of the bracket away from the anchor, the anchor as also', () => {
+      const before = readRequest(
+        input({
+          mode: 'reveal',
+          sel: backward,
+          focusAt: { line: 20, col: 100 },
+        }),
+      );
+      expect(before.args.focus).toEqual({ line: 20, col: 100 });
+      expect(before.args.also).toEqual({ line: 20, col: 500 });
+      expect(before.readFor).toEqual(backward);
+      const after = readRequest(
+        input({
+          mode: 'reveal',
+          sel: forward,
+          focusAt: { line: 20, col: 499 },
+        }),
+      );
+      expect(after.args.focus).toEqual({ line: 20, col: 500 });
+      expect(after.args.also).toEqual({ line: 20, col: 10 });
+      expect(after.readFor).toEqual(forward);
+    });
+    it('sends the far edge also when the head is at the bracket', () => {
+      const atBracket = sel(20, 10, 20, 499);
+      const { args } = readRequest(
+        input({
+          mode: 'reveal',
+          sel: atBracket,
+          focusAt: { line: 20, col: 499 },
+        }),
+      );
+      expect(args.focus).toEqual({ line: 20, col: 500 });
+    });
+    it('takes a bracket at the anchor as after it, and on another line by the line', () => {
+      const caret = sel(20, 40, 20, 40);
+      expect(
+        readRequest(
+          input({ mode: 'reveal', sel: caret, focusAt: { line: 20, col: 40 } }),
+        ).args.focus,
+      ).toEqual({ line: 20, col: 41 });
+      const lines = sel(30, 2, 30, 8);
+      expect(
+        readRequest(
+          input({ mode: 'reveal', sel: lines, focusAt: { line: 20, col: 4 } }),
+        ).args.focus,
+      ).toEqual({ line: 20, col: 4 });
+      expect(
+        readRequest(
+          input({ mode: 'reveal', sel: lines, focusAt: { line: 40, col: 4 } }),
+        ).args.focus,
+      ).toEqual({ line: 40, col: 5 });
+    });
+    it('changes nothing else of the request', () => {
+      for (const mode of ['reveal', 'budget'] as const) {
+        const plain = readRequest(
+          input({ mode, focused: true, sel: backward }),
+        );
+        const withAt = readRequest(
+          input({
+            mode,
+            focused: true,
+            sel: backward,
+            focusAt: { line: 20, col: 100 },
+          }),
+        );
+        expect(withAt.readFor).toEqual(plain.readFor);
+        expect({ ...withAt.args, focus: undefined }).toEqual({
+          ...plain.args,
+          focus: undefined,
+        });
+        // Without it the head leads, as before.
+        expect(plain.args.focus).toEqual({ line: 20, col: 101 });
+      }
+    });
+    it('is ignored by a read that is not focused on the selection', () => {
+      const at = { line: 20, col: 100 };
+      expect(
+        readRequest(input({ mode: 'budget', sel: backward, focusAt: at })).args
+          .focus,
+      ).toBeUndefined();
+      expect(
+        readRequest(
+          input({ mode: 'budget', focused: false, sel: backward, focusAt: at }),
+        ).args.focus,
+      ).toBeUndefined();
+      expect(
+        readRequest(input({ mode: 'goto', target: 7, focusAt: at })).args.focus,
+      ).toEqual({ line: 7, col: 0 });
+      expect(
+        readRequest(input({ mode: 'reload', sel: backward, focusAt: at })).args,
+      ).toEqual(readRequest(input({ mode: 'reload' })).args);
+    });
+    it('is used again by the focused re-read the budget check asks for', () => {
+      const holes = [{ line: 30, budget: true, inView: false }];
+      const verdict = budgetCheck([20, 60], holes, backward, backward);
+      expect(verdict).toEqual({ reread: true, focused: true });
+      const { args } = readRequest(
+        input({
+          mode: 'budget',
+          focused: verdict.focused,
+          sel: backward,
+          focusAt: { line: 20, col: 100 },
+        }),
+      );
+      expect(args.focus).toEqual({ line: 20, col: 100 });
+      expect(args.also).toEqual({ line: 20, col: 500 });
+    });
+  });
+
   it('mount reads for the restored caret when its line is in the range', () => {
     const { args, readFor } = readRequest(
       input({
