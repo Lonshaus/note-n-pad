@@ -3255,6 +3255,7 @@ pub fn run() {
       windowed::windowed_offset_line,
       windowed::windowed_end_pos,
       windowed::windowed_find,
+      windowed::windowed_bracket,
       windowed::windowed_search,
       windowed::windowed_search_cancel,
       windowed::windowed_replace_all,

@@ -2980,6 +2980,243 @@ pub fn windowed_find(
     &mut |_| {},
   )
 }
+/// How far CodeMirror's bracket scan goes before it gives up on a try, in
+/// UTF-16 units.
+const BRACKET_SCAN_LIMIT: u64 = 10_000;
+/// The brackets CodeMirror matches with no language: the opening ones sit at the
+/// even places.
+const BRACKETS: &[u8; 6] = b"()[]{}";
+/// What one try of the bracket scan came to.
+enum BracketScan {
+  /// The scan stopped short of a partner at the distance limit: the next try.
+  Null,
+  /// No piece was left before a partner: the command stops with no move.
+  NoPartner,
+  /// The byte offset of the partner.
+  Partner(u64),
+}
+/// The session's bytes through a window of at most `chunk` bytes that follows
+/// the scan, so a very long line is never held whole.
+struct ScanBytes<'a, 'b> {
+  reader: &'a SessionReader<'a>,
+  len: u64,
+  chunk: u64,
+  between: &'b mut dyn FnMut(usize),
+  reads: usize,
+  start: u64,
+  buf: Vec<u8>,
+}
+
+impl ScanBytes<'_, '_> {
+  /// The byte at `at`, which is below the end. A read starts at `at` going
+  /// `forward` and ends after it going backward.
+  fn at(&mut self, at: u64, forward: bool) -> Result<u8, ScanStop> {
+    if at < self.start || at >= self.start + self.buf.len() as u64 {
+      let (from, to) = if forward {
+        (at, (at + self.chunk).min(self.len))
+      } else {
+        ((at + 1).saturating_sub(self.chunk), at + 1)
+      };
+      (self.between)(self.reads);
+      self.reads += 1;
+      self.buf = self.reader.read(from, (to - from) as usize)?;
+      self.start = from;
+    }
+    Ok(self.buf[(at - self.start) as usize])
+  }
+}
+/// The UTF-16 units one byte adds to a piece: one per byte that is no
+/// continuation byte, two for the lead of a four-byte character.
+fn bracket_units(byte: u8) -> u64 {
+  if (0x80..0xC0).contains(&byte) {
+    0
+  } else if byte >= 0xF0 {
+    2
+  } else {
+    1
+  }
+}
+/// One try of CodeMirror's plain bracket scan (`matchPlainBrackets`) from the
+/// bracket at byte `start`, `forward` or backward. The pieces are the ones its
+/// `iterRange` yields: the content of the start line from the bracket to the
+/// line's edge, then each line's break (one unit, whatever its bytes) and its
+/// content when it is not empty. The distance of the pieces before one decides
+/// whether it is looked at, and one that is looked at is scanned whole.
+fn bracket_scan(bytes: &mut ScanBytes, start: u64, forward: bool) -> Result<BracketScan, ScanStop> {
+  let len = bytes.len;
+  let mut pos = if forward { start } else { start + 1 };
+  let mut distance = 0u64;
+  let mut depth = 0i64;
+  loop {
+    if (forward && pos >= len) || (!forward && pos == 0) {
+      return Ok(BracketScan::NoPartner);
+    }
+    if distance > BRACKET_SCAN_LIMIT {
+      return Ok(BracketScan::Null);
+    }
+    let first = bytes.at(if forward { pos } else { pos - 1 }, forward)?;
+    if first == b'\n' || first == b'\r' {
+      // A break is one piece: a CRLF is one unit, so is a lone CR.
+      if forward {
+        pos += 1;
+        if first == b'\r' && pos < len && bytes.at(pos, true)? == b'\n' {
+          pos += 1;
+        }
+      } else {
+        pos -= 1;
+        if first == b'\n' && pos > 0 && bytes.at(pos - 1, false)? == b'\r' {
+          pos -= 1;
+        }
+      }
+      distance += 1;
+      continue;
+    }
+    while (forward && pos < len) || (!forward && pos > 0) {
+      let at = if forward { pos } else { pos - 1 };
+      let b = bytes.at(at, forward)?;
+      if b == b'\n' || b == b'\r' {
+        break;
+      }
+      if forward {
+        pos += 1;
+      } else {
+        pos -= 1;
+      }
+      if let Some(i) = BRACKETS.iter().position(|&c| c == b) {
+        if (i % 2 == 0) == forward {
+          depth += 1;
+        } else if depth == 1 {
+          return Ok(BracketScan::Partner(at));
+        } else {
+          depth -= 1;
+        }
+      }
+      distance += bracket_units(b);
+    }
+  }
+}
+/// Whether `byte` is a bracket of the kind a try in this direction starts on:
+/// an opening one going forward, a closing one going backward.
+fn bracket_starts(byte: u8, forward: bool) -> bool {
+  BRACKETS
+    .iter()
+    .position(|&c| c == byte)
+    .is_some_and(|i| (i % 2 == 0) == forward)
+}
+/// The byte offsets of the new head and of the partner bracket for the caret at
+/// byte `head` in CodeMirror's Go to Bracket, or None for no move: its four
+/// tries in order (backward at the head, forward at the head, forward one before
+/// it, backward one after it), the first that is not null deciding. The new head
+/// is the end of the partner when the try started at the head, else its start.
+fn bracket_target(bytes: &mut ScanBytes, head: u64) -> Result<Option<(u64, u64)>, ScanStop> {
+  let len = bytes.len;
+  // The byte the try starts on, its direction, and whether the head ends up
+  // after the partner.
+  let tries = [
+    (head > 0, head.wrapping_sub(1), false, false),
+    (head < len, head, true, true),
+    (head > 0, head.wrapping_sub(1), true, false),
+    (head < len, head, false, true),
+  ];
+  for (allowed, start, forward, after) in tries {
+    if !allowed || !bracket_starts(bytes.at(start, forward)?, forward) {
+      continue;
+    }
+    match bracket_scan(bytes, start, forward)? {
+      BracketScan::Null => {}
+      BracketScan::NoPartner => return Ok(None),
+      BracketScan::Partner(at) => return Ok(Some((at + u64::from(after), at))),
+    }
+  }
+  Ok(None)
+}
+/// What Go to Bracket found: where the caret goes and where the partner bracket
+/// itself is.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct BracketHit {
+  pub head: Pos,
+  pub at: Pos,
+}
+/// One bracket scan for the caret at `head`. `between` runs before every chunk
+/// read; tests use it to land an edit mid-scan.
+fn bracket_once(
+  state: &WindowedState,
+  session_id: u64,
+  head: &Pos,
+  chunk: usize,
+  between: &mut dyn FnMut(usize),
+) -> Result<Option<BracketHit>, FindFailure> {
+  let (generation, len, at) = {
+    let map = state.lock_idle(session_id).map_err(FindFailure::Failed)?;
+    let session = map
+      .get(&session_id)
+      .ok_or_else(|| FindFailure::Failed(UNKNOWN_SESSION.to_string()))?;
+    (
+      session.generation,
+      session.table.len(),
+      pos_to_offset_chunked(&session.table, head, chunk).map_err(FindFailure::Failed)?,
+    )
+  };
+  let reader = SessionReader {
+    state,
+    id: session_id,
+    generation,
+  };
+  let mut bytes = ScanBytes {
+    reader: &reader,
+    len,
+    chunk: chunk.max(1) as u64,
+    between,
+    reads: 0,
+    start: 0,
+    buf: Vec::new(),
+  };
+  let Some(found) = bracket_target(&mut bytes, at)? else {
+    return Ok(None);
+  };
+  let map = state.sessions.lock().unwrap();
+  let session = map
+    .get(&session_id)
+    .ok_or_else(|| FindFailure::Failed(UNKNOWN_SESSION.to_string()))?;
+  if session.generation != generation {
+    return Err(FindFailure::Stale);
+  }
+  let (new_head, partner) = found;
+  Ok(Some(BracketHit {
+    head: pos_chunked(&session.table, new_head, chunk).map_err(FindFailure::Failed)?,
+    at: pos_chunked(&session.table, partner, chunk).map_err(FindFailure::Failed)?,
+  }))
+}
+/// Core of `windowed_bracket`: restarted once when an edit lands mid-scan.
+fn bracket_core(
+  state: &WindowedState,
+  session_id: u64,
+  head: &Pos,
+  chunk: usize,
+  between: &mut dyn FnMut(usize),
+) -> Result<Option<BracketHit>, String> {
+  for _ in 0..2 {
+    match bracket_once(state, session_id, head, chunk, between) {
+      Ok(found) => return Ok(found),
+      Err(FindFailure::Stale) => continue,
+      Err(FindFailure::Failed(e)) => return Err(e),
+    }
+  }
+  Err("stale".to_string())
+}
+/// Where CodeMirror's Go to Bracket moves the caret at `head`, over the
+/// session's current content, edits included: the position of the new head and
+/// of the partner bracket's first character, or None when it does not move. The
+/// scan is the one CodeMirror runs with no
+/// language, and reads the content in chunks, never a line whole.
+#[tauri::command(async)]
+pub fn windowed_bracket(
+  state: State<WindowedState>,
+  session_id: u64,
+  head: Pos,
+) -> Result<Option<BracketHit>, String> {
+  bracket_core(&state, session_id, &head, SCAN_CHUNK, &mut |_| {})
+}
 /// One result row of the whole-file search. `col` counts UTF-16 units from the
 /// start of the line, CodeMirror's unit.
 #[derive(Debug, PartialEq, Eq)]
@@ -10972,6 +11209,7 @@ mod heavy_io_command_threading_tests {
     "windowed_redo",
     "windowed_close",
     "windowed_find",
+    "windowed_bracket",
     "windowed_search",
     "windowed_replace_all",
     "windowed_map_replace",
@@ -11040,6 +11278,7 @@ mod heavy_io_command_threading_tests {
       "fn offset_pos_core",
       "fn pos_offset_core",
       "fn find_once",
+      "fn bracket_once",
       "fn search_core",
       "fn replace_range_core",
       "fn enter_core",
@@ -11071,6 +11310,267 @@ mod heavy_io_command_threading_tests {
     let attribute = SOURCE[..at].trim_end();
     assert!(attribute.ends_with("#[tauri::command]"));
     assert!(!attribute.ends_with("#[tauri::command(async)]"));
+  }
+}
+/// The bracket scan: Go to Bracket as CodeMirror does it with no language.
+#[cfg(test)]
+mod bracket_tests {
+  use super::*;
+  use tempfile::{tempdir, TempDir};
+
+  const ID: u64 = 1;
+  /// Block sizes that put an edge on a line break, inside a CRLF and nowhere
+  /// near either.
+  const CHUNKS: [usize; 4] = [1, 3, 7, SCAN_CHUNK];
+
+  fn open(content: &[u8]) -> (TempDir, WindowedState) {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("doc.txt");
+    fs::write(&path, content).unwrap();
+    let (table, _, fingerprint, index, digest) = build_table(&path).unwrap();
+    let state = WindowedState::default();
+    state.sessions.lock().unwrap().insert(
+      ID,
+      Session::new(table, path.clone(), fingerprint, index, digest),
+    );
+    (dir, state)
+  }
+  fn pos(line: u64, col: u64) -> Pos {
+    Pos { line, col }
+  }
+  fn go_hit(state: &WindowedState, head: Pos, chunk: usize) -> Option<BracketHit> {
+    bracket_core(state, ID, &head, chunk, &mut |_| {}).unwrap()
+  }
+  fn go(state: &WindowedState, head: Pos, chunk: usize) -> Option<Pos> {
+    go_hit(state, head, chunk).map(|hit| hit.head)
+  }
+  /// The character at `pos` of `input`, whose breaks are `\n`, `\r\n` or a
+  /// lone `\r`, and whose columns count UTF-16 units.
+  fn char_at(input: &str, pos: Pos) -> Option<char> {
+    let normal = input.replace("\r\n", "\n").replace('\r', "\n");
+    let line = normal.split('\n').nth(pos.line as usize)?;
+    let mut units = 0;
+    for ch in line.chars() {
+      if units == pos.col {
+        return Some(ch);
+      }
+      units += ch.len_utf16() as u64;
+    }
+    None
+  }
+  fn edit(state: &WindowedState, start: u64, text: &str) {
+    state
+      .sessions
+      .lock()
+      .unwrap()
+      .get_mut(&ID)
+      .unwrap()
+      .apply(
+        vec![Edit {
+          start,
+          end: start,
+          text: text.to_string(),
+          keep_start: false,
+          cascade: false,
+        }],
+        true,
+        None,
+      )
+      .unwrap();
+  }
+
+  #[derive(serde::Deserialize)]
+  struct Row {
+    name: String,
+    input: String,
+    head: Pos,
+    result: Option<Pos>,
+  }
+  fn rows() -> Vec<Row> {
+    serde_json::from_str(include_str!(
+      "../../src/lib/util/__fixtures__/cm-bracket.json"
+    ))
+    .unwrap()
+  }
+  /// `input` with every break written as `sep`; the same lines and columns.
+  fn with_breaks(input: &str, sep: &str) -> String {
+    input
+      .replace("\r\n", "\n")
+      .replace('\r', "\n")
+      .replace('\n', sep)
+  }
+
+  #[test]
+  fn every_fixture_row_moves_as_codemirror_does() {
+    for row in rows() {
+      let styles = [
+        row.input.clone(),
+        with_breaks(&row.input, "\n"),
+        with_breaks(&row.input, "\r\n"),
+        with_breaks(&row.input, "\r"),
+      ];
+      for input in &styles {
+        let (_dir, state) = open(input.as_bytes());
+        for chunk in CHUNKS {
+          assert_eq!(
+            go(&state, row.head, chunk),
+            row.result,
+            "{} / {:?} / chunk {chunk}",
+            row.name,
+            &input[..input.len().min(40)]
+          );
+          if let Some(hit) = go_hit(&state, row.head, chunk) {
+            let bracket = char_at(input, hit.at);
+            assert!(
+              bracket.is_some_and(|c| "()[]{}".contains(c)),
+              "{} / chunk {chunk}: at {:?} is {bracket:?}",
+              row.name,
+              hit.at
+            );
+            assert!(
+              hit.head == hit.at || hit.head == pos(hit.at.line, hit.at.col + 1),
+              "{} / chunk {chunk}: head {:?} is not at {:?} or after it",
+              row.name,
+              hit.head,
+              hit.at
+            );
+          }
+        }
+      }
+    }
+  }
+  #[test]
+  fn the_partner_is_reported_for_each_of_the_four_tries() {
+    let (_dir, state) = open(b"(a)\n[b]");
+    for chunk in CHUNKS {
+      // Backward at the head: the head lands on the partner.
+      let hit = go_hit(&state, pos(0, 3), chunk).unwrap();
+      assert_eq!((hit.head, hit.at), (pos(0, 0), pos(0, 0)));
+      // Forward at the head: the head lands after the partner.
+      let hit = go_hit(&state, pos(0, 0), chunk).unwrap();
+      assert_eq!((hit.head, hit.at), (pos(0, 3), pos(0, 2)));
+      // Forward from one before the head.
+      let hit = go_hit(&state, pos(0, 1), chunk).unwrap();
+      assert_eq!((hit.head, hit.at), (pos(0, 2), pos(0, 2)));
+      // Backward from the character at the head.
+      let hit = go_hit(&state, pos(0, 2), chunk).unwrap();
+      assert_eq!((hit.head, hit.at), (pos(0, 1), pos(0, 0)));
+      let hit = go_hit(&state, pos(1, 0), chunk).unwrap();
+      assert_eq!((hit.head, hit.at), (pos(1, 3), pos(1, 2)));
+    }
+  }
+  #[test]
+  fn a_caret_between_a_pair_reports_the_closing_bracket_as_the_partner() {
+    let (_dir, state) = open(b"x()y");
+    for chunk in CHUNKS {
+      let hit = go_hit(&state, pos(0, 2), chunk).unwrap();
+      // The head stays; the partner is the `)` after it, not the `(` before.
+      assert_eq!((hit.head, hit.at), (pos(0, 2), pos(0, 2)));
+    }
+  }
+  #[test]
+  fn the_partner_column_counts_utf16_units() {
+    let (_dir, state) = open("😀(é)\r\n\u{1F600}[x]".as_bytes());
+    let hit = go_hit(&state, pos(0, 2), SCAN_CHUNK).unwrap();
+    assert_eq!((hit.head, hit.at), (pos(0, 5), pos(0, 4)));
+    let hit = go_hit(&state, pos(1, 2), SCAN_CHUNK).unwrap();
+    assert_eq!((hit.head, hit.at), (pos(1, 5), pos(1, 4)));
+  }
+  #[test]
+  fn a_partner_at_the_end_of_a_long_line_is_reported_at_its_own_column() {
+    let content = format!("({})", "x".repeat(1_100_000));
+    let (_dir, state) = open(content.as_bytes());
+    let hit = go_hit(&state, pos(0, 0), SCAN_CHUNK).unwrap();
+    assert_eq!((hit.head, hit.at), (pos(0, 1_100_002), pos(0, 1_100_001)));
+    let hit = go_hit(&state, pos(0, 1_100_002), SCAN_CHUNK).unwrap();
+    assert_eq!((hit.head, hit.at), (pos(0, 0), pos(0, 0)));
+  }
+  #[test]
+  fn the_fixture_has_every_try_and_both_sides_of_the_limit() {
+    let all = rows();
+    for needle in [
+      "9999",
+      "10000",
+      "10001",
+      "every try",
+      "a caret between ()",
+      "two kinds",
+      "an empty last line",
+      "lone CR",
+      "long piece",
+    ] {
+      assert!(
+        all.iter().any(|r| r.name.contains(needle)),
+        "no row {needle}"
+      );
+    }
+    assert!(all.iter().any(|r| r.result.is_none()));
+    assert!(all.iter().any(|r| r.result.is_some()));
+  }
+  #[test]
+  fn a_head_past_the_end_of_its_line_or_the_file_is_clamped() {
+    let (_dir, state) = open(b"(a)\nb");
+    assert_eq!(go(&state, pos(0, 99), SCAN_CHUNK), Some(pos(0, 0)));
+    assert_eq!(go(&state, pos(9, 9), SCAN_CHUNK), None);
+    let (_empty, state) = open(b"");
+    assert_eq!(go(&state, pos(0, 0), SCAN_CHUNK), None);
+  }
+  #[test]
+  fn an_edit_mid_scan_restarts_it_on_the_new_content() {
+    let content = format!("({})", "x".repeat(40));
+    let (_dir, state) = open(content.as_bytes());
+    let mut edited = false;
+    let mut reads_after = 0;
+    let found = bracket_core(&state, ID, &pos(0, 0), 8, &mut |chunk| {
+      if edited {
+        reads_after += 1;
+      }
+      if chunk == 2 && !edited {
+        edited = true;
+        edit(&state, 20, "yy");
+      }
+    })
+    .unwrap();
+    // The `)` moved two columns right, and the head goes after it.
+    assert_eq!(found.map(|hit| hit.head), Some(pos(0, 44)));
+    assert!(edited && reads_after > 2, "the scan began again");
+  }
+  #[test]
+  fn a_scan_that_keeps_going_stale_gives_up() {
+    let (_dir, state) = open(format!("({})", "x".repeat(40)).as_bytes());
+    let r = bracket_core(&state, ID, &pos(0, 0), 8, &mut |chunk| {
+      if chunk == 1 {
+        edit(&state, 20, "y");
+      }
+    });
+    assert_eq!(r.unwrap_err(), "stale");
+  }
+  #[test]
+  fn an_unknown_session_is_an_error() {
+    let (_dir, state) = open(b"()");
+    let r = bracket_core(&state, ID + 1, &pos(0, 0), SCAN_CHUNK, &mut |_| {});
+    assert_eq!(r.unwrap_err(), UNKNOWN_SESSION);
+  }
+  #[test]
+  fn the_largest_allocation_does_not_grow_with_a_long_line() {
+    let chunk = 64 * 1024;
+    let mut seen = Vec::new();
+    for megabytes in [1usize, 8] {
+      let content = format!("({})", "x".repeat(megabytes << 20));
+      let (_dir, state) = open(content.as_bytes());
+      for (head, want) in [
+        (0u64, (megabytes << 20) as u64 + 2),
+        ((megabytes << 20) as u64 + 2, 0),
+      ] {
+        crate::test_alloc::reset_largest();
+        let found = go(&state, pos(0, head), chunk);
+        let largest = crate::test_alloc::largest();
+        assert_eq!(found, Some(pos(0, want)));
+        assert!(largest <= 2 * chunk, "{largest} bytes for {megabytes} MiB");
+        seen.push(largest);
+      }
+    }
+    assert!(seen.iter().all(|&n| n == seen[0]), "{seen:?}");
   }
 }
 /// The range commands: replace between two positions, Enter, Tab and Shift+Tab.
@@ -14842,6 +15342,131 @@ mod range_tests {
           assert_eq!(big.read(0, 2, &again).text, first.text, "{ch} {k}");
         }
       }
+    }
+    // --- reads for a bracket ----------------------------------------------------
+    /// The request of a reveal for a selection whose partner bracket starts at
+    /// `at` and whose other end is `anchor`: the far edge of the bracket from
+    /// the anchor leads, the anchor is the second end.
+    fn bracket_request(line: u64, at_col: u64, anchor_col: u64) -> WindowRequest {
+      let focus = if at_col < anchor_col {
+        at_col
+      } else {
+        at_col + 1
+      };
+      WindowRequest {
+        focus: Some(at(line, focus)),
+        also: Some(at(line, anchor_col)),
+        ..Default::default()
+      }
+    }
+    /// Whether the bracket at byte `at_byte` of line `line` (of `len` bytes) is
+    /// loaded.
+    fn bracket_loaded(w: &WindowResult, line: u64, len: usize, at_byte: usize) -> bool {
+      let (from, to) = loaded(w, line, len);
+      from <= at_byte && at_byte < to
+    }
+    /// A line of letters with a bracket and a character of `width` bytes that
+    /// ends at the anchor; the bracket's far edge lies `span` bytes from the
+    /// anchor, the bracket before it or after it. Returns the bytes, the
+    /// bracket's byte and column and the anchor's column.
+    fn bracket_line(width: usize, span: usize, after: bool) -> (Vec<u8>, usize, u64, u64) {
+      const LINE: usize = 3_200_000;
+      const NEAR: usize = 1_200_000;
+      let mut line = filler(LINE, width);
+      let wide = ["x", "é", "日", "😀"][width - 1];
+      let units = wide.encode_utf16().count() as u64;
+      let (bracket, anchor_byte) = if after {
+        (NEAR + span - 1, NEAR)
+      } else {
+        (NEAR, NEAR + span)
+      };
+      line[anchor_byte - width..anchor_byte].copy_from_slice(wide.as_bytes());
+      line[bracket] = b'(';
+      let col_of = |byte: usize| {
+        if byte < anchor_byte - width {
+          byte as u64
+        } else {
+          (byte - width) as u64 + units
+        }
+      };
+      (line, bracket, col_of(bracket), col_of(anchor_byte))
+    }
+    #[test]
+    fn a_read_for_a_bracket_loads_it_over_the_grid() {
+      let share = CAP;
+      for width in 1..=4 {
+        for span in share - 6..=share - 3 {
+          for after in [false, true] {
+            let (line, bracket, at_col, anchor_col) = bracket_line(width, span, after);
+            let len = line.len();
+            let big = Big::new(line);
+            let w = big.read(0, 1, &bracket_request(0, at_col, anchor_col));
+            assert!(
+              bracket_loaded(&w, 0, len, bracket),
+              "width {width} span {} after {after}: {:?}",
+              span,
+              loaded(&w, 0, len)
+            );
+          }
+        }
+      }
+    }
+    #[test]
+    fn the_far_edge_of_a_bracket_after_the_anchor_is_the_focus_when_a_four_byte_character_ends_at_the_anchor(
+    ) {
+      let (line, bracket, at_col, anchor_col) = bracket_line(4, CAP - 3, true);
+      let len = line.len();
+      let big = Big::new(line);
+      let right = big.read(0, 1, &bracket_request(0, at_col, anchor_col));
+      assert!(bracket_loaded(&right, 0, len, bracket));
+      // With the head at the bracket, a read focused on the head (or on the
+      // bracket's near edge) leaves the bracket out.
+      let wrong = WindowRequest {
+        focus: Some(at(0, at_col)),
+        also: Some(at(0, anchor_col)),
+        ..Default::default()
+      };
+      let w = big.read(0, 1, &wrong);
+      assert!(!bracket_loaded(&w, 0, len, bracket));
+    }
+    #[test]
+    fn a_span_that_does_not_fit_is_centred_on_the_bracket_edge() {
+      let (len, anchor) = (4_000_000usize, 3_000_000usize);
+      for at_byte in [500_000usize, 3_500_000] {
+        let mut line = filler(len, 5);
+        line[at_byte] = b']';
+        let big = Big::new(line);
+        let w = big.read(0, 1, &bracket_request(0, at_byte as u64, anchor as u64));
+        assert!(bracket_loaded(&w, 0, len, at_byte), "{at_byte}");
+      }
+    }
+    #[test]
+    fn a_bracket_that_ends_its_line_is_loaded() {
+      let mut line = vec![b'('];
+      line.extend(vec![b'x'; 1_100_000]);
+      line.push(b')');
+      let len = line.len();
+      let big = Big::new(line);
+      let w = big.read(0, 1, &bracket_request(0, 1_100_001, 1_100_002));
+      assert!(bracket_loaded(&w, 0, len, 1_100_001));
+    }
+    #[test]
+    fn a_keep_and_other_long_lines_do_not_move_the_bracket_line() {
+      let (line, bracket, at_col, anchor_col) = bracket_line(2, CAP - 4, false);
+      let len = line.len();
+      let bytes = text_of(&[
+        (filler(LONG * 2, 1), "\n"),
+        (line, "\n"),
+        (filler(LONG * 2, 2), "\n"),
+        (filler(LONG * 2, 3), ""),
+      ]);
+      let big = Big::new(bytes);
+      let mut req = bracket_request(1, at_col, anchor_col);
+      req.keep = vec![start_keep(1, 0), end_keep(1, len as u64)];
+      req.lead = Some(3);
+      req.view = Some([0, 4]);
+      let w = big.read(0, 4, &req);
+      assert!(bracket_loaded(&w, 1, len, bracket));
     }
     // --- cut points and holes --------------------------------------------------
     /// `at` moved down to the start of its character, written out plainly.

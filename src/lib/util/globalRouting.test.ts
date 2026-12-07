@@ -36,7 +36,9 @@ import {
 } from '@codemirror/commands';
 import { REBINDABLE, buildKeymap } from '../editor/keymap';
 import {
+  afterBracketAnswer,
   afterShadowStop,
+  bracketOf,
   classifyCommand,
   dequeueStep,
   docEdgeOutside,
@@ -2526,7 +2528,7 @@ describe('globalSelectAction', () => {
     expect(act({ type: 'simplify' }, BACK).sel).toEqual(caret(2000, 5));
   });
 
-  it('puts the caret at the head for a jump to a bracket and restores the selection when it finds none', () => {
+  it('puts the caret at the head for Add Cursor Above and Below and restores the selection when they do nothing', () => {
     expect(act({ type: 'restore' }, FROM)).toEqual({
       sel: caret(4000, 7),
       replay: true,
@@ -2652,16 +2654,13 @@ describe('globalSelectAction', () => {
       expect(down.sel.head).toEqual({ line: 50, col: 0 });
     });
 
-    it('leaves a plain selection and a bracket extension unturned', () => {
+    it('leaves a plain selection unturned', () => {
       expect(act({ type: 'extend', forward: false }, FROM_PLAIN).sel).toEqual(
         FROM_PLAIN,
       );
-      const lines: LineSelection = {
-        anchor: { line: 0, col: 0 },
-        head: { line: 100, col: 0 },
-        undirectional: true,
-      };
-      expect(act({ type: 'extend', forward: null }, lines).sel).toBe(lines);
+      expect(act({ type: 'extend', forward: true }, FROM_PLAIN).sel).toEqual(
+        FROM_PLAIN,
+      );
     });
   });
 
@@ -3286,5 +3285,240 @@ describe('the selection keys the end-to-end run no longer sends', () => {
       expect(layerOf(os, e), name).toBe(layer);
       expect(layerOf(os, kept), `${name} kept`).toBe(layer);
     }
+  });
+});
+
+describe('the bracket keys', () => {
+  // Go to Bracket has a default key, Select to Bracket is bound here.
+  const BOUND: [string, string, string][] = [
+    ...DEFAULTS,
+    ['editor.select-to-bracket', 'Shift+Cmd+E', 'Ctrl+Shift+E'],
+  ];
+  function bracketLayers(os: string): KeyLayers {
+    const mac = os === 'macos';
+    const { offscreen, normal } = buildKeymap('windowed', os, (id) => {
+      const row = BOUND.find(([rowId]) => rowId === id);
+      return row === undefined ? null : mac ? row[1] : row[2];
+    });
+    return [offscreen, coreKeyBindings(own), normal];
+  }
+  const KEYS_OF: [string, string, Ev, boolean][] = [
+    [
+      'macos',
+      'Go to Bracket',
+      ev('|', 220, { metaKey: true, shiftKey: true }),
+      false,
+    ],
+    [
+      'macos',
+      'Select to Bracket',
+      ev('E', 69, { metaKey: true, shiftKey: true }),
+      true,
+    ],
+    [
+      'windows',
+      'Go to Bracket',
+      ev('|', 220, { ctrlKey: true, shiftKey: true }),
+      false,
+    ],
+    [
+      'windows',
+      'Select to Bracket',
+      ev('E', 69, { ctrlKey: true, shiftKey: true }),
+      true,
+    ],
+  ];
+  const chainOf = (os: string, e: Ev) => commandChain(bracketLayers(os), e, os);
+  const routed = (os: string, e: Ev, sel: LineSelection, kind = 'key') =>
+    globalItemAction({
+      item: { kind: kind as RoutedItem['kind'] },
+      sel,
+      commands: chainOf(os, e),
+      panelOpen: false,
+      own,
+      totalLines: TOTAL,
+      win: WIN,
+    });
+
+  it('are the bracket class on macOS and Windows', () => {
+    for (const [os, name, e, extend] of KEYS_OF) {
+      expect(bracketOf(chainOf(os, e), false, own), `${os} ${name}`).toEqual({
+        extend,
+      });
+    }
+  });
+  it('leave the other keys, the panel\u2019s Escape included, to their own class', () => {
+    expect(
+      bracketOf(chainOf('macos', keyEv('ArrowRight')), false, own),
+    ).toBeUndefined();
+    expect(
+      bracketOf(chainOf('macos', keyEv('Escape')), false, own),
+    ).toBeUndefined();
+  });
+  it('are judged by the selection alone, whatever its size', () => {
+    for (const [os, name, e, extend] of KEYS_OF) {
+      for (const sel of [LARGE, SMALL, caret(5, 0), caret(5000, 3)]) {
+        expect(routed(os, e, sel), `${os} ${name}`).toEqual({
+          type: 'bracket',
+          extend,
+        });
+      }
+    }
+  });
+  it('are not judged again once their effect is done, nor for text', () => {
+    const [, , e] = KEYS_OF[0] ?? [];
+    expect(e).toBeDefined();
+    const item: RoutedItem = { kind: 'key', handled: true };
+    expect(
+      globalItemAction({
+        item,
+        sel: LARGE,
+        commands: chainOf('macos', e as Ev),
+        panelOpen: false,
+        own,
+        totalLines: TOTAL,
+        win: WIN,
+      }),
+    ).toEqual({ type: 'normal' });
+    expect(routed('macos', e as Ev, LARGE, 'text')).toEqual({
+      type: 'deleteFirst',
+    });
+  });
+  it('are no longer a selection command of the table', () => {
+    for (const [os, , e] of KEYS_OF) {
+      for (const command of chainOf(os, e)) {
+        expect(classifyCommand(command, own)?.type).not.toBe('select');
+      }
+    }
+  });
+  it('keep Add Cursor Above and Below in their class', () => {
+    expect(
+      routed('macos', keyEv('ArrowUp', { altKey: true, metaKey: true }), LARGE),
+    ).toEqual({ type: 'select', select: { type: 'restore' } });
+  });
+
+  describe('as a step of the drain', () => {
+    const [os, , e] = KEYS_OF[0] ?? [];
+    const base = {
+      item: { kind: 'key' } as RoutedItem,
+      sel: LARGE,
+      commands: chainOf(os ?? 'macos', e as Ev),
+      panelOpen: false,
+      own,
+      swapping: false,
+      holds: 0,
+      composing: false,
+      headMapping: false,
+      ready: false,
+      totalLines: TOTAL,
+      win: WIN,
+    };
+    const action = { type: 'bracket', extend: false };
+    it('is a bracket step, wherever the window is', () => {
+      for (const ready of [true, false]) {
+        expect(dequeueStep({ ...base, ready })).toEqual({
+          step: 'bracket',
+          action,
+        });
+      }
+      expect(dequeueStep({ ...base, sel: SMALL }).step).toBe('bracket');
+    });
+    it('waits for a swap, a hold or a composition no capture covers', () => {
+      expect(dequeueStep({ ...base, swapping: true }).step).toBe('wait');
+      expect(dequeueStep({ ...base, holds: 1 }).step).toBe('wait');
+      expect(dequeueStep({ ...base, composing: true }).step).toBe('wait');
+    });
+    it('swaps first when an earlier step left the selection unshown', () => {
+      expect(dequeueStep({ ...base, revealOwed: true }).step).toBe('swap');
+      expect(dequeueStep({ ...base, revealOwed: false }).step).toBe('bracket');
+      expect(
+        dequeueStep({ ...base, revealOwed: true, swapping: true }).step,
+      ).toBe('wait');
+    });
+    it('is the same step in the shadow, which has no swap or hold', () => {
+      const { swapping, holds, composing, ...shadowBase } = base;
+      expect(swapping || holds > 0 || composing).toBe(false);
+      expect(shadowStep(shadowBase)).toEqual({ step: 'bracket', action });
+    });
+  });
+
+  describe('once the core has answered', () => {
+    const answer = (
+      partner: boolean,
+      held: boolean,
+      capturing = false,
+      slotAtHead = false,
+    ) => afterBracketAnswer({ partner, held, capturing, slotAtHead });
+    it('shows a partner the view has, and reads the window for one it has not', () => {
+      expect(answer(true, true)).toBe('here');
+      expect(answer(true, false)).toBe('reveal');
+    });
+    it('does nothing when there is no partner', () => {
+      expect(answer(false, false)).toBe('nothing');
+      expect(answer(false, true)).toBe('nothing');
+    });
+    it('does not write the view while a composition is captured', () => {
+      expect(answer(true, true, true)).toBe('captureSwap');
+      expect(answer(true, false, true, true)).toBe('captureSwap');
+    });
+    it('hands what stands before the composition\u2019s slot to the swap, and waits for the commit when nothing does', () => {
+      expect(answer(false, false, true, false)).toBe('captureSwap');
+      expect(answer(false, false, true, true)).toBe('nothing');
+    });
+  });
+});
+
+describe('docEdgeOutside with the window ending the file or not', () => {
+  const END_SPEC: SelectSpec = { type: 'docEdge', end: true };
+  const EXTEND_END: SelectSpec = { type: 'extendDoc', end: true };
+  const START: SelectSpec = { type: 'docEdge', end: false };
+  // A window of lines 0 to 1999 of a file of 2001 lines, which holds the
+  // empty stand-in line as its 2001st line.
+  const reaching = { startLine: 0, lineCount: 2001 };
+  it('is outside for a window whose stand-in line reaches the file\u2019s line count', () => {
+    for (const spec of [END_SPEC, EXTEND_END]) {
+      expect(docEdgeOutside(spec, reaching, 2001)).toBe(false);
+      expect(
+        docEdgeOutside(spec, { ...reaching, endsFile: false }, 2001),
+        spec.type,
+      ).toBe(true);
+    }
+  });
+  it('is not outside for a window that ends the file', () => {
+    for (const spec of [END_SPEC, EXTEND_END]) {
+      expect(
+        docEdgeOutside(spec, { ...reaching, endsFile: true }, 2001),
+        spec.type,
+      ).toBe(false);
+      expect(
+        docEdgeOutside(
+          spec,
+          { startLine: 0, lineCount: 100, endsFile: true },
+          2001,
+        ),
+        spec.type,
+      ).toBe(false);
+    }
+  });
+  it('leaves the start of the file to the line count, as before', () => {
+    expect(docEdgeOutside(START, { ...reaching, endsFile: false }, 2001)).toBe(
+      false,
+    );
+    expect(
+      docEdgeOutside(
+        START,
+        { startLine: 50, lineCount: 100, endsFile: true },
+        2001,
+      ),
+    ).toBe(true);
+  });
+  it('is outside again for a caret on the stand-in line at a column after 0', () => {
+    const win = { ...reaching, endsFile: false };
+    expect(selectionOutside(caret(2000, 3), win)).toBe(true);
+    expect(selectionOutside(caret(2000, 0), win)).toBe(false);
+    expect(selectionOutside(caret(2000, 3), { ...win, endsFile: true })).toBe(
+      false,
+    );
+    expect(selectionOutside(caret(2000, 3), reaching)).toBe(false);
   });
 });

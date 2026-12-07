@@ -90,6 +90,35 @@ export function parkGlobalOp(): Promise<void> | null {
   });
 }
 
+let holdingBracket = false;
+let parkedBracket: (() => void)[] = [];
+/** Park the answer of every `windowed_bracket` from now on. */
+export function holdBracket(on: boolean): void {
+  holdingBracket = on;
+}
+/** How many bracket answers are parked. */
+export function heldBracket(): number {
+  return parkedBracket.length;
+}
+/** Let every parked bracket answer continue. */
+export function releaseBracket(): void {
+  const waiting = parkedBracket;
+  parkedBracket = [];
+  for (const resume of waiting) {
+    resume();
+  }
+}
+/** A promise to await before using a bracket answer, or null when none is
+ *  held. */
+export function parkBracket(): Promise<void> | null {
+  if (!holdingBracket) {
+    return null;
+  }
+  return new Promise((resolve) => {
+    parkedBracket.push(resolve);
+  });
+}
+
 let holdingClipStatus = false;
 let parkedClipStatus: (() => void)[] = [];
 /** Park the result of every `clip_status` a paste asks for from now on. */

@@ -100,7 +100,7 @@
   import { textFromString } from './lib/util/text';
   import { focusEditorIfIdle } from './lib/util/editorFocus';
   import { focusTopmostModal, isModalOpen } from './lib/ConfirmModal.svelte';
-  import type { WindowedViewGeometry } from './lib/dev/auto';
+  import type { WindowedCharProbe, WindowedViewGeometry } from './lib/dev/auto';
   import { t } from './lib/i18n';
   import { isOrdinaryTab } from './lib/state/heldTab';
   import { remountTopLine } from './lib/util/largeIndex';
@@ -362,6 +362,8 @@
     };
     goto: (line: number) => void;
     windowedTrace: () => unknown[];
+    charAt: (line: number, col: number) => WindowedCharProbe | null;
+    holdInput: (on: boolean) => void;
     undo: () => void;
     redo: () => void;
     selectAllVisible: () => void;
@@ -396,10 +398,11 @@
       windowInstalls: number;
       applies: number;
       globalOps: number;
+      bracketCalls: number;
     };
     idle: () => Promise<boolean>;
     viewGeometry: () => WindowedViewGeometry | null;
-    pointerSelect: (offset: number) => boolean;
+    pointerSelect: (offset: number, anchorOffset?: number) => boolean;
     markerClick: (line: number, index: number) => boolean;
     swapKeepsInputNow: () => boolean;
     focus: () => void;
@@ -2626,9 +2629,10 @@
           windowedReplayLength: () => windowedRef?.replayLength() ?? 0,
           windowedImeState: () => windowedRef?.imeState() ?? null,
           windowedGlobalInfo: () => windowedRef?.globalInfo() ?? null,
+          windowedFlushed: () => windowedRef?.flushed() ?? Promise.resolve(),
           windowedIdle: () => windowedRef?.idle() ?? Promise.resolve(true),
-          windowedPointerSelect: (offset: number) =>
-            windowedRef?.pointerSelect(offset) ?? false,
+          windowedPointerSelect: (offset: number, anchorOffset?: number) =>
+            windowedRef?.pointerSelect(offset, anchorOffset) ?? false,
           windowedMarkerClick: (line: number, index: number) =>
             windowedRef?.markerClick(line, index) ?? false,
           windowedSwapKeepsInput: () =>
@@ -2639,6 +2643,9 @@
           setLargeSelectAll: (m: LargeSelectAll) =>
             settingsState.setLargeSelectAll(m),
           windowedTrace: () => windowedRef?.windowedTrace() ?? [],
+          windowedCharAt: (line: number, col: number) =>
+            windowedRef?.charAt(line, col) ?? null,
+          windowedHoldInput: (on: boolean) => windowedRef?.holdInput(on),
           windowedUndo: () => windowedRef?.undo(),
           windowedRedo: () => windowedRef?.redo(),
           windowedSave: () => documentWindow.saveWindowedActive(),

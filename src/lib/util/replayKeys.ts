@@ -17,7 +17,6 @@ import {
   cursorLineEnd,
   cursorLineStart,
   cursorLineUp,
-  cursorMatchingBracket,
   cursorPageDown,
   deleteCharBackward,
   deleteCharForward,
@@ -33,7 +32,6 @@ import {
   selectLineEnd,
   selectLineStart,
   selectLineUp,
-  selectMatchingBracket,
   transposeChars,
 } from '@codemirror/commands';
 import {
@@ -168,17 +166,19 @@ export function drainStep(s: {
   return s.ready ? 'run' : 'swap';
 }
 /** Whether the view is still to be left where it is after the drain's `step`:
- *  a dropped Re-indent key sets it, a wait keeps it, any other step clears
+ *  a dropped Re-indent key sets it unless an earlier step still owes the
+ *  selection a reveal (`revealOwed`), a wait keeps it, any other step clears
  *  it. */
 export function keptScrollAfter(
   step: string,
   isReindentKey: boolean,
   kept: boolean,
+  revealOwed = false,
 ): boolean {
   if (step === 'wait') {
     return kept;
   }
-  return step === 'drop' && isReindentKey;
+  return step === 'drop' && isReindentKey && !revealOwed;
 }
 /** Whether a composition the window holds (one no capture covers) is open and
  *  not given up. */
@@ -320,8 +320,6 @@ export const EDGE_COMMANDS: ReadonlySet<Command> = new Set<Command>([
   transposeChars,
   indentLess,
   indentMore,
-  cursorMatchingBracket,
-  selectMatchingBracket,
 ]);
 /** The commands that move to a line edge. A caret drawn at such an edge on a
  *  line with a part not loaded is where the real caret is not, so these are
@@ -622,6 +620,46 @@ export function blockedWhilePending(s: {
     !s.replayDispatch &&
     !s.replayingKey
   );
+}
+/** What a Go to Bracket or Select to Bracket keydown does: 'leave' it to
+ *  CodeMirror, 'drop' it (the editor takes no input now), 'queue' it for the
+ *  replay or 'apply' the window's answer at once. */
+export type BracketKeyAction = 'leave' | 'drop' | 'queue' | 'apply';
+/** How a keydown whose first command is a bracket move is handled. `gate`
+ *  says what the window answers (see `gateBracket`), asked only when the key
+ *  is applied or queued by it. */
+export function bracketKeyAction(s: {
+  /** The key's first class is a bracket move. */
+  bracket: boolean;
+  /** Focus is in another element than the editor. */
+  focusElsewhere: boolean;
+  /** The key is an input method key. */
+  imeKey: boolean;
+  /** A composition is open in the view, which ignores keys then. */
+  composing: boolean;
+  editorFocused: boolean;
+  /** The replay takes the editor's input (see `replayWanted`). */
+  wanted: boolean;
+  /** See `keyGuardPasses`. */
+  guard: boolean;
+  frozen: boolean;
+  /** The view does not show the core's content as it is now. */
+  unshown: boolean;
+  gate: () => 'found' | 'none' | 'core';
+}): BracketKeyAction {
+  if (
+    !s.bracket ||
+    s.focusElsewhere ||
+    s.imeKey ||
+    s.composing ||
+    !(s.editorFocused || s.wanted)
+  ) {
+    return 'leave';
+  }
+  if (!s.guard || s.frozen) {
+    return 'drop';
+  }
+  return s.wanted || s.unshown || s.gate() === 'core' ? 'queue' : 'apply';
 }
 /** What a keydown does while the replay may be wanted. */
 export type KeyAction =
