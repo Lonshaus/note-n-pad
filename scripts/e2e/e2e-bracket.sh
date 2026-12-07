@@ -181,19 +181,25 @@ window.__b = (() => {
   const docEnd = () => (isMac ? press('ArrowDown', { metaKey: true }) : press('End', { ctrlKey: true }));
   const docStart = () => (isMac ? press('ArrowUp', { metaKey: true }) : press('Home', { ctrlKey: true }));
   // Where each line starts in the ordinary tab's text, read at the start of a
-  // case there and used by the windowed tab for the same case: every line is
-  // ASCII, so a character is a byte.
+  // case there: in UTF-16 units for that tab (offChar) and in UTF-8 bytes for
+  // the windowed tab (offByte).
   const init = () => {
     const t = __auto.getContent();
+    const enc = new TextEncoder();
     const starts = [0];
-    for (let i = 0; i < t.length; i += 1) {
-      if (t.charCodeAt(i) === 10) {
-        starts.push(i + 1);
-      }
-    }
+    const bytes = [0];
+    let b = 0;
+    t.split('\n').forEach((line) => {
+      starts.push(starts[starts.length - 1] + line.length + 1);
+      b += enc.encode(line).length + 1;
+      bytes.push(b);
+    });
+    window.__text = t;
     window.__starts = starts;
+    window.__byteStarts = bytes;
   };
-  const off = (l, c) => window.__starts[l] + c;
+  const offChar = (l, c) => window.__starts[l] + c;
+  const offByte = (l, c) => window.__byteStarts[l] + new TextEncoder().encode(window.__text.slice(window.__starts[l], window.__starts[l] + c)).length;
   const sel = () => (windowed() ? __auto.windowedGlobalSel() : __auto.getDocSelection());
   const firstLine = () => (windowed() ? __auto.windowedInfo().windowStartLine : 0);
   const lineText = (l) => __auto.getContent().split('\n')[l - firstLine()];
@@ -220,21 +226,17 @@ window.__b = (() => {
   };
   const caret = (l, c) => {
     if (windowed()) {
-      return __auto.windowedPointerSelect(off(l, c));
+      return __auto.windowedPointerSelect(offByte(l, c));
     }
-    __auto.setDocSelection(off(l, c), off(l, c));
+    __auto.setDocSelection(offChar(l, c), offChar(l, c));
     return true;
   };
   const range = (al, ac, hl, hc) => {
     if (!windowed()) {
-      __auto.setDocSelection(off(al, ac), off(hl, hc));
+      __auto.setDocSelection(offChar(al, ac), offChar(hl, hc));
       return true;
     }
-    caret(al, ac);
-    for (let i = al; i < hl; i += 1) {
-      press('ArrowDown', { shiftKey: true });
-    }
-    return true;
+    return __auto.windowedPointerSelect(offByte(hl, hc), offByte(al, ac));
   };
   // Puts the caret (or the selection), the window and the screen as the case asks.
   const prepare = async (s) => {
@@ -490,12 +492,15 @@ settle() {
     bad "settle: the editor did not go idle in ${1:-300} s"
   fi
 }
+live_selection_differs() {
+  [ "$(e2e_read "$DL" "JSON.stringify(__auto.windowedLiveSelection())")" != "$1" ]
+}
 # A composition that opens while the bracket answer is held. $1 name, $2 the
 # case (a JS object for __b.prepare and __b.keys), $3 1 to commit it before the
 # answer is released. The ordinary tab makes the keys and the composition
 # without any wait: the windowed tab must end where it ends.
 compose_case() {
-  local name="$1" spec="$2" first="$3" ref got want live0 installs0 live1 installs1
+  local name="$1" spec="$2" first="$3" ref got want livePre live0 installs0 live1 installs1
   tab "$ORD_TAB"
   ref="$(run_json "__b.refCompose($spec)")"
   tab "$WIN_TAB"
@@ -507,8 +512,11 @@ compose_case() {
     e2e_wait_eval "$DL" "String(window.__cd===1)" "true"
     evl "$DL" "__auto.holdBracket(false);__auto.releaseBracket();1" >/dev/null
   else
+    livePre=$(e2e_read "$DL" "JSON.stringify(__auto.windowedLiveSelection())")
     evl "$DL" "window.__cd=undefined;__auto.windowedCompose({target:'editor',updates:['か'],endData:'か',delays:{afterStart:200,beforeEnd:6000}}).then(()=>{window.__cd=1;});1" >/dev/null
     e2e_wait_eval "$DL" "String(__auto.windowedImeState().capturing)" "true"
+    # The composition's text is in the view once its selection has moved.
+    e2e_wait_until 20 live_selection_differs "$livePre"
     live0=$(e2e_read "$DL" "JSON.stringify(__auto.windowedLiveSelection())")
     installs0=$(ginfo windowInstalls)
     evl "$DL" "__auto.holdBracket(false);__auto.releaseBracket();window.__fl=undefined;__auto.windowedFlushed().then(()=>{window.__fl=1;});1" >/dev/null
@@ -590,7 +598,7 @@ mkdir -p "$WORK"
 #   900 { 905 }            a selection longer than the rendered range ends here
 #   1 ( 2 ( 4 ) 3000 )     the shadow cases, the partner in and beyond the window
 #   5501 )( 5502 )         a partner the window holds, which only the core can
-#                          tell for a window that starts at 5500 (the scan back
+#                          tell for a window that starts at 4500 (the scan back
 #                          from line 5501 runs out of distance in the file)
 #   7490 ( 7600 )          the partner below a window that ends at 7500
 #   8400 ( 8510 )          the partner above a window that starts at 8500
@@ -693,15 +701,15 @@ pair "Select to Bracket over more than the rendered range" "{goto:0,anchor:[200,
 pair "typed text lands at the partner" "{goto:0,caret:[100,0],top:95,typed:'Z'}" held
 
 echo "=== 2. the window holds the partner and only the core can tell ==="
-# The window starts at line 5500: the scan back from line 5501 reaches its start
+# The window starts at line 4500: the scan back from line 5501 reaches its start
 # within the distance and the file has more behind it.
-pair "a caret between )( near the window's start" "{goto:6000,caret:[5501,1],top:5495}" core
-pair "the same with text typed behind it" "{goto:6000,caret:[5501,1],top:5495,typed:'Z'}" core
+pair "a caret between )( near the window's start" "{goto:5000,caret:[5501,1],top:5495}" core
+pair "the same with text typed behind it" "{goto:5000,caret:[5501,1],top:5495,typed:'Z'}" core
 
 echo "=== 3. the partner lies beyond the window ==="
-pair "below the window" "{goto:6000,caret:[7490,0],top:7480}" install
-pair "above the window" "{goto:9000,caret:[8510,1],top:8505}" install
-pair "below the window, Select to Bracket from a far anchor" "{goto:6000,anchor:[7000,0],caret:[7490,0],top:7480,extend:true}" install
+pair "below the window" "{goto:6000,caret:[7490,0],top:7000}" install
+pair "above the window" "{goto:9000,caret:[8510,1],top:9000}" install
+pair "below the window, Select to Bracket from a far anchor" "{goto:6000,anchor:[7000,0],caret:[7490,0],top:7000,extend:true}" install
 
 echo "=== 4. no partner, and the screen stays ==="
 pair "no partner in the file, the caret scrolled out of the window" "{goto:9000,caret:[10490,0],top:9600}" none
@@ -711,12 +719,12 @@ pair "the end of the file is on screen" "{goto:0,caret:[100,0],top:95,fileEnd:tr
 check "the caret is at the end of the file" "$(e2e_read "$DL" "JSON.stringify(__auto.windowedGlobalSel().head.line)")" "$((N_LINES - 1))"
 
 echo "=== 6. keys and text queued behind one held answer ==="
-pair "two bracket keys behind one held answer" "{goto:6000,caret:[5501,1],top:5495,twice:true,hold:true}" same
-pair "one bracket key and a character behind a held answer" "{goto:6000,caret:[5501,1],top:5495,typed:'Z',hold:true}" same
+pair "two bracket keys behind one held answer" "{goto:5000,caret:[5501,1],top:5495,twice:true,hold:true}" same
+pair "one bracket key and a character behind a held answer" "{goto:5000,caret:[5501,1],top:5495,typed:'Z',hold:true}" same
 
 echo "=== 7. a bracket key while a scroll swap's read is held does nothing ==="
 tab "$WIN_TAB"
-run_json "__b.prepare({goto:6000,caret:[5501,1],top:5495})" >/dev/null
+run_json "__b.prepare({goto:6000,caret:[5501,1],top:5900})" >/dev/null
 settle
 SEL_BEFORE=$(e2e_read "$DL" "JSON.stringify(__auto.windowedGlobalSel())")
 CALLS_BEFORE=$(ginfo bracketCalls)
@@ -731,13 +739,13 @@ check "the core was not asked" "$(ginfo bracketCalls)" "$CALLS_BEFORE"
 echo "=== 8. a composition that opens while the answer is held ==="
 # The partner the window holds, the partner beyond it and no partner, each also
 # with a character typed between the key and the composition.
-compose_case "held partner" "{goto:6000,caret:[5501,1],top:5495}" 0
-compose_case "held partner, a character between" "{goto:6000,caret:[5501,1],top:5495,typed:'Z'}" 0
-compose_case "partner beyond the window" "{goto:6000,caret:[7490,0],top:7480}" 0
-compose_case "partner beyond the window, a character between" "{goto:6000,caret:[7490,0],top:7480,typed:'Z'}" 0
-compose_case "no partner" "{goto:9000,caret:[10480,0],top:10470}" 0
-compose_case "no partner, a character between" "{goto:9000,caret:[10490,0],top:10480,typed:'Z'}" 0
-compose_case "held partner, the composition committed before the release" "{goto:6000,caret:[5501,1],top:5495}" 1
+compose_case "held partner" "{goto:5000,caret:[5501,1],top:5495}" 0
+compose_case "held partner, a character between" "{goto:5000,caret:[5501,1],top:5495,typed:'Z'}" 0
+compose_case "partner beyond the window" "{goto:6000,caret:[7490,0],top:7000}" 0
+compose_case "partner beyond the window, a character between" "{goto:6000,caret:[7490,0],top:7000,typed:'Z'}" 0
+compose_case "no partner" "{goto:9000,caret:[10480,0],top:9600}" 0
+compose_case "no partner, a character between" "{goto:9000,caret:[10490,0],top:9600,typed:'Z'}" 0
+compose_case "held partner, the composition committed before the release" "{goto:5000,caret:[5501,1],top:5495}" 1
 
 echo "=== 9. a bracket key the shadow replays ==="
 shadow_case "the partner in the window the swap reads" 2

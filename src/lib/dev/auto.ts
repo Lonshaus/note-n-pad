@@ -365,8 +365,9 @@ export interface DocumentHooks {
   /** Resolves true once no work is running, armed or held and nothing started
    *  in the last two frames; true without a windowed editor. */
   windowedIdle: () => Promise<boolean>;
-  /** A pointer click at a global byte offset inside the loaded window. */
-  windowedPointerSelect: (offset: number) => boolean;
+  /** A pointer click at a global byte offset inside the loaded window; with
+   *  `anchorOffset`, a drag from there. */
+  windowedPointerSelect: (offset: number, anchorOffset?: number) => boolean;
   /** A click on the `index`th marker of a global line, as the marker handles
    *  it; false when the window does not hold the line or it has no such
    *  marker. */

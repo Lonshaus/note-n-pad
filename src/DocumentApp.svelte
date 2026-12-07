@@ -402,7 +402,7 @@
     };
     idle: () => Promise<boolean>;
     viewGeometry: () => WindowedViewGeometry | null;
-    pointerSelect: (offset: number) => boolean;
+    pointerSelect: (offset: number, anchorOffset?: number) => boolean;
     markerClick: (line: number, index: number) => boolean;
     swapKeepsInputNow: () => boolean;
     focus: () => void;
@@ -2631,8 +2631,8 @@
           windowedGlobalInfo: () => windowedRef?.globalInfo() ?? null,
           windowedFlushed: () => windowedRef?.flushed() ?? Promise.resolve(),
           windowedIdle: () => windowedRef?.idle() ?? Promise.resolve(true),
-          windowedPointerSelect: (offset: number) =>
-            windowedRef?.pointerSelect(offset) ?? false,
+          windowedPointerSelect: (offset: number, anchorOffset?: number) =>
+            windowedRef?.pointerSelect(offset, anchorOffset) ?? false,
           windowedMarkerClick: (line: number, index: number) =>
             windowedRef?.markerClick(line, index) ?? false,
           windowedSwapKeepsInput: () =>

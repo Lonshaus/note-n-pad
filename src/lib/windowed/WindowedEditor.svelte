@@ -7194,25 +7194,29 @@
     };
   }
   // DEV/automation: a click at global byte `offset`, which lies in the loaded
-  // window, made the way the pointer makes it. False when it does not.
-  export function pointerSelect(offset: number): boolean {
-    if (
-      view === undefined ||
-      offset < windowStartOffset ||
-      offset > windowEndOffset
-    ) {
+  // window, made the way the pointer makes it; with `anchorOffset`, a drag from
+  // there. False when either does not lie in the window.
+  export function pointerSelect(
+    offset: number,
+    anchorOffset?: number,
+  ): boolean {
+    if (view === undefined) {
       return false;
     }
-    const at = byteToChar(
-      view.state.doc.toString(),
-      breaks,
-      offset - windowStartOffset,
-      holeSpans(view.state),
-    );
-    if (at === null) {
+    const docText = view.state.doc.toString();
+    const holes = holeSpans(view.state);
+    const toChar = (global: number): number | null => {
+      if (global < windowStartOffset || global > windowEndOffset) {
+        return null;
+      }
+      return byteToChar(docText, breaks, global - windowStartOffset, holes);
+    };
+    const head = toChar(offset);
+    const anchor = anchorOffset === undefined ? head : toChar(anchorOffset);
+    if (head === null || anchor === null) {
       return false;
     }
-    view.dispatch({ selection: { anchor: at }, userEvent: 'select.pointer' });
+    view.dispatch({ selection: { anchor, head }, userEvent: 'select.pointer' });
     return true;
   }
   // DEV/automation: a click on the `index`th marker of global line `line`, as
