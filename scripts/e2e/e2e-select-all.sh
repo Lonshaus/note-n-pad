@@ -407,8 +407,11 @@ echo "=== 5. a Select All waits for an edit still on its way to the core ==="
 LAST_LINE=$N_LINES
 evl "$DL" "__auto.windowedGoto($LAST_LINE)" >/dev/null
 # The Q of item 4 sits at the end of the file, so the last line ends in x and Q.
-e2e_wait_eval "$DL" "String(__auto.getContent().endsWith('$(printf '%010d' "$N_LINES") ' + 'x'.repeat(36) + 'Q') && __auto.windowedInfo().windowStartLine > $((N_LINES - 4000)))" "true"
+# Item 4 left the window and the caret there already, so only the caret at the
+# line's start shows the Go To has landed.
+e2e_wait_eval "$DL" "String(__auto.getContent().endsWith('$(printf '%010d' "$N_LINES") ' + 'x'.repeat(36) + 'Q') && __auto.windowedInfo().windowStartLine > $((N_LINES - 4000)) && ((s) => s.anchor.line === $END_LINE && s.anchor.col === 0 && s.head.line === $END_LINE && s.head.col === 0)(__auto.windowedGlobalSel()))" "true"
 evl "$DL" "__t.focus();__t.key('End')" >/dev/null
+e2e_wait_eval "$DL" "JSON.stringify(__auto.windowedGlobalSel().head)" "{\"line\":$END_LINE,\"col\":$((END_COL + 1))}"
 sleep 1
 B5=$(e2e_read "$DL" "$(js_total)")
 evl "$DL" "__auto.holdWindowedResults(true)" >/dev/null
