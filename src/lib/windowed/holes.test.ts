@@ -1,8 +1,8 @@
 // Copyright © 2026 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { describe, expect, it } from 'vitest';
-import { EditorState, Text } from '@codemirror/state';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ChangeSet, EditorState, Text } from '@codemirror/state';
 import { accumulate, finishCapture, startCapture } from '../util/imeCapture';
 import { byteLength, charToByte, mirrorStep } from '../util/windowedEdit';
 import {
@@ -15,6 +15,7 @@ import {
   budgetPhase,
   cutLines,
   docPos,
+  firstLineStart,
   forcedMoves,
   hiddenAt,
   hiddenEnds,
@@ -22,7 +23,9 @@ import {
   holeSetOf,
   holeSpans,
   holesOf,
+  keptSchedule,
   lineLength,
+  linePieces,
   livePos,
   markerRead,
   placeOffset,
@@ -31,9 +34,14 @@ import {
   rangeHasPlaceholder,
   readForOf,
   readRequest,
+  reindentNeedsCore,
   setHoles,
+  setReadFor,
+  spliceLineHoles,
+  viewSelection,
   windowHoles,
   type CutLine,
+  type LinePiece,
   type ReadHole,
   type ReadInput,
 } from './holes';
@@ -740,6 +748,120 @@ describe('readRequest', () => {
     expect(keepOfLines(args.keep)).toEqual([10]);
   });
 
+  describe('with the partner bracket a bracket move left (focusAt)', () => {
+    // A backward Select to Bracket: the head is after the `(` at column 100.
+    const backward = sel(20, 500, 20, 101);
+    // A forward one: the head is after the `)` at column 499.
+    const forward = sel(20, 10, 20, 500);
+    it('focuses a reveal on the edge of the bracket away from the anchor, the anchor as also', () => {
+      const before = readRequest(
+        input({
+          mode: 'reveal',
+          sel: backward,
+          focusAt: { line: 20, col: 100 },
+        }),
+      );
+      expect(before.args.focus).toEqual({ line: 20, col: 100 });
+      expect(before.args.also).toEqual({ line: 20, col: 500 });
+      expect(before.readFor).toEqual(backward);
+      const after = readRequest(
+        input({
+          mode: 'reveal',
+          sel: forward,
+          focusAt: { line: 20, col: 499 },
+        }),
+      );
+      expect(after.args.focus).toEqual({ line: 20, col: 500 });
+      expect(after.args.also).toEqual({ line: 20, col: 10 });
+      expect(after.readFor).toEqual(forward);
+    });
+    it('sends the far edge also when the head is at the bracket', () => {
+      const atBracket = sel(20, 10, 20, 499);
+      const { args } = readRequest(
+        input({
+          mode: 'reveal',
+          sel: atBracket,
+          focusAt: { line: 20, col: 499 },
+        }),
+      );
+      expect(args.focus).toEqual({ line: 20, col: 500 });
+    });
+    it('takes a bracket at the anchor as after it, and on another line by the line', () => {
+      const caret = sel(20, 40, 20, 40);
+      expect(
+        readRequest(
+          input({ mode: 'reveal', sel: caret, focusAt: { line: 20, col: 40 } }),
+        ).args.focus,
+      ).toEqual({ line: 20, col: 41 });
+      const lines = sel(30, 2, 30, 8);
+      expect(
+        readRequest(
+          input({ mode: 'reveal', sel: lines, focusAt: { line: 20, col: 4 } }),
+        ).args.focus,
+      ).toEqual({ line: 20, col: 4 });
+      expect(
+        readRequest(
+          input({ mode: 'reveal', sel: lines, focusAt: { line: 40, col: 4 } }),
+        ).args.focus,
+      ).toEqual({ line: 40, col: 5 });
+    });
+    it('changes nothing else of the request', () => {
+      for (const mode of ['reveal', 'budget'] as const) {
+        const plain = readRequest(
+          input({ mode, focused: true, sel: backward }),
+        );
+        const withAt = readRequest(
+          input({
+            mode,
+            focused: true,
+            sel: backward,
+            focusAt: { line: 20, col: 100 },
+          }),
+        );
+        expect(withAt.readFor).toEqual(plain.readFor);
+        expect({ ...withAt.args, focus: undefined }).toEqual({
+          ...plain.args,
+          focus: undefined,
+        });
+        // Without it the head leads, as before.
+        expect(plain.args.focus).toEqual({ line: 20, col: 101 });
+      }
+    });
+    it('is ignored by a read that is not focused on the selection', () => {
+      const at = { line: 20, col: 100 };
+      expect(
+        readRequest(input({ mode: 'budget', sel: backward, focusAt: at })).args
+          .focus,
+      ).toBeUndefined();
+      expect(
+        readRequest(
+          input({ mode: 'budget', focused: false, sel: backward, focusAt: at }),
+        ).args.focus,
+      ).toBeUndefined();
+      expect(
+        readRequest(input({ mode: 'goto', target: 7, focusAt: at })).args.focus,
+      ).toEqual({ line: 7, col: 0 });
+      expect(
+        readRequest(input({ mode: 'reload', sel: backward, focusAt: at })).args,
+      ).toEqual(readRequest(input({ mode: 'reload' })).args);
+    });
+    it('is used again by the focused re-read the budget check asks for', () => {
+      const holes = [{ line: 30, budget: true, inView: false }];
+      const verdict = budgetCheck([20, 60], holes, backward, backward);
+      expect(verdict).toEqual({ reread: true, focused: true });
+      const { args } = readRequest(
+        input({
+          mode: 'budget',
+          focused: verdict.focused,
+          sel: backward,
+          focusAt: { line: 20, col: 100 },
+        }),
+      );
+      expect(args.focus).toEqual({ line: 20, col: 100 });
+      expect(args.also).toEqual({ line: 20, col: 500 });
+    });
+  });
+
   it('mount reads for the restored caret when its line is in the range', () => {
     const { args, readFor } = readRequest(
       input({
@@ -945,5 +1067,284 @@ describe('budgetPhase', () => {
     expect(budgetPhase('idle', 'timer')).toBe('idle');
     expect(budgetPhase('due', 'gone')).toBe('idle');
     expect(budgetPhase('pending', 'gone')).toBe('idle');
+  });
+});
+
+describe('viewSelection', () => {
+  it('is an undirectional range with the flag', () => {
+    const main = viewSelection(3, 9, true).main;
+    expect(main.undirectional).toBe(true);
+    expect(main.from).toBe(3);
+    expect(main.to).toBe(9);
+  });
+
+  it('is a directional range without it, with anchor and head kept', () => {
+    const forward = viewSelection(3, 9, false).main;
+    expect(forward.undirectional).toBe(false);
+    expect(forward.anchor).toBe(3);
+    expect(forward.head).toBe(9);
+    const backward = viewSelection(9, 3, false).main;
+    expect(backward.undirectional).toBe(false);
+    expect(backward.anchor).toBe(9);
+    expect(backward.head).toBe(3);
+  });
+});
+
+describe('reindentNeedsCore', () => {
+  it('is true when the first line opens with a run that ends at a part not loaded', () => {
+    for (const [text, at] of [
+      ['\uFFFCx', 0],
+      ['  \uFFFCx', 2],
+      ['\u3000\uFFFCx', 1],
+      [' \t\u00a0\uFFFC', 3],
+    ] as const) {
+      expect(
+        reindentNeedsCore(make([text, 'next'], [hole(0, at, 9)]), 0),
+        JSON.stringify(text),
+      ).toBe(true);
+    }
+  });
+
+  it('is false without a part not loaded right after the run', () => {
+    expect(reindentNeedsCore(make(['  x', 'y'], []), 0)).toBe(false);
+    expect(reindentNeedsCore(make(['x', 'y'], []), 0)).toBe(false);
+    expect(
+      reindentNeedsCore(make(['  x\uFFFC', 'y'], [hole(0, 3, 9)]), 0),
+    ).toBe(false);
+    expect(reindentNeedsCore(make(['  x', '\uFFFC'], [hole(1, 0, 9)]), 0)).toBe(
+      false,
+    );
+  });
+
+  it('does not take a placeholder character the core did not write for a hole', () => {
+    expect(reindentNeedsCore(make(['  \uFFFCx', 'y'], []), 0)).toBe(false);
+  });
+
+  it('is false for a window that does not start the file', () => {
+    const state = make(['  \uFFFCx', 'y'], [hole(0, 2, 9)]);
+    expect(reindentNeedsCore(state, 0)).toBe(true);
+    expect(reindentNeedsCore(state, 1)).toBe(false);
+    expect(reindentNeedsCore(state, 500)).toBe(false);
+  });
+});
+
+describe('firstLineStart', () => {
+  const piece = (start: number, end: number): LinePiece => ({ start, end });
+  // Every line has 400 or more bytes of content; a hole's bytes are not in a piece.
+  const right = [piece(0, 100)];
+  const left = [piece(300, 400)];
+  const both = [piece(200, 300)];
+  const mid = [piece(0, 50), piece(100, 150), piece(300, 320)];
+  const starts = (pieces: LinePiece[], ws: number[]): number[] =>
+    ws.map((w) => firstLineStart(pieces, w));
+
+  it('is 0 when no loaded part reaches past the removal (right)', () => {
+    // At the hole's start, strictly inside it, at its end.
+    expect(starts(right, [100, 250, 400])).toEqual([0, 0, 0]);
+  });
+
+  it('keeps the start of the part inside the removal at the new start (right)', () => {
+    expect(starts(right, [0, 40])).toEqual([0, 0]);
+  });
+
+  it('is where the part after the hole begins (left)', () => {
+    // At the hole's start, strictly inside it, at its end.
+    expect(starts(left, [0, 150, 300])).toEqual([300, 150, 0]);
+  });
+
+  it('is 0 when the removal passes the part after the hole (left)', () => {
+    expect(starts(left, [350, 400])).toEqual([0, 0]);
+  });
+
+  it('is where the part between the holes begins (both)', () => {
+    // At the first hole's start, strictly inside it, at its end.
+    expect(starts(both, [0, 100, 200])).toEqual([200, 100, 0]);
+  });
+
+  it('is 0 when the removal reaches the second hole (both)', () => {
+    // At the second hole's start, strictly inside it, at its end.
+    expect(starts(both, [300, 400, 500])).toEqual([0, 0, 0]);
+  });
+
+  it('is where the first part past the removal begins (mid)', () => {
+    // At a hole's start, strictly inside it, at its end.
+    expect(starts(mid, [50, 75, 100])).toEqual([50, 25, 0]);
+    expect(starts(mid, [150, 200, 300])).toEqual([150, 100, 0]);
+  });
+
+  it('is 0 for a line with no loaded part', () => {
+    expect(firstLineStart([], 10)).toBe(0);
+  });
+});
+
+describe('linePieces', () => {
+  it('lists the loaded parts of a line in bytes of its content', () => {
+    const state = make(
+      [`\u00e9a${P}b${P}`, 'next'],
+      [hole(0, 2, 5, { bytes: 10 }), hole(0, 4, 5, { bytes: 20 })],
+    );
+    expect(linePieces(state, 0)).toEqual([
+      { start: 0, end: 3 },
+      { start: 13, end: 14 },
+    ]);
+  });
+
+  it('has no part for a line that is only a hole', () => {
+    const state = make([P, 'x'], [hole(0, 0, 5, { bytes: 9 })]);
+    expect(linePieces(state, 0)).toEqual([]);
+  });
+
+  it('is the whole line without holes', () => {
+    expect(linePieces(make(['abc', 'x'], []), 0)).toEqual([
+      { start: 0, end: 3 },
+    ]);
+  });
+});
+
+describe('spliceLineHoles', () => {
+  const label = (bytes: number): string => `read ${bytes}`;
+  const state = () =>
+    make(
+      [`a${P}`, `${P}b`, `c${P}d`],
+      [
+        hole(0, 1, 5, { bytes: 11 }),
+        hole(1, 0, 6, { bytes: 12 }),
+        hole(2, 1, 7, { bytes: 13 }),
+      ],
+    );
+  const splice = (insert: string, read: ReadHole[]) => {
+    const old = state();
+    const changes = ChangeSet.of({ from: 0, to: 2, insert }, old.doc.length);
+    return spliceLineHoles(holesOf(old), changes, 0, read, label);
+  };
+  const rangesIn = (set: ReturnType<typeof holesOf>) => {
+    const out: [number, number, string][] = [];
+    set.between(0, 100, (from, to, value) => {
+      out.push([from, to, value.label]);
+    });
+    return out;
+  };
+
+  it('replaces the line holes by the read ones and maps the others', () => {
+    const set = splice(`xyz${P}`, [hole(0, 3, 8, { bytes: 21, budget: true })]);
+    expect(rangesIn(set)).toEqual([
+      [3, 4, 'read 21'],
+      [5, 6, '12 B'],
+      [9, 10, '13 B'],
+    ]);
+    const first = set.iter().value;
+    expect(first?.bytes).toBe(21);
+    expect(first?.units).toBe(8);
+    expect(first?.budget).toBe(true);
+  });
+
+  it('drops the line holes when the read has none', () => {
+    expect(rangesIn(splice('xyz', []))).toEqual([
+      [4, 5, '12 B'],
+      [8, 9, '13 B'],
+    ]);
+  });
+
+  it('drops the line holes when the line becomes empty', () => {
+    expect(rangesIn(splice('', []))).toEqual([
+      [1, 2, '12 B'],
+      [5, 6, '13 B'],
+    ]);
+  });
+
+  it('places several read holes from the line start, in order', () => {
+    const set = splice(`${P}xy${P}`, [
+      hole(0, 0, 4, { bytes: 5 }),
+      hole(0, 3, 4, { bytes: 6 }),
+    ]);
+    expect(rangesIn(set).map((r) => [r[0], r[2]])).toEqual([
+      [0, 'read 5'],
+      [3, 'read 6'],
+      [5, '12 B'],
+      [9, '13 B'],
+    ]);
+  });
+
+  it('lets a transaction install the set with the line text', () => {
+    const old = state();
+    const changes = ChangeSet.of(
+      { from: 0, to: 2, insert: `xyz${P}` },
+      old.doc.length,
+    );
+    const set = spliceLineHoles(
+      holesOf(old),
+      changes,
+      0,
+      [hole(0, 3, 8, { bytes: 21 })],
+      label,
+    );
+    const next = old.update({ changes, effects: setHoles(set) }).state;
+    expect(placedHoles(next).map((h) => [h.line, h.at, h.value.bytes])).toEqual(
+      [
+        [0, 3, 21],
+        [1, 0, 12],
+        [2, 1, 13],
+      ],
+    );
+  });
+});
+
+describe('setReadFor', () => {
+  const focus = sel(5, 2, 7, 3);
+  const other = sel(1, 0, 1, 4);
+
+  it('replaces the selection the window was read for', () => {
+    const state = make(['abc'], [], focus);
+    expect(
+      readForOf(state.update({ effects: setReadFor(other) }).state),
+    ).toEqual(other);
+    expect(readForOf(state.update({ effects: setReadFor(null) }).state)).toBe(
+      null,
+    );
+  });
+
+  it('survives a later selection change and ends with a later document change', () => {
+    const set = make(['abc'], [], focus).update({
+      effects: setReadFor(other),
+    }).state;
+    const moved = set.update({ selection: { anchor: 1 } }).state;
+    expect(readForOf(moved)).toEqual(other);
+    expect(
+      readForOf(moved.update({ changes: { from: 0, insert: 'x' } }).state),
+    ).toBeNull();
+  });
+
+  it('wins over the clearing of a document change in its own transaction', () => {
+    const state = make(['abc'], [], focus).update({
+      changes: { from: 0, insert: 'x' },
+      effects: setReadFor(other),
+    }).state;
+    expect(readForOf(state)).toEqual(other);
+  });
+});
+describe('keptSchedule.armed', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  it('is false before schedule and true while the timer waits', () => {
+    vi.useFakeTimers();
+    const timer = keptSchedule(() => {});
+    expect(timer.armed()).toBe(false);
+    timer.schedule(100, false);
+    expect(timer.armed()).toBe(true);
+  });
+  it('is false after the timer ran', () => {
+    vi.useFakeTimers();
+    const timer = keptSchedule(() => {});
+    timer.schedule(100, false);
+    vi.advanceTimersByTime(100);
+    expect(timer.armed()).toBe(false);
+  });
+  it('is false after cancel', () => {
+    vi.useFakeTimers();
+    const timer = keptSchedule(() => {});
+    timer.schedule(100, false);
+    timer.cancel();
+    expect(timer.armed()).toBe(false);
   });
 });

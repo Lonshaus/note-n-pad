@@ -7,8 +7,10 @@ import type { Command, KeyBinding } from '@codemirror/view';
 import {
   cursorLineEnd,
   cursorLineStart,
+  cursorMatchingBracket,
   selectLineEnd,
   selectLineStart,
+  selectMatchingBracket,
   toggleTabFocusMode,
 } from '@codemirror/commands';
 import { buildKeymap } from '../editor/keymap';
@@ -16,8 +18,10 @@ import { replayReady } from './windowSelection';
 import {
   altGrText,
   blockedWhilePending,
+  bracketKeyAction,
   chordReplaysAtEdge,
   commandChain,
+  composingInWindow,
   copiedRange,
   coreKeyBindings,
   decideKey,
@@ -25,6 +29,7 @@ import {
   HIDDEN_EDGE_COMMANDS,
   inputWhileSelectAll,
   isSelectAllKey,
+  keptScrollAfter,
   keyGuardPasses,
   linewiseAfterCopy,
   drainStep,
@@ -38,6 +43,7 @@ import {
   replayWanted,
   settledState,
   swapEndAction,
+  undoStart,
   type AltGrTable,
   type ReplayItemKind,
   type KeyLayers,
@@ -326,13 +332,25 @@ describe('chordReplaysAtEdge', () => {
     ).toBe(true);
   });
 
-  it('replays the indent keys and the bracket jumps where they are bound', () => {
+  it('replays the indent keys where they are bound', () => {
     expect(replays(mac, ev('[', { keyCode: 219, metaKey: true }))).toBe(true);
     expect(replays(mac, ev(']', { keyCode: 221, metaKey: true }))).toBe(true);
+  });
+
+  it('leaves the bracket jumps to the keydown that takes them', () => {
     // Command+Shift+\ arrives as the shifted character.
     expect(
       replays(mac, ev('|', { keyCode: 220, metaKey: true, shiftKey: true })),
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      replays(
+        layersFor('windows'),
+        ev('|', { keyCode: 220, ctrlKey: true, shiftKey: true }),
+        'windows',
+      ),
+    ).toBe(false);
+    expect(EDGE_COMMANDS.has(cursorMatchingBracket)).toBe(false);
+    expect(EDGE_COMMANDS.has(selectMatchingBracket)).toBe(false);
   });
 
   it('replays the key the outdent command is rebound to, and not the old one', () => {
@@ -989,6 +1007,7 @@ describe('drainStep', () => {
       head,
       headMapping: false,
       ready: true,
+      composing: false,
       ...over,
     });
   it('runs a caret item when the window holds the selection', () => {
@@ -1008,6 +1027,38 @@ describe('drainStep', () => {
   it('waits for a pointer selection whose mapping is under way', () => {
     expect(at('select', { headMapping: true })).toBe('map');
   });
+  it('waits at an undo or a redo while a composition no capture covers is open', () => {
+    expect(at('undo', { composing: true })).toBe('wait');
+    expect(at('redo', { composing: true })).toBe('wait');
+    expect(at('undo', { composing: true, ready: false })).toBe('wait');
+    expect(at('undo')).toBe('undo');
+    expect(at('redo')).toBe('undo');
+  });
+  it('lets a composition change the result of no other head', () => {
+    const heads: (ReplayItemKind | null)[] = [
+      null,
+      'text',
+      'key',
+      'copy',
+      'cut',
+      'clipPaste',
+      'select',
+      'slot',
+    ];
+    for (const head of heads) {
+      for (const over of [
+        {},
+        { ready: false },
+        { headMapping: true },
+        { swapping: true },
+        { holds: 1 },
+      ]) {
+        expect(at(head, { ...over, composing: true }), `${head}`).toBe(
+          at(head, { ...over, composing: false }),
+        );
+      }
+    }
+  });
   it('waits at a slot, for a swap and for an undo or redo in flight', () => {
     expect(at('slot')).toBe('wait');
     expect(at('text', { swapping: true })).toBe('wait');
@@ -1017,6 +1068,69 @@ describe('drainStep', () => {
   it('ends with the queue empty, or swaps to reveal an outside selection', () => {
     expect(at(null)).toBe('done');
     expect(at(null, { ready: false })).toBe('swap');
+  });
+  it('ends with the queue empty, without a swap, when the view was left where it is', () => {
+    expect(at(null, { ready: false, keptScroll: true })).toBe('done');
+    expect(at(null, { ready: true, keptScroll: true })).toBe('done');
+  });
+  it('still swaps for an item that needs the caret after a kept scroll', () => {
+    for (const kind of ['text', 'key'] as const) {
+      expect(at(kind, { ready: false, keptScroll: true }), kind).toBe('swap');
+      expect(at(kind, { ready: true, keptScroll: true }), kind).toBe('run');
+    }
+  });
+  it("is today's answer without a kept scroll", () => {
+    for (const head of [null, 'text', 'key', 'select', 'undo'] as const) {
+      for (const ready of [true, false]) {
+        expect(at(head, { ready, keptScroll: false }), `${head} ${ready}`).toBe(
+          at(head, { ready }),
+        );
+      }
+    }
+  });
+  it('waits for a swap or a hold even after a kept scroll', () => {
+    expect(at(null, { swapping: true, ready: false, keptScroll: true })).toBe(
+      'wait',
+    );
+    expect(at(null, { holds: 1, ready: false, keptScroll: true })).toBe('wait');
+  });
+});
+
+describe('keptScrollAfter', () => {
+  it('is set by a dropped Re-indent key', () => {
+    expect(keptScrollAfter('drop', true, false)).toBe(true);
+  });
+  it('is not set by any other dropped key', () => {
+    expect(keptScrollAfter('drop', false, false)).toBe(false);
+    expect(keptScrollAfter('drop', false, true)).toBe(false);
+  });
+  it('is not set by a dropped Re-indent key while a reveal is owed', () => {
+    expect(keptScrollAfter('drop', true, false, true)).toBe(false);
+    expect(keptScrollAfter('drop', true, true, true)).toBe(false);
+    expect(keptScrollAfter('drop', true, false, false)).toBe(true);
+    expect(keptScrollAfter('drop', true, false)).toBe(true);
+  });
+  it('keeps its value across a wait', () => {
+    expect(keptScrollAfter('wait', false, true)).toBe(true);
+    expect(keptScrollAfter('wait', false, false)).toBe(false);
+    expect(keptScrollAfter('wait', true, false)).toBe(false);
+  });
+  it('is cleared by every other step', () => {
+    for (const step of [
+      'run',
+      'select',
+      'map',
+      'undo',
+      'swap',
+      'done',
+      'global',
+      'keySelect',
+      'clipCopy',
+      'bracket',
+    ]) {
+      expect(keptScrollAfter(step, true, true), step).toBe(false);
+      expect(keptScrollAfter(step, false, true), step).toBe(false);
+    }
   });
 });
 
@@ -1228,5 +1342,145 @@ describe('isSelectAllKey', () => {
     expect(
       isSelectAllKey(key('ф', { keyCode: 65, ctrlKey: true }), 'windows'),
     ).toBe(true);
+  });
+});
+
+describe('composingInWindow', () => {
+  it('is true only for a started composition no capture covers and not given up', () => {
+    for (const started of [false, true]) {
+      for (const capturing of [false, true]) {
+        for (const givenUp of [false, true]) {
+          expect(
+            composingInWindow({ started, capturing, givenUp }),
+            `${started} ${capturing} ${givenUp}`,
+          ).toBe(started && !capturing && !givenUp);
+        }
+      }
+    }
+  });
+});
+
+describe('undoStart', () => {
+  it('queues, puts at the front or runs, for all eight states', () => {
+    for (const replayingKey of [false, true]) {
+      for (const queued of [false, true]) {
+        for (const composing of [false, true]) {
+          let expected: 'queue' | 'front' | 'run' = 'run';
+          if (!replayingKey && (queued || composing)) {
+            expected = 'queue';
+          } else if (replayingKey && composing) {
+            expected = 'front';
+          }
+          expect(
+            undoStart({ replayingKey, queued, composing }),
+            `${replayingKey} ${queued} ${composing}`,
+          ).toBe(expected);
+        }
+      }
+    }
+  });
+  it('queues behind an open composition even when input is queued, which then waits', () => {
+    expect(
+      undoStart({ replayingKey: false, queued: true, composing: true }),
+    ).toBe('queue');
+    expect(
+      drainStep({
+        swapping: false,
+        holds: 0,
+        head: 'undo',
+        headMapping: false,
+        ready: true,
+        composing: true,
+      }),
+    ).toBe('wait');
+  });
+  it('runs a composition that was given up at once, and its queued undo drains', () => {
+    const composing = composingInWindow({
+      started: true,
+      capturing: false,
+      givenUp: true,
+    });
+    expect(composing).toBe(false);
+    expect(undoStart({ replayingKey: false, queued: false, composing })).toBe(
+      'run',
+    );
+    expect(undoStart({ replayingKey: true, queued: false, composing })).toBe(
+      'run',
+    );
+    const step = (givenUp: boolean) =>
+      drainStep({
+        swapping: false,
+        holds: 0,
+        head: 'undo',
+        headMapping: false,
+        ready: true,
+        composing: composingInWindow({
+          started: true,
+          capturing: false,
+          givenUp,
+        }),
+      });
+    expect(step(true)).toBe('undo');
+    expect(step(false)).toBe('wait');
+  });
+});
+
+describe('bracketKeyAction', () => {
+  type Input = Parameters<typeof bracketKeyAction>[0];
+  // A bracket key typed in a focused editor that holds the caret, with the
+  // window able to answer.
+  const base: Input = {
+    bracket: true,
+    focusElsewhere: false,
+    imeKey: false,
+    composing: false,
+    editorFocused: true,
+    wanted: false,
+    guard: true,
+    frozen: false,
+    unshown: false,
+    gate: () => 'found',
+  };
+  const act = (over: Partial<Input>): string =>
+    bracketKeyAction({ ...base, ...over });
+
+  it('applies the window\u2019s answer at once', () => {
+    expect(act({})).toBe('apply');
+    expect(act({ gate: () => 'none' })).toBe('apply');
+  });
+  it('queues a key the replay takes, a view that does not show the core, and an answer only the core has', () => {
+    expect(act({ wanted: true })).toBe('queue');
+    expect(act({ unshown: true })).toBe('queue');
+    expect(act({ gate: () => 'core' })).toBe('queue');
+  });
+  it('asks the window only when nothing else decides', () => {
+    let asked = 0;
+    const gate = (): 'found' => {
+      asked += 1;
+      return 'found';
+    };
+    act({ gate, wanted: true });
+    act({ gate, unshown: true });
+    act({ gate, guard: false });
+    act({ gate, bracket: false });
+    expect(asked).toBe(0);
+    act({ gate });
+    expect(asked).toBe(1);
+  });
+  it('drops the key when the editor takes no input', () => {
+    expect(act({ guard: false })).toBe('drop');
+    expect(act({ frozen: true })).toBe('drop');
+    expect(act({ guard: false, wanted: true })).toBe('drop');
+  });
+  it('leaves any other key, and a key CodeMirror does not run, alone', () => {
+    expect(act({ bracket: false })).toBe('leave');
+    expect(act({ focusElsewhere: true })).toBe('leave');
+    expect(act({ imeKey: true })).toBe('leave');
+    expect(act({ composing: true })).toBe('leave');
+    expect(act({ composing: true, wanted: true })).toBe('leave');
+  });
+  it('takes the key without the focus only when the replay takes the input', () => {
+    expect(act({ editorFocused: false })).toBe('leave');
+    expect(act({ editorFocused: false, wanted: true })).toBe('queue');
   });
 });

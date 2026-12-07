@@ -124,16 +124,16 @@
           <span class="reason">{t(skipReasonKey(file.reason))}</span>
         </div>
         <div class="row-actions">
-          <button class="link" onclick={() => void reveal(file.name)}
-            ><span class="marquee" use:marquee={t(revealKey(platform))}
-              ><span>{t(revealKey(platform))}</span></span
-            ></button
-          >
-          <button class="link danger" onclick={() => void remove(file.name)}
-            ><span class="marquee" use:marquee={t('skipped.delete')}
-              ><span>{t('skipped.delete')}</span></span
-            ></button
-          >
+          <button class="link" onclick={() => void reveal(file.name)}>
+            <span class="marquee" use:marquee={t(revealKey(platform))}>
+              <span>{t(revealKey(platform))}</span>
+            </span>
+          </button>
+          <button class="link danger" onclick={() => void remove(file.name)}>
+            <span class="marquee" use:marquee={t('skipped.delete')}>
+              <span>{t('skipped.delete')}</span>
+            </span>
+          </button>
         </div>
       </li>
     {/each}
@@ -142,11 +142,11 @@
     {#if failure !== ''}
       <p class="failure">{failure}</p>
     {/if}
-    <button class="close" onclick={() => void win.close()}
-      ><span class="marquee" use:marquee={t('common.close')}
-        ><span>{t('common.close')}</span></span
-      ></button
-    >
+    <button class="close" onclick={() => void win.close()}>
+      <span class="marquee" use:marquee={t('common.close')}>
+        <span>{t('common.close')}</span>
+      </span>
+    </button>
   </footer>
 </main>
 

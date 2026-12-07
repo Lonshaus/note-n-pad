@@ -671,7 +671,7 @@ mod tests {
   fn wry_stays_on_the_version_the_drop_hooks_were_checked_against() {
     let lock = include_str!("../Cargo.lock");
     assert!(
-      lock.contains("name = \"wry\"\nversion = \"0.57.0\"\n"),
+      lock.contains("name = \"wry\"\nversion = \"0.58.2\"\n"),
       "wry changed: re-check the macOS method replacement in file_drop::mac and \
        the Windows web message route before updating this version"
     );

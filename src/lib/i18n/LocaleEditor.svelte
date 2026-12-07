@@ -3,7 +3,7 @@
   // SPDX-License-Identifier: GPL-3.0-only
 
   import { open, save as saveDialog, ask } from '@tauri-apps/plugin-dialog';
-  import { t, englishText, builtinStrings, I18N_KEYS } from '.';
+  import { t, englishText, draftStrings, I18N_KEYS } from '.';
   import { BUILTIN_LABELS, type LocaleData } from './locale';
   import { localeRegistry } from './localeRegistry.svelte';
   import { isLite } from '../state/edition.svelte';
@@ -49,7 +49,7 @@
   function loadDraft(): void {
     const entry = localeRegistry.get(id);
     label = entry?.label ?? BUILTIN_LABELS[id] ?? id;
-    strings = { ...(entry?.strings ?? builtinStrings(id) ?? {}) };
+    strings = { ...draftStrings(id) };
     dirty = false;
     error = '';
     ondirty(false);
@@ -160,32 +160,33 @@
 
 <div class="editor">
   <div class="toolbar">
-    <button class="btn" disabled={!dirty} onclick={() => void save()}
-      ><span class="marquee" use:marquee={t('settings.language.save')}
-        ><span>{t('settings.language.save')}</span></span
-      ></button
-    >
+    <button class="btn" disabled={!dirty} onclick={() => void save()}>
+      <span class="marquee" use:marquee={t('settings.language.save')}>
+        <span>{t('settings.language.save')}</span>
+      </span>
+    </button>
     {#if ui.localeUpdateFromJson}
-      <button class="btn" onclick={() => void updateFromJson()}
-        ><span
+      <button class="btn" onclick={() => void updateFromJson()}>
+        <span
           class="marquee"
           use:marquee={t('settings.language.updateFromJson')}
-          ><span>{t('settings.language.updateFromJson')}</span></span
-        ></button
-      >
+        >
+          <span>{t('settings.language.updateFromJson')}</span>
+        </span>
+      </button>
     {/if}
     {#if ui.localeExport}
-      <button class="btn" onclick={() => void exportDraft()}
-        ><span class="marquee" use:marquee={t('settings.language.export')}
-          ><span>{t('settings.language.export')}</span></span
-        ></button
-      >
+      <button class="btn" onclick={() => void exportDraft()}>
+        <span class="marquee" use:marquee={t('settings.language.export')}>
+          <span>{t('settings.language.export')}</span>
+        </span>
+      </button>
     {/if}
-    <button class="btn" disabled={!canReset} onclick={() => void reset()}
-      ><span class="marquee" use:marquee={t('settings.language.reset')}
-        ><span>{t('settings.language.reset')}</span></span
-      ></button
-    >
+    <button class="btn" disabled={!canReset} onclick={() => void reset()}>
+      <span class="marquee" use:marquee={t('settings.language.reset')}>
+        <span>{t('settings.language.reset')}</span>
+      </span>
+    </button>
     {#if dirty}
       <span class="unsaved">{t('settings.language.unsaved')}</span>
     {/if}

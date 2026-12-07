@@ -49,7 +49,9 @@
   import { editionUi } from './lib/util/editionUi';
   import { resolveLanguageId } from './lib/highlight/languages';
   import {
+    drainQueued,
     parseInitialTab,
+    pickedWindowEmpty,
     shouldCollapseEmptyWindow,
   } from './lib/util/openDocuments';
   import { ENCODINGS } from './lib/util/text';
@@ -98,7 +100,7 @@
   import { textFromString } from './lib/util/text';
   import { focusEditorIfIdle } from './lib/util/editorFocus';
   import { focusTopmostModal, isModalOpen } from './lib/ConfirmModal.svelte';
-  import type { WindowedViewGeometry } from './lib/dev/auto';
+  import type { WindowedCharProbe, WindowedViewGeometry } from './lib/dev/auto';
   import { t } from './lib/i18n';
   import { isOrdinaryTab } from './lib/state/heldTab';
   import { remountTopLine } from './lib/util/largeIndex';
@@ -157,6 +159,7 @@
     type TearOffEndPayload,
     type TearOffTarget,
     type TransferEventPayload,
+    type QueuedItem,
     type WindowReady,
   } from './lib/util/tabTransferWire';
   import type { PasteLock } from './lib/util/pasteLock';
@@ -359,6 +362,8 @@
     };
     goto: (line: number) => void;
     windowedTrace: () => unknown[];
+    charAt: (line: number, col: number) => WindowedCharProbe | null;
+    holdInput: (on: boolean) => void;
     undo: () => void;
     redo: () => void;
     selectAllVisible: () => void;
@@ -393,9 +398,12 @@
       windowInstalls: number;
       applies: number;
       globalOps: number;
+      bracketCalls: number;
     };
+    idle: () => Promise<boolean>;
     viewGeometry: () => WindowedViewGeometry | null;
-    pointerSelect: (offset: number) => boolean;
+    pointerSelect: (offset: number, anchorOffset?: number) => boolean;
+    markerClick: (line: number, index: number) => boolean;
     swapKeepsInputNow: () => boolean;
     focus: () => void;
     endComposition: () => Promise<void>;
@@ -1965,10 +1973,10 @@
       const ready = await invoke<WindowReady>('doc_window_ready', {
         label: win.label,
       });
-      for (const item of ready.queued) {
+      const openQueued = async (item: QueuedItem): Promise<void> => {
         if (item.kind === 'handoff') {
           await openHandoff(item.value);
-          continue;
+          return;
         }
         if (item.kind === QUEUED_TRANSFER) {
           // The tab a tear-off was made for is the one the role lets through.
@@ -1976,11 +1984,37 @@
             documentWindow.tearOffFirst = item.value;
           }
           await incomingTransfers.take(item.value);
-          continue;
+          return;
         }
         await documentWindow.openTab(item.value).catch((err: unknown) => {
           console.error('opening a queued file failed', err);
         });
+      };
+      // Each item waits for the confirm or message the one before it left up.
+      await drainQueued(
+        ready.queued,
+        openQueued,
+        () => documentWindow.openSettled(),
+        (n) => {
+          documentWindow.queuedLeft = n;
+        },
+      );
+      const queuedPaths = ready.queued.filter(
+        (item) => item.kind === 'path',
+      ).length;
+      if (
+        pickedWindowEmpty(
+          queuedPaths,
+          ready.queued.length - queuedPaths,
+          initialPath !== null,
+          documentWindow.tabs.length,
+          documentWindow.pendingLargeOpen !== null,
+          documentWindow.pendingLongLineOpen !== null,
+          documentWindow.openFailed !== null ||
+            documentWindow.restoreUnreadable.length > 0,
+        )
+      ) {
+        void collapseWindow();
       }
       // The role ended before this page could hear of it: it ends now, with the
       // tab in, and the window is shown as the core decided.
@@ -2595,8 +2629,12 @@
           windowedReplayLength: () => windowedRef?.replayLength() ?? 0,
           windowedImeState: () => windowedRef?.imeState() ?? null,
           windowedGlobalInfo: () => windowedRef?.globalInfo() ?? null,
-          windowedPointerSelect: (offset: number) =>
-            windowedRef?.pointerSelect(offset) ?? false,
+          windowedFlushed: () => windowedRef?.flushed() ?? Promise.resolve(),
+          windowedIdle: () => windowedRef?.idle() ?? Promise.resolve(true),
+          windowedPointerSelect: (offset: number, anchorOffset?: number) =>
+            windowedRef?.pointerSelect(offset, anchorOffset) ?? false,
+          windowedMarkerClick: (line: number, index: number) =>
+            windowedRef?.markerClick(line, index) ?? false,
           windowedSwapKeepsInput: () =>
             windowedRef?.swapKeepsInputNow() ?? false,
           largeWholeFile: () => largeRef?.largeWholeFile() ?? false,
@@ -2605,6 +2643,9 @@
           setLargeSelectAll: (m: LargeSelectAll) =>
             settingsState.setLargeSelectAll(m),
           windowedTrace: () => windowedRef?.windowedTrace() ?? [],
+          windowedCharAt: (line: number, col: number) =>
+            windowedRef?.charAt(line, col) ?? null,
+          windowedHoldInput: (on: boolean) => windowedRef?.holdInput(on),
           windowedUndo: () => windowedRef?.undo(),
           windowedRedo: () => windowedRef?.redo(),
           windowedSave: () => documentWindow.saveWindowedActive(),
@@ -3281,8 +3322,10 @@
         class="windowed-error-close"
         title={t('common.close')}
         aria-label={t('common.close')}
-        onclick={() => (windowedError = null)}>×</button
+        onclick={() => (windowedError = null)}
       >
+        ×
+      </button>
     </div>
   {/if}
 

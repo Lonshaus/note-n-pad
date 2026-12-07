@@ -136,7 +136,8 @@ export function updateActions(s: {
  *  its swap, and its text joins the queue behind the first. The swap that brings
  *  the window back to the caret does not stop it either: the keys typed while it
  *  runs compose in the old window, and the new one goes in after the commit. Any
- *  other swap running, or a queue being replayed, does stop it. */
+ *  other swap running, or a queue being replayed, does stop it, except while
+ *  the replay waits for the core to answer a bracket key. */
 export function captureStartAllowed(s: {
   capturing: boolean;
   locked: boolean;
@@ -151,15 +152,18 @@ export function captureStartAllowed(s: {
   outside: boolean;
   /** A Select All waits to run, which takes no new input. */
   selectAllPending: boolean;
+  /** The drain waits for the core to answer a bracket key. A composition that
+   *  starts then is captured, and its text keeps its place behind the key. */
+  bracketPending: boolean;
 }): boolean {
   return (
     !s.selectAllPending &&
     !s.capturing &&
     !s.locked &&
-    !s.draining &&
+    (!s.draining || s.bracketPending) &&
     s.holds === 0 &&
     s.wanted &&
-    (s.replaySwap || (!s.swapping && s.outside))
+    (s.replaySwap || (!s.swapping && s.outside) || s.bracketPending)
   );
 }
 /** What the focus-out timer does when it fires for a capture: 'end' ends it,

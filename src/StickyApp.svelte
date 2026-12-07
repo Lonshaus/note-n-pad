@@ -5,7 +5,7 @@
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { getCurrentWindow } from '@tauri-apps/api/window';
-  import { save } from '@tauri-apps/plugin-dialog';
+  import { open, save } from '@tauri-apps/plugin-dialog';
   import EditorShell from './lib/editor/EditorShell.svelte';
   import ConfirmModal, { isModalOpen } from './lib/ConfirmModal.svelte';
   import { popupClosesOnEscape } from './lib/util/popupEscape';
@@ -294,10 +294,19 @@
   // below. Stickies have no search at all (no Find, no Find and Replace) but do
   // have Go to Line.
   let editorView: EditorView | null = null;
+  // A sticky has no tabs: the core decides which window takes the picked files.
+  async function pickAndOpen(): Promise<void> {
+    const selected = await open({ multiple: true, directory: false });
+    if (selected === null) {
+      return;
+    }
+    const paths = Array.isArray(selected) ? selected : [selected];
+    await invoke('open_files_from_sticky', { paths });
+  }
   // Menu accelerators arrive from the Rust menu as a string payload. Save routes
-  // to the sticky's save-and-convert flow and Go to Line opens CodeMirror's box.
-  // New Tab, Open, Find and Find and Replace never reach an enabled sticky
-  // menu item, so they are ignored here.
+  // to the sticky's save-and-convert flow, Open picks files for new document
+  // windows and Go to Line opens CodeMirror's box. New Tab, Find and Find and
+  // Replace never reach an enabled sticky menu item, so they are ignored here.
   function runMenuAction(action: string): void {
     // The find field keeps its own undo history.
     if (
@@ -347,6 +356,9 @@
     switch (action) {
       case 'save':
         void saveAndConvert();
+        break;
+      case 'open':
+        void pickAndOpen();
         break;
       case 'goto-line':
         if (editorView !== null) {
@@ -618,10 +630,11 @@
             class="pin-item"
             class:current={pinMode === 'top'}
             onclick={() => applyPin('top')}
-            ><span class="marquee" use:marquee={t('sticky.pin.alwaysOnTop')}
-              ><span>{t('sticky.pin.alwaysOnTop')}</span></span
-            ></button
           >
+            <span class="marquee" use:marquee={t('sticky.pin.alwaysOnTop')}>
+              <span>{t('sticky.pin.alwaysOnTop')}</span>
+            </span>
+          </button>
           {#if pinMenuHasApps(isLite())}
             <div class="pin-sep"></div>
             <div class="pin-heading">{t('sticky.pin.toApp')}</div>
@@ -630,10 +643,11 @@
                 class="pin-item"
                 class:current={pinMode === 'app' && pinApp === app.id}
                 onclick={() => applyPin('app', app.id)}
-                ><span class="marquee" use:marquee={app.name}
-                  ><span>{app.name}</span></span
-                ></button
               >
+                <span class="marquee" use:marquee={app.name}>
+                  <span>{app.name}</span>
+                </span>
+              </button>
             {/each}
           {/if}
           <div class="pin-sep"></div>
@@ -641,10 +655,11 @@
             class="pin-item"
             class:current={pinMode === 'none'}
             onclick={() => applyPin('none')}
-            ><span class="marquee" use:marquee={t('sticky.pin.unpin')}
-              ><span>{t('sticky.pin.unpin')}</span></span
-            ></button
           >
+            <span class="marquee" use:marquee={t('sticky.pin.unpin')}>
+              <span>{t('sticky.pin.unpin')}</span>
+            </span>
+          </button>
         </div>
       {/if}
     </span>

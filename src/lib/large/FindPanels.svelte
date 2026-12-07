@@ -134,11 +134,11 @@
         onpaste={(e) => void fieldPaste(e, e.currentTarget, pasteEnv)}
         {...TEXT_FIELD_ATTRS}
       />
-      <button class="cm-button" onclick={onsearch}
-        ><span class="marquee" use:marquee={t('large.search.label')}
-          ><span>{t('large.search.label')}</span></span
-        ></button
-      >
+      <button class="cm-button" onclick={onsearch}>
+        <span class="marquee" use:marquee={t('large.search.label')}>
+          <span>{t('large.search.label')}</span>
+        </span>
+      </button>
       <label>
         <input type="checkbox" bind:checked={caseSensitive} />
         {t('large.search.case')}
@@ -157,16 +157,16 @@
           onpaste={(e) => void fieldPaste(e, e.currentTarget, pasteEnv)}
           {...TEXT_FIELD_ATTRS}
         />
-        <button class="cm-button" onclick={onreplace}
-          ><span class="marquee" use:marquee={t('cm.replace')}
-            ><span>{t('cm.replace')}</span></span
-          ></button
-        >
-        <button class="cm-button" onclick={onreplaceall}
-          ><span class="marquee" use:marquee={t('cm.replaceAll')}
-            ><span>{t('cm.replaceAll')}</span></span
-          ></button
-        >
+        <button class="cm-button" onclick={onreplace}>
+          <span class="marquee" use:marquee={t('cm.replace')}>
+            <span>{t('cm.replace')}</span>
+          </span>
+        </button>
+        <button class="cm-button" onclick={onreplaceall}>
+          <span class="marquee" use:marquee={t('cm.replaceAll')}>
+            <span>{t('cm.replaceAll')}</span>
+          </span>
+        </button>
       </div>
     {/if}
     {#if status !== ''}
@@ -186,12 +186,15 @@
             <span
               class="rprev marquee"
               use:marquee={r.preview + resultQuery + resultCase}
-              ><span
-                >{#each matchSegments(r.preview, resultQuery, resultCase) as seg, j (j)}{#if seg.hit}<mark
-                      class="rhit">{seg.text}</mark
-                    >{:else}{seg.text}{/if}{/each}</span
-              ></span
             >
+              <span>
+                {#each matchSegments(r.preview, resultQuery, resultCase) as seg, j (j)}{#if seg.hit}<mark
+                      class="rhit"
+                    >
+                      {seg.text}
+                    </mark>{:else}{seg.text}{/if}{/each}
+              </span>
+            </span>
           </button>
         {/each}
       </div>
@@ -200,8 +203,10 @@
       name="close"
       title={t('common.close')}
       aria-label={t('common.close')}
-      onclick={onclose}>×</button
+      onclick={onclose}
     >
+      ×
+    </button>
   </div>
 {/if}
 

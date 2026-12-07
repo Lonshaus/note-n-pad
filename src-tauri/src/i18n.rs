@@ -207,6 +207,7 @@ pub enum Key {
   CtxDelete,
   CtxSaveAsDoc,
   CtxCloseTab,
+  CtxCopyPath,
   // Fatal startup message shown in a native message box on Windows when the
   // WebView2 Runtime is absent (see `webview2_runtime`). No webview can exist at
   // point, so this is the only text the user will ever see.
@@ -2349,6 +2350,23 @@ fn strings(key: Key) -> [&'static str; 15] {
       "ปิดแท็บ",
       "Đóng thẻ",
     ],
+    Key::CtxCopyPath => [
+      "複製路徑",
+      "复制路径",
+      "パスをコピー",
+      "Copy Path",
+      "Копировать путь",
+      "Copiar ruta",
+      "Copiar caminho",
+      "Pfad kopieren",
+      "Copier le chemin",
+      "경로 복사",
+      "Kopiuj ścieżkę",
+      "Yolu Kopyala",
+      "Copia percorso",
+      "คัดลอกพาธ",
+      "Sao chép đường dẫn",
+    ],
     Key::WebView2MissingTitle => [
       "缺少 WebView2 執行環境",
       "缺少 WebView2 运行时",
@@ -2453,9 +2471,14 @@ fn show_in_file_browser_strings() -> [&'static str; 15] {
   }
 }
 
-/// Translate `key` into `locale`. Exhaustive over `Locale`, so adding a language
-/// forces every call site to account for it.
+/// Translate `key` into `locale`, using the name variant's text when it has one.
 pub fn tr(locale: Locale, key: Key) -> &'static str {
+  crate::name_variant::lookup(crate::name_variant::global(), locale, key)
+}
+
+/// The built-in text of `key` in `locale`. Exhaustive over `Locale`, so adding a
+/// language forces every call site to account for it.
+pub fn base_text(locale: Locale, key: Key) -> &'static str {
   let s = strings(key);
   let idx = match locale {
     Locale::ZhTw => 0,
@@ -2623,6 +2646,8 @@ mod tests {
         "選択したファイルを開く"
       );
       assert_eq!(tr(Locale::En, Key::CtxOpenSelected), "Open Selected Files");
+      assert_eq!(tr(Locale::ZhTw, Key::CtxCopyPath), "複製路徑");
+      assert_eq!(tr(Locale::En, Key::CtxCopyPath), "Copy Path");
     }
     // Predefined menu-item labels passed into Tauri's PredefinedMenuItem.
     assert_eq!(tr(Locale::ZhTw, Key::Undo), "復原");

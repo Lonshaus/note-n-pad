@@ -1,16 +1,20 @@
 // Copyright © 2026 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
-
+/// <reference types="node" />
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { Annotation, EditorState, Transaction } from '@codemirror/state';
+import { indentLess, indentMore, indentSelection } from '@codemirror/commands';
 import {
   applyBreaks,
   byteLength,
   byteToChar,
+  byteToCharAt,
   charToByte,
   COALESCE_MS,
   decideNewGroup,
   detectBreakStyle,
+  editorIdle,
   dropSwapSelect,
   fullyVisibleLineSpan,
   fillBreaks,
@@ -24,15 +28,21 @@ import {
   mirrorRefused,
   mirrorStep,
   nextWindow,
+  quietAfterFrames,
   rejectDuringSwap,
+  reindentFilter,
   replaceBreaks,
   scanBreaks,
+  SCAN_CHUNK,
+  scanWork,
   selectionFilters,
   swapTarget,
   SWAP_THRESHOLD_LINES,
+  utf8Width,
   MARGIN_LINES,
   WINDOW_LINES,
   type ByteEdit,
+  type HoleSpan,
   type GlobalFilterDeps,
   type RawChange,
   type SelectionFilterDeps,
@@ -2044,5 +2054,589 @@ describe('mirrorRefused', () => {
     expect(
       mirrorRefused([edit('a'), edit('y'.repeat(MIRROR_LINE_MAX + 1))]),
     ).toBe(true);
+  });
+});
+
+/** The scan as it was before chunking: one `byteLength` call per character. */
+function refScan(
+  doc: string,
+  breaks: readonly string[],
+  byteOffset: number,
+  holes: readonly HoleSpan[] | undefined,
+): number | 'crlf' | 'hole' {
+  if (byteOffset <= 0) {
+    return 0;
+  }
+  let bytes = 0;
+  let chars = 0;
+  let k = 0;
+  let h = 0;
+  for (const ch of doc) {
+    if (bytes >= byteOffset) {
+      break;
+    }
+    let width: number;
+    while (holes !== undefined && (holes[h]?.from ?? chars) < chars) {
+      h += 1;
+    }
+    const hole = holes?.[h];
+    if (hole !== undefined && hole.from === chars) {
+      width = hole.bytes;
+      h += 1;
+      if (bytes + width > byteOffset) {
+        return 'hole';
+      }
+    } else if (ch === '\n') {
+      width = (breaks[k] ?? '\n').length;
+      k += 1;
+      if (width === 2 && bytes + 1 === byteOffset) {
+        return 'crlf';
+      }
+    } else {
+      width = byteLength(ch);
+    }
+    bytes += width;
+    chars += ch.length;
+  }
+  return chars;
+}
+
+interface ScanDoc {
+  doc: string;
+  breaks: string[];
+  holes: HoleSpan[];
+  /** Bytes before each UTF-16 index, and the total at the end. */
+  startBytes: number[];
+  /** Byte offsets worth probing: around every break and hole. */
+  edges: number[];
+}
+
+function genScanDoc(
+  rand: () => number,
+  len: number,
+  opts: {
+    breakProb: number;
+    breakGap: number;
+    holeProb: number;
+    holeCap: number;
+  },
+): ScanDoc {
+  const parts: string[] = [];
+  const breaks: string[] = [];
+  const holes: HoleSpan[] = [];
+  const seps = ['\n', '\r\n', '\r'];
+  let units = 0;
+  let lastBreak = -opts.breakGap;
+  while (units < len) {
+    const x = rand();
+    if (units - lastBreak >= opts.breakGap && rand() < opts.breakProb) {
+      parts.push('\n');
+      breaks.push(seps[Math.floor(rand() * 3)] as string);
+      lastBreak = units;
+      units += 1;
+    } else if (holes.length < opts.holeCap && rand() < opts.holeProb) {
+      holes.push({ from: units, bytes: 1 + Math.floor(rand() * 40) });
+      parts.push('\ufffc');
+      units += 1;
+    } else if (x < 0.6) {
+      parts.push('a');
+      units += 1;
+    } else if (x < 0.7) {
+      parts.push('\u00e9');
+      units += 1;
+    } else if (x < 0.8) {
+      parts.push('\u65e5');
+      units += 1;
+    } else if (x < 0.88) {
+      parts.push('\u{1f600}');
+      units += 2;
+    } else if (x < 0.92) {
+      parts.push('\ufffc');
+      units += 1;
+    } else if (x < 0.96) {
+      parts.push('\ud800');
+      units += 1;
+    } else {
+      parts.push('\udc00');
+      units += 1;
+    }
+  }
+  const doc = parts.join('');
+  const startBytes: number[] = [];
+  const edges: number[] = [];
+  let bytes = 0;
+  let k = 0;
+  let h = 0;
+  let i = 0;
+  for (const ch of doc) {
+    startBytes[i] = bytes;
+    if (ch.length === 2) {
+      startBytes[i + 1] = bytes;
+    }
+    const hole = holes[h];
+    let width: number;
+    if (hole !== undefined && hole.from === i) {
+      width = hole.bytes;
+      h += 1;
+      edges.push(bytes, bytes + width);
+    } else if (ch === '\n') {
+      width = (breaks[k] ?? '\n').length;
+      k += 1;
+      edges.push(bytes, bytes + width);
+    } else {
+      width = byteLength(ch);
+    }
+    bytes += width;
+    i += ch.length;
+  }
+  startBytes[i] = bytes;
+  return { doc, breaks, holes, startBytes, edges };
+}
+
+function scanOffsets(
+  rand: () => number,
+  d: ScanDoc,
+  max: number,
+  fixed: number[],
+): number[] {
+  const total = d.startBytes[d.doc.length] as number;
+  const out = [0, total, total + 1, ...fixed];
+  while (out.length < max) {
+    if (d.edges.length > 0 && rand() < 0.5) {
+      const e = d.edges[Math.floor(rand() * d.edges.length)] as number;
+      out.push(e + Math.floor(rand() * 3) - 1);
+    } else {
+      out.push(Math.floor(rand() * (total + 1)));
+    }
+  }
+  return out.slice(0, max);
+}
+
+function expectScan(d: ScanDoc, offset: number): void {
+  expect(
+    byteToCharAt(d.doc, d.breaks, offset, d.holes),
+    `offset ${offset}`,
+  ).toBe(refScan(d.doc, d.breaks, offset, d.holes));
+}
+
+describe('byteToCharAt against the per-character scan (random)', () => {
+  it('matches on small documents', { timeout: 60_000 }, () => {
+    const rand = rng(20261129);
+    for (let n = 0; n < 300; n += 1) {
+      const d = genScanDoc(rand, Math.floor(rand() * 2001), {
+        breakProb: rand() * 0.5,
+        breakGap: 0,
+        holeProb: rand() * 0.2,
+        holeCap: Infinity,
+      });
+      for (const offset of scanOffsets(rand, d, 48, [])) {
+        expectScan(d, offset);
+      }
+    }
+  });
+
+  for (let n = 0; n < 6; n += 1) {
+    it(`matches on large document ${n}`, { timeout: 60_000 }, () => {
+      const rand = rng(77001 + n);
+      const d = genScanDoc(rand, 140_000 + Math.floor(rand() * 60_001), {
+        breakProb: 0.01,
+        breakGap: 2000,
+        holeProb: 0.0003,
+        holeCap: 8,
+      });
+      const fixed: number[] = [];
+      for (let m = 1; m * SCAN_CHUNK < d.doc.length; m += 1) {
+        const b = d.startBytes[m * SCAN_CHUNK] as number;
+        fixed.push(b - 1, b, b + 1);
+      }
+      for (const offset of scanOffsets(rand, d, 32, fixed)) {
+        expectScan(d, offset);
+      }
+    });
+  }
+});
+
+describe('byteToCharAt at chunk boundaries', () => {
+  it('counts a surrogate pair that straddles the chunk end as 4 bytes', () => {
+    const doc = `${'a'.repeat(SCAN_CHUNK - 1)}\u{1f600}${'b'.repeat(10)}`;
+    expect(byteToCharAt(doc, [], SCAN_CHUNK + 2)).toBe(SCAN_CHUNK + 1);
+    expect(byteToCharAt(doc, [], SCAN_CHUNK + 3)).toBe(SCAN_CHUNK + 1);
+    expect(byteToCharAt(doc, [], SCAN_CHUNK + 4)).toBe(SCAN_CHUNK + 2);
+    expect(byteToCharAt(doc, [], SCAN_CHUNK + 12)).toBe(SCAN_CHUNK + 10);
+  });
+
+  it('finds the inside of a CRLF whose LF ends a chunk', () => {
+    const doc = `${'a'.repeat(SCAN_CHUNK - 1)}\n${'b'.repeat(20)}`;
+    const breaks = ['\r\n'];
+    expect(byteToCharAt(doc, breaks, SCAN_CHUNK)).toBe('crlf');
+    expect(byteToCharAt(doc, breaks, SCAN_CHUNK + 1)).toBe(SCAN_CHUNK);
+    expect(byteToCharAt(doc, breaks, SCAN_CHUNK + 5)).toBe(SCAN_CHUNK + 4);
+    for (let o = SCAN_CHUNK - 2; o < SCAN_CHUNK + 8; o += 1) {
+      expect(byteToCharAt(doc, breaks, o)).toBe(
+        refScan(doc, breaks, o, undefined),
+      );
+    }
+  });
+
+  it(
+    'finds the inside of a hole at the first or last unit of a chunk',
+    { timeout: 60_000 },
+    () => {
+      const doc = 'a'.repeat(3 * SCAN_CHUNK);
+      const at = [
+        SCAN_CHUNK - 1,
+        SCAN_CHUNK,
+        2 * SCAN_CHUNK - 1,
+        2 * SCAN_CHUNK,
+      ];
+      const holes: HoleSpan[] = at.map((from, i) => ({
+        from,
+        bytes: 10 * (i + 1),
+      }));
+      const placed = doc
+        .split('')
+        .map((c, i) => (at.includes(i) ? '\ufffc' : c))
+        .join('');
+      let before = 0;
+      for (const hole of holes) {
+        const start = hole.from + before;
+        expect(byteToCharAt(placed, [], start + 1, holes)).toBe('hole');
+        expect(byteToCharAt(placed, [], start + hole.bytes - 1, holes)).toBe(
+          'hole',
+        );
+        expect(byteToCharAt(placed, [], start + hole.bytes, holes)).toBe(
+          hole.from + 1,
+        );
+        for (let o = start - 1; o <= start + hole.bytes + 1; o += 1) {
+          expect(byteToCharAt(placed, [], o, holes)).toBe(
+            refScan(placed, [], o, holes),
+          );
+        }
+        before += hole.bytes - 1;
+      }
+    },
+  );
+
+  it('maps an offset equal to the byte end of a chunk', () => {
+    expect(byteToCharAt('a'.repeat(2 * SCAN_CHUNK), [], SCAN_CHUNK)).toBe(
+      SCAN_CHUNK,
+    );
+    expect(byteToCharAt('a'.repeat(2 * SCAN_CHUNK), [], SCAN_CHUNK + 1)).toBe(
+      SCAN_CHUNK + 1,
+    );
+    const wide = '\u65e5'.repeat(2 * SCAN_CHUNK);
+    expect(byteToCharAt(wide, [], 3 * SCAN_CHUNK)).toBe(SCAN_CHUNK);
+    expect(byteToCharAt(wide, [], 3 * SCAN_CHUNK + 3)).toBe(SCAN_CHUNK + 1);
+  });
+});
+
+describe('utf8Width', () => {
+  it('gives the UTF-8 length at each size boundary', () => {
+    expect(utf8Width(0x7f)).toBe(1);
+    expect(utf8Width(0x80)).toBe(2);
+    expect(utf8Width(0x7ff)).toBe(2);
+    expect(utf8Width(0x800)).toBe(3);
+    expect(utf8Width(0xffff)).toBe(3);
+    expect(utf8Width(0x10000)).toBe(4);
+    expect(utf8Width(0xd800)).toBe(3);
+    expect(utf8Width(0xdfff)).toBe(3);
+  });
+});
+
+describe('byteToCharAt work bound', () => {
+  it('walks at most one chunk of a long line', () => {
+    const line = 'a'.repeat(1_048_576);
+    scanWork.steps = 0;
+    expect(byteToCharAt(line, [], 1_048_576 - 5)).toBe(1_048_576 - 5);
+    expect(scanWork.steps).toBeLessThanOrEqual(SCAN_CHUNK);
+  });
+});
+
+describe('reindentFilter', () => {
+  interface FixtureRow {
+    name: string;
+    lines: string[];
+    resultAnchor: { line: number; col: number };
+    resultHead: { line: number; col: number };
+  }
+  const row = (name: string): FixtureRow => {
+    const rows = JSON.parse(
+      readFileSync(
+        new URL('./__fixtures__/cm-reindent.json', import.meta.url),
+        'utf8',
+      ),
+    ) as FixtureRow[];
+    const found = rows.find((r) => r.name === name);
+    if (found === undefined) {
+      throw new Error(`no fixture row ${name}`);
+    }
+    return found;
+  };
+  const DOC = '  abc\n  def';
+  const stateWith = (startLine: number, doc = DOC): EditorState =>
+    EditorState.create({
+      doc,
+      selection: { anchor: 4 },
+      extensions: reindentFilter(() => startLine),
+    });
+  // The transaction a command dispatches, with the filters applied.
+  const dispatched = (
+    state: EditorState,
+    command: (target: {
+      state: EditorState;
+      dispatch: (tr: Transaction) => void;
+    }) => boolean,
+  ): Transaction | null => {
+    let out: Transaction | null = null;
+    command({
+      state,
+      dispatch: (tr) => {
+        out = tr;
+      },
+    });
+    return out;
+  };
+
+  it('drops the change of Re-indent while the window starts above line 0', () => {
+    for (const startLine of [1, 500, 99_999]) {
+      const tr = dispatched(stateWith(startLine), indentSelection);
+      expect(tr, `${startLine}`).not.toBeNull();
+      expect(tr?.docChanged, `${startLine}`).toBe(false);
+      expect(tr?.state.doc.toString(), `${startLine}`).toBe(DOC);
+      expect(tr?.state.selection.main.head, `${startLine}`).toBe(4);
+    }
+  });
+
+  it('passes Indent, Outdent and typed text', () => {
+    const state = stateWith(500, '  abc');
+    expect(dispatched(state, indentMore)?.docChanged).toBe(true);
+    expect(dispatched(state, indentLess)?.docChanged).toBe(true);
+    expect(
+      state.update({
+        changes: { from: 5, insert: 'X' },
+        userEvent: 'input.type',
+      }).docChanged,
+    ).toBe(true);
+  });
+
+  it('passes Re-indent when the window starts the file, with the fixture result', () => {
+    const want = row('spaces: a caret after the run');
+    const state = EditorState.create({
+      doc: '  abc\ndef',
+      selection: { anchor: 4 },
+      extensions: reindentFilter(() => 0),
+    });
+    const tr = dispatched(state, indentSelection);
+    expect(tr?.docChanged).toBe(true);
+    expect(tr?.state.doc.toJSON()).toEqual(want.lines);
+    const head = tr?.state.selection.main.head;
+    expect(head).toBe(want.resultHead.col);
+    expect(tr?.state.selection.main.anchor).toBe(want.resultAnchor.col);
+  });
+
+  it('reads the start line when the transaction runs', () => {
+    let startLine = 0;
+    const state = EditorState.create({
+      doc: DOC,
+      selection: { anchor: 4 },
+      extensions: reindentFilter(() => startLine),
+    });
+    expect(dispatched(state, indentSelection)?.docChanged).toBe(true);
+    startLine = 3;
+    expect(dispatched(state, indentSelection)?.docChanged).toBe(false);
+  });
+
+  describe('with the global filters', () => {
+    const LARGE: LineSelection = {
+      anchor: { line: 0, col: 0 },
+      head: { line: 5000, col: 0 },
+    };
+    // The editor registers the Re-indent filter before the global filters.
+    const build = (reindentFirst: boolean) => {
+      const keys: string[] = [];
+      const e = 'chord';
+      const globals = globalFilters<string>({
+        swapping: () => false,
+        locked: () => false,
+        holds: () => 0,
+        capturing: () => false,
+        pendingIme: () => false,
+        late: () => false,
+        replayPending: () => false,
+        draining: () => false,
+        keyActive: () => false,
+        keydown: () => e,
+        globalSel: () => LARGE,
+        outside: () => true,
+        exempt: () => false,
+        captureMark: () => false,
+        chord: () => true,
+        bound: () => true,
+        defer: (run) => run(),
+        queueText: () => {},
+        queueKey: (key) => keys.push(key),
+      });
+      const filter = reindentFilter(() => 500);
+      const state = EditorState.create({
+        doc: DOC,
+        selection: { anchor: 4 },
+        extensions: reindentFirst ? [filter, globals] : [globals, filter],
+      });
+      return { state, keys };
+    };
+
+    it('queues the key once for Re-indent on a window line 1 with whitespace', () => {
+      const { state, keys } = build(true);
+      const tr = dispatched(state, indentSelection);
+      expect(tr?.docChanged).toBe(false);
+      expect(keys).toEqual(['chord']);
+    });
+
+    it('would lose the key with the filters registered the other way round', () => {
+      const { state, keys } = build(false);
+      dispatched(state, indentSelection);
+      expect(keys).toEqual([]);
+    });
+  });
+});
+describe('editorIdle', () => {
+  const clear = {
+    settled: true,
+    swapInFlight: false,
+    pendingApplies: 0,
+    budgetTimerArmed: false,
+    lateOpen: false,
+    keptArmed: false,
+    shadowActive: false,
+    globalOpRunning: false,
+    draining: false,
+    holds: 0,
+    quiet: true,
+  };
+  it('is true for the all-clear state', () => {
+    expect(editorIdle(clear)).toBe(true);
+  });
+  it.each([
+    ['settled', { settled: false }],
+    ['quiet', { quiet: false }],
+    ['swapInFlight', { swapInFlight: true }],
+    ['pendingApplies', { pendingApplies: 1 }],
+    ['budgetTimerArmed', { budgetTimerArmed: true }],
+    ['lateOpen', { lateOpen: true }],
+    ['keptArmed', { keptArmed: true }],
+    ['shadowActive', { shadowActive: true }],
+    ['globalOpRunning', { globalOpRunning: true }],
+    ['draining', { draining: true }],
+    ['holds', { holds: 1 }],
+  ])('is false when only %s is set', (_name, change) => {
+    expect(editorIdle({ ...clear, ...change })).toBe(false);
+  });
+});
+describe('quietAfterFrames', () => {
+  // Runs queued frames and tasks by hand, in the order they were asked for.
+  function rig(capMs = 1000) {
+    const frames: (() => void)[] = [];
+    const tasks: { cb: () => void; ms: number }[] = [];
+    const calls: string[] = [];
+    let activity = 0;
+    const result: { value?: boolean } = {};
+    const promise = quietAfterFrames({
+      frame: (cb) => frames.push(cb),
+      task: (cb, ms) => tasks.push({ cb, ms }),
+      activity: () => activity,
+      capMs,
+    }).then((v) => {
+      calls.push('resolved');
+      result.value = v;
+    });
+    return {
+      promise,
+      result,
+      calls,
+      bump: () => (activity += 1),
+      frame: () => {
+        calls.push('frame');
+        frames.shift()?.();
+      },
+      trailing: () => {
+        calls.push('task');
+        const i = tasks.findIndex((t) => t.ms === 0);
+        if (i >= 0) {
+          tasks.splice(i, 1)[0]?.cb();
+        }
+      },
+      cap: () => {
+        calls.push('cap');
+        const i = tasks.findIndex((t) => t.ms === capMs);
+        tasks.splice(i, 1)[0]?.cb();
+      },
+    };
+  }
+  it('is true with no activity', async () => {
+    const r = rig();
+    r.frame();
+    r.frame();
+    r.trailing();
+    await r.promise;
+    expect(r.result.value).toBe(true);
+  });
+  it('is false with a bump during the first frame', async () => {
+    const r = rig();
+    r.bump();
+    r.frame();
+    r.frame();
+    r.trailing();
+    await r.promise;
+    expect(r.result.value).toBe(false);
+  });
+  it('is false with a bump during the second frame', async () => {
+    const r = rig();
+    r.frame();
+    r.bump();
+    r.frame();
+    r.trailing();
+    await r.promise;
+    expect(r.result.value).toBe(false);
+  });
+  it('is false with a bump in the trailing task', async () => {
+    const r = rig();
+    r.frame();
+    r.frame();
+    r.bump();
+    r.trailing();
+    await r.promise;
+    expect(r.result.value).toBe(false);
+  });
+  it('resolves at the cap when no frame fires', async () => {
+    const r = rig();
+    r.cap();
+    await r.promise;
+    expect(r.result.value).toBe(true);
+  });
+  it('is false at the cap when activity came before it', async () => {
+    const r = rig();
+    r.bump();
+    r.cap();
+    await r.promise;
+    expect(r.result.value).toBe(false);
+  });
+  it('queues the trailing task only after the second frame', async () => {
+    const r = rig();
+    r.frame();
+    r.trailing();
+    await Promise.resolve();
+    expect(r.result.value).toBeUndefined();
+  });
+  it('resolves only after the second frame and the trailing task', async () => {
+    const r = rig();
+    r.frame();
+    await Promise.resolve();
+    expect(r.result.value).toBeUndefined();
+    r.frame();
+    await Promise.resolve();
+    expect(r.result.value).toBeUndefined();
+    r.trailing();
+    await r.promise;
+    expect(r.calls).toEqual(['frame', 'frame', 'task', 'resolved']);
   });
 });

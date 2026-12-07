@@ -137,7 +137,12 @@ export interface ResolveDeps {
 export interface ResolveOptions {
   /** The read of external text has run for `PASTE_SLOW_MS`. */
   onSlow?: () => void;
+  /** What a read cut off by the focus leaving gives: nothing, or a paste of
+   *  the clipboard that the core reads itself. */
+  onFocusLeft?: 'none' | 'system';
 }
+/** The core answered that this window is not the key window. */
+const NOT_KEY = Symbol('not-key');
 /** What the clipboard holds for a paste made at `mark`. 'web' may read the
  *  text of another app in the page, 'core' leaves that to the core. */
 export async function resolveClip(
@@ -235,9 +240,11 @@ async function readExternal(
   let stopInput: (() => void) | undefined;
   let stopRevoke: (() => void) | undefined;
   let cancelWait: (() => void) | undefined;
+  const focusLeft: Resolved =
+    options.onFocusLeft === 'system' ? { kind: 'system' } : { kind: 'none' };
   try {
     if (!deps.focusStill()) {
-      return { kind: 'none' };
+      return focusLeft;
     }
     const revoked = new Promise<null>((resolve) => {
       stopRevoke = deps.onGateRevoked((revokedToken) => {
@@ -264,7 +271,14 @@ async function readExternal(
             () => null,
           );
     const text = await Promise.race([read, revoked]);
+    if (text === NOT_KEY) {
+      return gate.open ? focusLeft : { kind: 'none' };
+    }
     if (text === null || text === '' || !gate.open) {
+      // Off macOS the page's own read is all there is to go by.
+      if (deps.platform !== 'macos' && gate.open && !deps.focusStill()) {
+        return focusLeft;
+      }
       return { kind: 'none' };
     }
     // The core takes the gate away only now: text read after it ran out or was
@@ -285,12 +299,15 @@ async function systemText(
   token: number,
   gate: GateState,
   setCancel: (cancel: () => void) => void,
-): Promise<string | null> {
+): Promise<string | null | typeof NOT_KEY> {
   const found = await deps
     .readSystemText(token)
     .catch((): SystemTextRead => ({ kind: 'other' }));
   if (found.kind === 'text') {
     return found.text;
+  }
+  if (found.kind === 'not_key') {
+    return NOT_KEY;
   }
   if (found.kind !== 'other' || !gate.open) {
     return null;
@@ -302,7 +319,7 @@ async function redispatched(
   deps: ResolveDeps,
   gate: GateState,
   setCancel: (cancel: () => void) => void,
-): Promise<string | null> {
+): Promise<string | null | typeof NOT_KEY> {
   const wait = deps.waiter.expect(gate);
   setCancel(wait.cancel);
   let sent: 'send' | 'not-key' | 'not-handled';
@@ -310,6 +327,9 @@ async function redispatched(
     sent = await deps.redispatchPaste();
   } catch {
     return null;
+  }
+  if (sent === 'not-key') {
+    return NOT_KEY;
   }
   return sent === 'send' ? wait.text : null;
 }

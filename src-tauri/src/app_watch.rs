@@ -345,7 +345,7 @@ mod x11 {
     use gio::prelude::*;
     gio::AppInfo::all()
       .into_iter()
-      .filter_map(|info| info.downcast::<gio::DesktopAppInfo>().ok())
+      .filter_map(|info| info.downcast::<gio_unix::DesktopAppInfo>().ok())
       .map(|info| {
         let desktop_id = info.id().map(|id| id.to_string()).map(|id| {
           id.strip_suffix(".desktop")

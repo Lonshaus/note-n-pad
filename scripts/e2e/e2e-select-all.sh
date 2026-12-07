@@ -71,9 +71,6 @@ wipe_test_docs() {
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
 
-auto() {
-  node scripts/auto.mjs "$1"
-}
 doc_label() {
   auto '{"id":3,"cmd":"list_windows"}' | jq -r '.data[]|select(.label|startswith("doc-"))|.label' | head -1
 }
@@ -91,9 +88,11 @@ launch() {
   local edition="${1:-}"
   e2e_require_clean_slate
   if [ -n "$edition" ]; then
-    NOTENPAD_EDITION="$edition" NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-select-all.log" 2>&1 &
+    NOTENPAD_EDITION="$edition" NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-select-all.log" 2>&1 7>&- 8<&- &
+    auto_ensure
   else
-    NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-select-all.log" 2>&1 &
+    NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-select-all.log" 2>&1 7>&- 8<&- &
+    auto_ensure
   fi
   e2e_report_port_holders
   local tries=0
@@ -114,6 +113,9 @@ launch() {
   sleep 4
 }
 quit_app() {
+  if ! e2e_app_running && _e2e_owned_ports_free; then
+    return 0
+  fi
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
   local tries=0
   while e2e_app_running; do
@@ -238,21 +240,7 @@ mkdir -p "$WORK"
 N_LINES=2400000
 END_LINE=$((N_LINES - 1))
 END_COL=47
-python3 - <<PYEOF
-n = $N_LINES
-with open('$WORK/lines.log', 'w', newline='') as f:
-    buf = []
-    first = True
-    for i in range(1, n + 1):
-        buf.append(f'{i:010d} ' + 'x' * 36)
-        if len(buf) == 20000 or i == n:
-            # A line break goes before every batch but the first, so none follows the last line.
-            if not first:
-                f.write('\n')
-            f.write('\n'.join(buf))
-            first = False
-            buf = []
-PYEOF
+e2e_lines_fixture "$WORK/lines.log" "$N_LINES"
 echo "lines.log bytes: $(file_size "$WORK/lines.log")"
 check "lines.log has no final line break" "$(tail -c 1 "$WORK/lines.log")" "x"
 printf 'seed\n' >"$WORK/seed.txt"
@@ -289,6 +277,7 @@ restore_state() {
     fi
   fi
   quit_app
+  auto_stop
   # Fallback: the app is dead now, so patch settings.json directly in case the
   # app-side restore above never reached a live automation port.
   if [ -f "$APPDIR/settings.json" ]; then
@@ -418,8 +407,11 @@ echo "=== 5. a Select All waits for an edit still on its way to the core ==="
 LAST_LINE=$N_LINES
 evl "$DL" "__auto.windowedGoto($LAST_LINE)" >/dev/null
 # The Q of item 4 sits at the end of the file, so the last line ends in x and Q.
-e2e_wait_eval "$DL" "String(__auto.getContent().endsWith('$(printf '%010d' "$N_LINES") ' + 'x'.repeat(36) + 'Q') && __auto.windowedInfo().windowStartLine > $((N_LINES - 4000)))" "true"
+# Item 4 left the window and the caret there already, so only the caret at the
+# line's start shows the Go To has landed.
+e2e_wait_eval "$DL" "String(__auto.getContent().endsWith('$(printf '%010d' "$N_LINES") ' + 'x'.repeat(36) + 'Q') && __auto.windowedInfo().windowStartLine > $((N_LINES - 4000)) && ((s) => s.anchor.line === $END_LINE && s.anchor.col === 0 && s.head.line === $END_LINE && s.head.col === 0)(__auto.windowedGlobalSel()))" "true"
 evl "$DL" "__t.focus();__t.key('End')" >/dev/null
+e2e_wait_eval "$DL" "JSON.stringify(__auto.windowedGlobalSel().head)" "{\"line\":$END_LINE,\"col\":$((END_COL + 1))}"
 sleep 1
 B5=$(e2e_read "$DL" "$(js_total)")
 evl "$DL" "__auto.holdWindowedResults(true)" >/dev/null

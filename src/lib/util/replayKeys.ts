@@ -17,7 +17,6 @@ import {
   cursorLineEnd,
   cursorLineStart,
   cursorLineUp,
-  cursorMatchingBracket,
   cursorPageDown,
   deleteCharBackward,
   deleteCharForward,
@@ -33,7 +32,6 @@ import {
   selectLineEnd,
   selectLineStart,
   selectLineUp,
-  selectMatchingBracket,
   transposeChars,
 } from '@codemirror/commands';
 import {
@@ -133,7 +131,8 @@ export function needsCaret(kind: ReplayItemKind): boolean {
  *  'undo' runs an undo or redo (the hold it takes resumes the drain), 'swap'
  *  stops so the window is brought to the selection, 'wait' stops until
  *  something that holds the queue ends (a swap, an undo, an open composition's
- *  slot), 'done' ends the drain with the queue empty. */
+ *  slot, or an open composition no capture covers when the head is an undo or
+ *  a redo), 'done' ends the drain with the queue empty. */
 export function drainStep(s: {
   swapping: boolean;
   holds: number;
@@ -142,12 +141,18 @@ export function drainStep(s: {
   headMapping: boolean;
   /** The window holds the selection the caret items act on. */
   ready: boolean;
+  /** A composition no capture covers is open in the window. */
+  composing: boolean;
+  /** The view was left where it is on purpose (an operation that keeps the
+   *  scroll ran, or a key that does nothing was dropped): with nothing queued
+   *  the drain ends without a swap back to the selection. */
+  keptScroll?: boolean | undefined;
 }): 'run' | 'select' | 'map' | 'undo' | 'swap' | 'wait' | 'done' {
   if (s.swapping || s.holds > 0) {
     return 'wait';
   }
   if (s.head === null) {
-    return s.ready ? 'done' : 'swap';
+    return s.ready || s.keptScroll === true ? 'done' : 'swap';
   }
   if (s.head === 'slot') {
     return 'wait';
@@ -156,9 +161,47 @@ export function drainStep(s: {
     return s.headMapping ? 'map' : 'select';
   }
   if (s.head === 'undo' || s.head === 'redo') {
-    return 'undo';
+    return s.composing ? 'wait' : 'undo';
   }
   return s.ready ? 'run' : 'swap';
+}
+/** Whether the view is still to be left where it is after the drain's `step`:
+ *  a dropped Re-indent key sets it unless an earlier step still owes the
+ *  selection a reveal (`revealOwed`), a wait keeps it, any other step clears
+ *  it. */
+export function keptScrollAfter(
+  step: string,
+  isReindentKey: boolean,
+  kept: boolean,
+  revealOwed = false,
+): boolean {
+  if (step === 'wait') {
+    return kept;
+  }
+  return step === 'drop' && isReindentKey && !revealOwed;
+}
+/** Whether a composition the window holds (one no capture covers) is open and
+ *  not given up. */
+export function composingInWindow(s: {
+  started: boolean;
+  capturing: boolean;
+  givenUp: boolean;
+}): boolean {
+  return s.started && !s.capturing && !s.givenUp;
+}
+/** What `runUndo` does with an undo or redo asked for: 'queue' it behind the
+ *  queued input or the open composition, 'front' puts the undo key being
+ *  replayed back at the head of the queue while a composition is open, 'run' it
+ *  now. */
+export function undoStart(s: {
+  replayingKey: boolean;
+  queued: boolean;
+  composing: boolean;
+}): 'queue' | 'front' | 'run' {
+  if (!s.replayingKey && (s.queued || s.composing)) {
+    return 'queue';
+  }
+  return s.replayingKey && s.composing ? 'front' : 'run';
 }
 /** How `resumeReplay` carries on: 'swap' back to the selection when the head
  *  needs the caret (or nothing is left and the selection is outside the
@@ -277,8 +320,6 @@ export const EDGE_COMMANDS: ReadonlySet<Command> = new Set<Command>([
   transposeChars,
   indentLess,
   indentMore,
-  cursorMatchingBracket,
-  selectMatchingBracket,
 ]);
 /** The commands that move to a line edge. A caret drawn at such an edge on a
  *  line with a part not loaded is where the real caret is not, so these are
@@ -579,6 +620,46 @@ export function blockedWhilePending(s: {
     !s.replayDispatch &&
     !s.replayingKey
   );
+}
+/** What a Go to Bracket or Select to Bracket keydown does: 'leave' it to
+ *  CodeMirror, 'drop' it (the editor takes no input now), 'queue' it for the
+ *  replay or 'apply' the window's answer at once. */
+export type BracketKeyAction = 'leave' | 'drop' | 'queue' | 'apply';
+/** How a keydown whose first command is a bracket move is handled. `gate`
+ *  says what the window answers (see `gateBracket`), asked only when the key
+ *  is applied or queued by it. */
+export function bracketKeyAction(s: {
+  /** The key's first class is a bracket move. */
+  bracket: boolean;
+  /** Focus is in another element than the editor. */
+  focusElsewhere: boolean;
+  /** The key is an input method key. */
+  imeKey: boolean;
+  /** A composition is open in the view, which ignores keys then. */
+  composing: boolean;
+  editorFocused: boolean;
+  /** The replay takes the editor's input (see `replayWanted`). */
+  wanted: boolean;
+  /** See `keyGuardPasses`. */
+  guard: boolean;
+  frozen: boolean;
+  /** The view does not show the core's content as it is now. */
+  unshown: boolean;
+  gate: () => 'found' | 'none' | 'core';
+}): BracketKeyAction {
+  if (
+    !s.bracket ||
+    s.focusElsewhere ||
+    s.imeKey ||
+    s.composing ||
+    !(s.editorFocused || s.wanted)
+  ) {
+    return 'leave';
+  }
+  if (!s.guard || s.frozen) {
+    return 'drop';
+  }
+  return s.wanted || s.unshown || s.gate() === 'core' ? 'queue' : 'apply';
 }
 /** What a keydown does while the replay may be wanted. */
 export type KeyAction =

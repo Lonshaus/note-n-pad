@@ -65,6 +65,10 @@ export class ReplayQueue<T extends { kind: string }> {
       this.reserve(item);
     }
   }
+  /** Puts an undo or redo item before the head (no clip reservation). */
+  insertFirst(item: T): void {
+    this.list.unshift(item);
+  }
   /** Adds a pointer selection; one directly behind another replaces it. */
   enqueueSelect(item: T): void {
     pushSelect(this.list, item);

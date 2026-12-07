@@ -5,6 +5,7 @@
   import { onMount, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { devTrace } from '../dev/devTrace';
+  import type { WindowedCharProbe } from '../dev/auto';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import {
     Annotation,
@@ -14,6 +15,7 @@
     Prec,
     Text,
     Transaction,
+    ChangeSet,
     type Extension,
     type RangeSet,
     type TransactionSpec,
@@ -67,6 +69,8 @@
     mirrorRefused,
     mirrorStep,
     nextWindow,
+    quietAfterFrames,
+    reindentFilter,
     scanBreaks,
     selectionFilters,
     type ByteEdit,
@@ -74,6 +78,7 @@
     WINDOW_LINES,
     MARGIN_LINES,
     swapTarget,
+    editorIdle,
   } from '../util/windowedEdit';
   import {
     clipboardBlocked,
@@ -84,10 +89,12 @@
     isImeKey,
     isModifierKey,
     isNativeSelectAll,
+    placedGlobal,
     queuedSelectEnds,
     replayKind,
     replayReady,
     replaceRoute,
+    sameSelection,
     selectAllTarget,
     selectionAfterChange,
     selectionAfterSwap,
@@ -103,13 +110,16 @@
   } from '../util/windowSelection';
   import {
     blockedWhilePending,
+    bracketKeyAction,
     chordReplaysAtEdge,
     commandChain,
+    composingInWindow,
     copiedRange,
     coreKeyBindings,
     decideKey,
     inputWhileSelectAll,
     isSelectAllKey,
+    keptScrollAfter,
     keyGuardPasses,
     matchesBinding,
     parkedUndoKey,
@@ -120,6 +130,7 @@
     resumeAction,
     settledState,
     swapEndAction,
+    undoStart,
     type AltGrTable,
     type KeyLayers,
     type ReplayState,
@@ -143,7 +154,9 @@
     type ImeCapture,
   } from '../util/imeCapture';
   import {
+    afterBracketAnswer,
     afterShadowStop,
+    bracketOf,
     dequeueStep,
     docEdgeSelect,
     globalItemAction,
@@ -151,10 +164,12 @@
     globalStartAction,
     groupDecision,
     inputOutside as inputOutsideOf,
+    isReindentChain,
     joinAfterStep,
     keepsInput,
     needsEndPos,
     opText,
+    reindentKey,
     shadowStep,
     trackOf,
     trackReason,
@@ -183,6 +198,7 @@
     clickScrollSpan,
     cutLines,
     docPos,
+    firstLineStart,
     forcedMoves,
     hiddenAt,
     hiddenEnds,
@@ -194,9 +210,11 @@
     keptRequest,
     keptSchedule,
     lineLength,
+    linePieces,
     livePos,
     mapKeptRequests,
     markerRead,
+    PLACEHOLDER,
     placeOffset,
     placedHoles,
     pointerMoves,
@@ -205,10 +223,14 @@
     readForOf,
     readRequest,
     recordedCommand,
+    reindentNeedsCore,
     replaceTarget,
     runKeptList,
     runsRecordedCommand,
     setHoles,
+    setReadFor,
+    spliceLineHoles,
+    viewSelection,
     windowHoles,
     type BudgetPhase,
     type GotoTarget,
@@ -233,6 +255,25 @@
     type AnchorEvent,
     type HeldEvent,
   } from './lineAnchor';
+  import {
+    bracketScrollRange,
+    bracketSel,
+    bracketTransaction,
+    gateBracket,
+    heldSelection,
+    liveRecord,
+    partnerCheckAction,
+    partnerShown,
+    readyWithPartner,
+    recordsAfterSet,
+    recordsCarriedTo,
+    retryTarget,
+    viewPos,
+    type BracketFocus,
+    type BracketGate,
+    type BracketHit,
+    type PartnerOwed,
+  } from './bracketScan';
   import { formatFileSize } from '../util/format';
   import { createSelectAllGate } from '../util/selectAllGate';
   import { lastLinewiseCopy, rememberCopy } from '../util/linewiseCopy';
@@ -257,6 +298,7 @@
   import { readCspNonce } from '../util/cspNonce';
   import type { OnApplied } from '../util/windowedApplied';
   import {
+    parkBracket,
     parkGlobalOp,
     parkWindowedRead,
     parkWindowedResult,
@@ -479,6 +521,9 @@
   let lastLive: LineSelection = globalSel;
   let windowStartOffset = 0;
   let windowEndOffset = 0;
+  // The window ends the file: its last byte is the file's. Else its document
+  // ends with an empty stand-in line for the next line of the file.
+  let windowEndsFile = false;
   // The byte before the window is a lone `\r`, and the byte after it a `\n`: the
   // window's two edges, where an edit can join a lone `\r` to a `\n` that the
   // window does not hold. Set by every read of a window; see `junctionRewrites`.
@@ -509,6 +554,14 @@
   let queuingHolds = 0;
   // Counts every edit and undo, so a find can tell the content moved under it.
   let editSeq = 0;
+  // What the last bracket move with a partner left, each tied to the selection
+  // it set and to the edit count it was made at (see `recordsAfterSet`): the
+  // partner a window read must load and show, and the partner the next read
+  // focuses on.
+  let partnerOwed: PartnerOwed | null = null;
+  let bracketFocus: BracketFocus | null = null;
+  // The install epoch whose budget check still scrolls to the partner.
+  let partnerBudget: number | null = null;
   // True while a programmatic window swap replaces the document, so the update
   // listener does not mistake the replacement for a user edit, and the scroll
   // handler ignores the scroll-position changes the swap causes.
@@ -557,10 +610,14 @@
   let windowInstalls = 0;
   let applyCalls = 0;
   let globalCalls = 0;
+  let bracketCalls = 0;
   let prevComposing = false;
   // Applies queued or running, for the exits that must not leave with one in
   // flight.
   let pendingApplies = 0;
+  // DEV/automation: bumped wherever follow-on work starts, for `idle`.
+  let activity = 0;
+  const IDLE_FRAME_CAP_MS = 1000;
 
   const wrapCompartment = new Compartment();
   const themeCompartment = new Compartment();
@@ -871,12 +928,18 @@
         EditorView.scrollMargins.of(() => ({ bottom: findPanelInset() })),
         themeCompartment.of(varEditorTheme(dark)),
         readOnlyCompartment.of(readOnlyExtension(isReadOnly())),
+        // Re-indent's change on a window's first line that is not the file's.
+        // Registered before the global filters, which so still see the
+        // transaction first and queue the chord while input acts outside the
+        // window.
+        reindentFilter(() => windowStartLine),
         // Commands that ignore readOnly (insertTab) could still change the
         // document mid-swap, and the update listener would drop that change.
         // The filters run as: the rejection of what acts outside the window,
         // the late text of a composition, the refusal of a user edit under a
-        // selection too large for one window, the swap's refusal. A
-        // composition captured during the swap back to the caret passes.
+        // selection too large for one window, the swap's refusal, then
+        // Re-indent's filter above. A composition captured during the swap
+        // back to the caret passes.
         globalFilters<KeyboardEvent>({
           swapping: () => swapping,
           locked: () => locked,
@@ -944,6 +1007,7 @@
           },
         }),
         EditorView.updateListener.of((update) => {
+          activity += 1;
           anchorOnUpdate(update);
           if (update.docChanged && keptList.length > 0) {
             keptList = mapKeptRequests(keptList, update.changes);
@@ -1009,10 +1073,11 @@
 
   function liveSelection(state: EditorState): LineSelection {
     const main = state.selection.main;
-    return {
+    const live: LineSelection = {
       anchor: livePos(state, main.anchor),
       head: livePos(state, main.head),
     };
+    return main.undirectional ? { ...live, undirectional: true } : live;
   }
   // The ends a pointer selection or a Select All moves whatever their live
   // position says, because a kept global end is hidden where it is drawn.
@@ -1041,6 +1106,11 @@
   function setGlobalSel(next: LineSelection, tag: string): void {
     const prev = globalSel;
     globalSel = next;
+    ({ partnerOwed, bracketFocus } = recordsAfterSet(
+      { partnerOwed, bracketFocus },
+      next,
+      tag,
+    ));
     if (import.meta.env.DEV) {
       globalSelSeq += 1;
       devTrace(
@@ -1325,20 +1395,31 @@
   // undo bound to that key runs in its place in the queue.
   let replayingKey = false;
   // An undo or redo asked for. It joins the replay queue while input is queued,
-  // a composition is open, a swap runs or the shadow does, so it runs in the
-  // order it was pressed in; otherwise it runs now.
+  // a composition is open (captured, or held by the window until it ends), a
+  // swap runs or the shadow does, so it runs in the order it was pressed in;
+  // otherwise it runs now. The queue holds it until the composition ends.
   function runUndo(dir: 'undo' | 'redo'): void {
     if (locked || frozen) {
       return;
     }
-    if (
-      !replayingKey &&
-      (replayPending || capture !== null || swapping || shadow !== null)
-    ) {
+    const start = undoStart({
+      replayingKey,
+      queued: replayPending || capture !== null || swapping || shadow !== null,
+      composing: composingInWindow({
+        started: view?.compositionStarted === true,
+        capturing: capture !== null,
+        givenUp: compositionGen === releaseGen,
+      }),
+    });
+    if (start === 'queue') {
       queueUndo(dir);
-      return;
+    } else if (start === 'front') {
+      // The undo key being replayed waits in its place.
+      replayQueue.insertFirst({ kind: dir });
+      replayPending = true;
+    } else {
+      runUndoNow(dir);
     }
-    runUndoNow(dir);
   }
   function queueUndo(dir: 'undo' | 'redo'): void {
     replayQueue.enqueue({ kind: dir });
@@ -1691,6 +1772,8 @@
     kind: 'select';
     anchor: SelectEnd;
     head: SelectEnd;
+    // A double-click or triple-click range: a Shift key turns it first.
+    undirectional: boolean;
     // The pass that brings the ends up to date with the core, while one runs.
     mapping: Promise<void> | null;
   }
@@ -1780,6 +1863,8 @@
       startLine: windowStartLine,
       lineCount: base.doc.lines,
       holes: windowHoles(base, windowStartLine),
+      reindentCore: () => reindentNeedsCore(base, windowStartLine),
+      endsFile: windowEndsFile,
     };
   }
   // What the main view's holes say about a global selection.
@@ -2022,6 +2107,7 @@
       kind: 'select',
       anchor: ends.anchor,
       head: ends.head,
+      undirectional: ends.undirectional,
       mapping: null,
     };
     // Without a queued selection the end a click left alone is the global one.
@@ -2146,13 +2232,23 @@
     reloadAsked = null;
     replayPending = false;
     replaySwapActive = false;
+    keptScroll = false;
+    revealOwed = false;
+    partnerOwed = null;
     clearTimeout(replayTimer);
     replayTimer = undefined;
     trimLog();
     wakeShadow();
     notifySettled();
   }
-
+  // The line the window is read around to show the selection: a selection no
+  // window holds, or one with an end the window cannot show, is shown at its
+  // head.
+  function replayTarget(): number {
+    return !coreOp(globalSel, mainHoles())
+      ? windowStartFor(globalSel, totalLines) + MARGIN_LINES
+      : globalSel.head.line;
+  }
   function startReplaySwap(): void {
     devTrace('startReplaySwap');
     replayTimer = undefined;
@@ -2180,11 +2276,7 @@
     }
     // The layout may have changed since the table was last read.
     refreshAltGr();
-    // A selection no window holds, or one with an end the window cannot show,
-    // is shown at its head.
-    const target = !coreOp(globalSel, mainHoles())
-      ? windowStartFor(globalSel, totalLines) + MARGIN_LINES
-      : globalSel.head.line;
+    const target = replayTarget();
     // A key that must read the window around the caret first is judged again
     // once the read is in: it is not asked to read twice.
     const asked = replayQueue.head;
@@ -2219,7 +2311,7 @@
       head.kind !== 'key' ||
       head.handled === true ||
       busy ||
-      !insideWindow(sel, win.startLine, win.lineCount, win.holes)
+      !insideWindow(sel, win.startLine, win.lineCount, win.holes, win.endsFile)
     ) {
       return 'run';
     }
@@ -2258,12 +2350,17 @@
     decision: ReachDecision = mainHeadDecision(v),
   ): boolean {
     const win = windowFor(v.state);
-    return replayReady(
-      globalSel,
-      win.startLine,
-      win.lineCount,
-      win.holes,
-      decision,
+    return readyWithPartner(
+      replayReady(
+        globalSel,
+        win.startLine,
+        win.lineCount,
+        win.holes,
+        decision,
+        win.endsFile,
+      ),
+      partnerOwed,
+      editSeq,
     );
   }
   // Carry on with the queued input once nothing holds it back: swap back to
@@ -2390,33 +2487,91 @@
       }
     }
   }
+  // A Select Line or multi-click selection is shown undirectional only when
+  // the window holds both of its ends.
+  function viewFlag(
+    sel: LineSelection,
+    state: EditorState,
+    startLine: number,
+  ): boolean {
+    return (
+      sel.undirectional === true &&
+      insideWindow(
+        sel,
+        startLine,
+        state.doc.lines,
+        windowHoles(state, startLine),
+      )
+    );
+  }
   // Show the selection the queued input acts at in the view, which may have
   // been moved by a click meanwhile. Set only when it differs, so consecutive
   // vertical moves keep the goal column. Neither the global selection nor the
   // edit bookkeeping sees it.
-  function setViewSelection(v: EditorView, anchor: number, head: number): void {
+  function setViewSelection(
+    v: EditorView,
+    anchor: number,
+    head: number,
+    undirectional = false,
+  ): void {
     const main = v.state.selection.main;
-    if (main.anchor === anchor && main.head === head) {
+    if (
+      main.anchor === anchor &&
+      main.head === head &&
+      main.undirectional === undirectional
+    ) {
       return;
     }
     settingSelection = true;
     try {
-      v.dispatch({ selection: { anchor, head } });
+      v.dispatch({ selection: viewSelection(anchor, head, undirectional) });
     } finally {
       settingSelection = false;
     }
   }
-  // Show the global selection in the view. An end in a part of a line not
-  // loaded is drawn at the nearest edge of its marker, and the live selection
-  // is read back from the view: the global one keeps the hidden end.
-  function alignViewToGlobal(v: EditorView): void {
-    const state = v.state;
+  // The view's positions for the global selection: an end outside the window
+  // sits on its edge, one in a part of a line not loaded at the nearest edge
+  // of its marker.
+  function viewEnds(state: EditorState): { anchor: number; head: number } {
     const live = toLiveSelection(globalSel, {
       startLine: windowStartLine,
       lineCount: state.doc.lines,
       lineLength: (local) => lineLength(state, local),
     });
-    setViewSelection(v, docPos(state, live.anchor), docPos(state, live.head));
+    return {
+      anchor: docPos(state, live.anchor),
+      head: docPos(state, live.head),
+    };
+  }
+  // Show the global selection in the view. The live selection is read back from
+  // the view: the global one keeps the hidden end.
+  function alignViewToGlobal(v: EditorView): void {
+    const ends = viewEnds(v.state);
+    setViewSelection(
+      v,
+      ends.anchor,
+      ends.head,
+      viewFlag(globalSel, v.state, windowStartLine),
+    );
+    lastLive = liveSelection(v.state);
+    heldCaret = null;
+  }
+  // A bracket move whose partner the view has: the selection is set and shown
+  // as CodeMirror's command does, also when the head stays. `replayingKey`
+  // keeps the Select All filters from taking a selection that covers the
+  // rendered range for the browser's select-all. `at` is the partner bracket.
+  function bracketHere(v: EditorView, sel: LineSelection, at: LinePos): void {
+    setGlobalSel(sel, 'bracket');
+    bracketFocus = { at, sel, editSeq };
+    const ends = viewEnds(v.state);
+    replayingKey = true;
+    settingSelection = true;
+    try {
+      v.dispatch(bracketTransaction(ends.anchor, ends.head));
+    } finally {
+      settingSelection = false;
+      replayingKey = false;
+    }
     lastLive = liveSelection(v.state);
     heldCaret = null;
   }
@@ -2435,11 +2590,14 @@
     }
     heldCaret = null;
     if (place.doc !== null) {
-      setViewSelection(v, place.doc.anchor, place.doc.head);
+      setViewSelection(v, place.doc.anchor, place.doc.head, item.undirectional);
       lastLive = liveSelection(v.state);
       setGlobalSel(toGlobalSelection(lastLive, windowStartLine), 'runSelectA');
     } else {
-      setGlobalSel(place.global, 'runSelectB');
+      setGlobalSel(
+        placedGlobal(place.global, item.undirectional),
+        'runSelectB',
+      );
       if (place.onLoadedLines) {
         // An end is hidden: the view draws it at the edge of its marker.
         alignViewToGlobal(v);
@@ -2486,7 +2644,13 @@
     if (item === undefined || capture !== null || shadow !== null) {
       return false;
     }
-    return routeOf(item, globalSel).type !== 'normal';
+    const route = routeOf(item, globalSel);
+    // A bracket key is judged by the selection once an earlier step has shown
+    // it.
+    if (route.type === 'bracket') {
+      return !revealOwed;
+    }
+    return route.type !== 'normal';
   }
   function restoreMainSelection(sel: LineSelection): void {
     setGlobalSel(sel, 'restoreMain');
@@ -2510,6 +2674,13 @@
     lines: [number, number],
   ): Promise<GlobalResult> {
     const ends = { sessionId: owner, anchor: sel.anchor, head: sel.head };
+    if (op === 'reindentFirst') {
+      const r = await invoke<IndentResult>('windowed_reindent_first', {
+        ...ends,
+        newGroup: true,
+      });
+      return { ...r, sel: { anchor: r.anchor, head: r.head } };
+    }
     if (op === 'indent' || op === 'outdent') {
       const r = await invoke<IndentResult>('windowed_indent_range', {
         ...ends,
@@ -2693,6 +2864,8 @@
         { ...pasteEnv, focusStill: editorFocused },
         item.mark,
         via,
+        // A read the focus leaving cuts off goes to the core, in order.
+        { onFocusLeft: 'system' },
       );
     } catch {
       // Nothing is pasted.
@@ -2868,30 +3041,41 @@
     totalLines = res.total_lines;
     totalBytes = res.total_bytes;
     logChange({ edits: res.edits }, false);
+    const seqBefore = editSeq;
     editSeq += 1;
+    if (res.edits.length === 0) {
+      // Nothing changed: the records made before still hold.
+      ({ partnerOwed, bracketFocus } = recordsCarriedTo(
+        { partnerOwed, bracketFocus },
+        seqBefore,
+        editSeq,
+      ));
+    }
     scheduleResultsRefresh();
     setGlobalSel(res.sel, 'globalResult');
     heldCaret = null;
     reportSelection();
   }
-  // Run a global operation behind the edits typed so far. False when it failed
-  // (the editor is locked then) or the editor is gone.
+  // Run a global operation behind the edits typed so far. Its result, or null
+  // when it failed (the editor is locked then) or the editor is gone.
   async function runGlobal(
     call: () => Promise<GlobalResult>,
-  ): Promise<boolean> {
+  ): Promise<GlobalResult | null> {
+    let result = null as GlobalResult | null;
     try {
       await behindApplies(async () => {
         const res = await call();
         if (!gone) {
           applyGlobalResult(res);
+          result = res;
         }
       });
-      return !gone;
+      return gone ? null : result;
     } catch (e) {
       if (!gone) {
         lock(t('editor.locked.write', { detail: String(e) }));
       }
-      return false;
+      return null;
     }
   }
   // The window swap that runs a global operation and shows its result. The
@@ -2904,7 +3088,14 @@
     }
     refreshAltGr();
     replaySwapActive = true;
-    void loadWindow(globalSel.head.line, 'reveal', call);
+    const keep = action.type === 'op' && action.op === 'reindentFirst';
+    keptScroll = keep;
+    void loadWindow(
+      globalSel.head.line,
+      'reveal',
+      call,
+      keep ? { keepScroll: true } : undefined,
+    );
     hadFocusAtSwap = true;
   }
   // The end of the file, asked for only by the keys that need it.
@@ -2958,6 +3149,17 @@
   }
   // Replay swaps in a row that left the selection outside the window.
   let swapStreak = 0;
+  // The view was left where it is on purpose: an operation that keeps the
+  // scroll ran, or a Re-indent key that does nothing was dropped. The drain's
+  // empty queue then ends without a swap back to the selection.
+  let keptScroll = false;
+  // A step of the drain moved the selection and may not have shown it. A
+  // bracket key then waits for the swap that shows it, and a Re-indent key that
+  // does nothing does not keep the view where it is.
+  let revealOwed = false;
+  // The drain waits for the core to answer a bracket key; a composition that
+  // starts meanwhile is captured and keeps its place behind the key.
+  let bracketPending = false;
   // Replay the queue in order once the swap is over. New input keeps being
   // queued until the queue is empty. A swap or an undo that begins meanwhile
   // pauses the drain; its end resumes it. An item that needs the caret finding
@@ -2972,6 +3174,8 @@
     draining = true;
     devTrace(`drainReplay start queue=${replayQueue.length}`);
     let resume = false;
+    // What the drain starts once it has left its loop, besides a global op.
+    let after: 'reveal' | 'swap' | null = null;
     let global: { action: GlobalAction; item: ReplayItem } | null = null;
     try {
       for (;;) {
@@ -2995,11 +3199,26 @@
           holds,
           headMapping: head?.kind === 'select' && head.mapping !== null,
           ready: replayWindowReady(v, decision),
+          composing: composingInWindow({
+            started: v.compositionStarted,
+            capturing: capture !== null,
+            givenUp: compositionGen === releaseGen,
+          }),
           decision,
           totalLines,
           win: mainWindow(),
+          keptScroll,
+          revealOwed,
         });
         joinNextApply = joinAfterStep(joinNextApply, step);
+        keptScroll = keptScrollAfter(
+          step,
+          action.type === 'drop' &&
+            head?.kind === 'key' &&
+            isReindentChain(commandsOf(head), panelOpen(), ownCommands),
+          keptScroll,
+          revealOwed,
+        );
         if (step === 'wait') {
           return;
         }
@@ -3027,6 +3246,7 @@
               toGlobalSelection(shown, windowStartLine),
               'drainClamp',
             );
+            revealOwed = false;
             continue;
           }
           resume = true;
@@ -3093,6 +3313,18 @@
           if (action.type === 'select') {
             await runKeySelect(v, head, action.select);
           }
+          revealOwed = !replayWindowReady(v);
+        } else if (step === 'bracket') {
+          if (action.type === 'bracket') {
+            const next = await runBracket(v, head, action.extend);
+            if (next === 'again') {
+              continue;
+            }
+            if (next !== 'next') {
+              after = next;
+              return;
+            }
+          }
         } else if (step === 'map') {
           if (head.kind === 'select' && head.mapping !== null) {
             await head.mapping;
@@ -3103,6 +3335,7 @@
             await runSelect(v, head);
           }
           trimLog();
+          revealOwed = !replayWindowReady(v);
         } else if (step === 'undo') {
           replayQueue.take();
           const dir =
@@ -3134,10 +3367,135 @@
       notifyFlushWaiters();
       if (global !== null) {
         startGlobalOp(global.action, global.item);
+      } else if (after === 'reveal') {
+        startRevealSwap();
+      } else if (after === 'swap') {
+        startReplaySwap();
       } else if (resume) {
         resumeReplay();
       }
     }
+  }
+  // A bracket key at the queue's head, in the main view: the partner is looked
+  // for in the view, or in the core when the window does not hold the text the
+  // scan needs. 'next' carries on with the queue, 'again' judges the head
+  // again, 'reveal' leaves the loop for the swap that reads the window around
+  // the partner, 'swap' for the swap back to the selection (a composition is
+  // captured, and the shadow replays the queue meanwhile).
+  async function runBracket(
+    v: EditorView,
+    head: ReplayItem,
+    extend: boolean,
+  ): Promise<'next' | 'again' | 'reveal' | 'swap'> {
+    if (capture !== null) {
+      return 'swap';
+    }
+    if (replayWindowReady(v)) {
+      alignViewToGlobal(v);
+    }
+    const gate = gateBracket(
+      v.state,
+      windowStartLine,
+      globalSel,
+      windowStartLine === 0,
+      windowEndsFile,
+    );
+    let partner: BracketHit | null = gate.type === 'found' ? gate : null;
+    if (gate.type === 'core') {
+      const seq = editSeq;
+      const asked = heldSelection(globalSel).head;
+      bracketPending = true;
+      try {
+        await applyChain;
+        if (locked || view !== v) {
+          return 'again';
+        }
+        bracketCalls += 1;
+        partner = await invoke<BracketHit | null>('windowed_bracket', {
+          sessionId,
+          head: asked,
+        });
+        if (import.meta.env.DEV) {
+          const parked = parkBracket();
+          if (parked !== null) {
+            await parked;
+          }
+        }
+      } catch (e) {
+        if (!gone) {
+          lock(t('editor.locked.read', { detail: String(e) }));
+        }
+        return 'again';
+      } finally {
+        bracketPending = false;
+      }
+      if (
+        locked ||
+        view !== v ||
+        editSeq !== seq ||
+        replayQueue.head !== head
+      ) {
+        return 'again';
+      }
+    }
+    const capturing = capture !== null;
+    const act = afterBracketAnswer({
+      partner: partner !== null,
+      held:
+        partner !== null &&
+        viewPos(v.state, windowStartLine, windowEndsFile, partner.head) !==
+          null &&
+        partnerShown(v.state, windowStartLine, windowEndsFile, partner.at),
+      capturing,
+      slotAtHead: replayQueue.items[1]?.kind === 'slot',
+    });
+    takeItem(head);
+    if (partner === null) {
+      // No partner: the view stays where it is.
+      keptScroll = !capturing;
+    } else {
+      const sel = bracketSel(globalSel, extend, partner.head);
+      partnerOwed = null;
+      if (act === 'here') {
+        bracketHere(v, sel, partner.at);
+        if (!replayWindowReady(v)) {
+          // The drain swaps back to the selection: that read shows the partner.
+          partnerOwed = { at: partner.at, sel, editSeq, retried: false };
+        }
+      } else {
+        setGlobalSel(sel, 'bracket');
+        heldCaret = null;
+        bracketFocus = { at: partner.at, sel, editSeq };
+        partnerOwed = { at: partner.at, sel, editSeq, retried: false };
+      }
+    }
+    if (act === 'reveal') {
+      return 'reveal';
+    }
+    return act === 'captureSwap' ? 'swap' : 'next';
+  }
+  // The read of the window around the selection a bracket move left, which
+  // shows its head: the swap of a global operation without the operation.
+  function startRevealSwap(): void {
+    const action = replayStartAction({
+      gone: view === undefined,
+      locked,
+      swapping,
+      capturing: capture !== null,
+      composing: view?.composing === true,
+      holds,
+    });
+    if (action === 'drop') {
+      dropReplay();
+      return;
+    }
+    if (action === 'wait') {
+      return;
+    }
+    refreshAltGr();
+    replaySwapActive = true;
+    void loadWindow(replayTarget(), 'reveal');
+    hadFocusAtSwap = true;
   }
   function queueHasSelect(): boolean {
     return replayQueue.some((item) => item.kind === 'select');
@@ -3154,6 +3512,8 @@
     view: EditorView;
     host: HTMLElement;
     g: Geometry;
+    // Its window ends the file (see `windowEndsFile`).
+    endsFile: boolean;
     // Its own global selection and the live one it was last reconciled with.
     sel: LineSelection;
     live: LineSelection;
@@ -3226,6 +3586,7 @@
           }),
         ),
         cmPhraseExtension(),
+        reindentFilter(() => shadow?.g.startLine ?? 0),
         gutterExtension(showLineNumbers, () => shadow?.g.startLine ?? 0),
         wordWrap ? EditorView.lineWrapping : [],
         varEditorTheme(dark),
@@ -3257,6 +3618,7 @@
       prevLoneCr: res.prev_lone_cr,
       nextIsLf: res.next_is_lf,
     };
+    sh.endsFile = res.end_offset === res.total_bytes;
     totalLines = res.total_lines;
     totalBytes = res.total_bytes;
     const doc = docOf(res.text);
@@ -3281,10 +3643,11 @@
     try {
       sh.view.setState(
         fresh.update({
-          selection: {
-            anchor: docPos(fresh, swapped.live.anchor),
-            head: docPos(fresh, swapped.live.head),
-          },
+          selection: viewSelection(
+            docPos(fresh, swapped.live.anchor),
+            docPos(fresh, swapped.live.head),
+            viewFlag(swapped.global, fresh, res.start_line),
+          ),
         }).state,
       );
     } finally {
@@ -3327,6 +3690,7 @@
         prevLoneCr: res.prev_lone_cr,
         nextIsLf: res.next_is_lf,
       },
+      endsFile: false,
       sel: globalSel,
       live: globalSel,
       silent: false,
@@ -3538,6 +3902,7 @@
         sh.view,
         docPos(state, live.anchor),
         docPos(state, live.head),
+        viewFlag(sh.sel, state, sh.g.startLine),
       );
     } finally {
       sh.silent = false;
@@ -3557,19 +3922,82 @@
     if (place.doc !== null) {
       sh.silent = true;
       try {
-        setViewSelection(sh.view, place.doc.anchor, place.doc.head);
+        setViewSelection(
+          sh.view,
+          place.doc.anchor,
+          place.doc.head,
+          item.undirectional,
+        );
       } finally {
         sh.silent = false;
       }
       sh.live = liveSelection(sh.view.state);
       sh.sel = toGlobalSelection(sh.live, sh.g.startLine);
     } else {
-      sh.sel = place.global;
+      sh.sel = placedGlobal(place.global, item.undirectional);
       if (place.onLoadedLines) {
         // An end is hidden: the shadow draws it at the edge of its marker.
         alignShadow(sh);
       }
     }
+  }
+  // A bracket key at the queue's head, in the shadow: the partner is looked
+  // for in the shadow's window, or in the core when it does not hold the text
+  // the scan needs. Nothing is scrolled: the window the swap installs shows the
+  // selection. False when the shadow or the editor is gone.
+  async function shadowBracket(
+    sh: Shadow,
+    head: ReplayItem,
+    extend: boolean,
+  ): Promise<boolean> {
+    const gate = gateBracket(
+      sh.view.state,
+      sh.g.startLine,
+      sh.sel,
+      sh.g.startLine === 0,
+      sh.endsFile,
+    );
+    let partner: BracketHit | null = gate.type === 'found' ? gate : null;
+    if (gate.type === 'core') {
+      const asked = heldSelection(sh.sel).head;
+      await applyChain;
+      if (locked || shadow !== sh) {
+        return false;
+      }
+      try {
+        bracketCalls += 1;
+        partner = await invoke<BracketHit | null>('windowed_bracket', {
+          sessionId,
+          head: asked,
+        });
+        if (import.meta.env.DEV) {
+          const parked = parkBracket();
+          if (parked !== null) {
+            await parked;
+          }
+        }
+      } catch (e) {
+        lock(t('editor.locked.read', { detail: String(e) }));
+        return false;
+      }
+      if (locked || shadow !== sh) {
+        return false;
+      }
+    }
+    takeItem(head);
+    if (partner !== null) {
+      sh.sel = bracketSel(sh.sel, extend, partner.head);
+      // The shadow's end sets this selection as the global one, keeping both.
+      bracketFocus = { at: partner.at, sel: sh.sel, editSeq };
+      partnerOwed = { at: partner.at, sel: sh.sel, editSeq, retried: false };
+      if (
+        viewPos(sh.view.state, sh.g.startLine, sh.endsFile, partner.head) !==
+        null
+      ) {
+        alignShadow(sh);
+      }
+    }
+    return true;
   }
   // A queued item that works on a selection too large for a window, which the
   // shadow cannot run: the read loop does.
@@ -3586,7 +4014,7 @@
       return true;
     }
     const call = callFor(stop.action, stop.item);
-    return call !== null && (await runGlobal(call));
+    return call !== null && (await runGlobal(call)) !== null;
   }
   // Replay the queue into the core through the shadow, up to the slot of an
   // open composition. The selection it reached becomes the global one. Stops at
@@ -3609,6 +4037,8 @@
           startLine: sh.g.startLine,
           lineCount: sh.view.state.doc.lines,
           holes: windowHoles(sh.view.state, sh.g.startLine),
+          reindentCore: () => reindentNeedsCore(sh.view.state, sh.g.startLine),
+          endsFile: sh.endsFile,
         };
         // The shadow has no swap or hold of its own to wait for.
         let decision = headDecision(
@@ -3637,6 +4067,7 @@
               win.lineCount,
               win.holes,
               decision,
+              win.endsFile,
             ),
           decision,
           totalLines,
@@ -3679,6 +4110,13 @@
             const out = globalSelectAction(action.select, sh.sel, end);
             sh.sel = out.sel;
             takeSelectOutcome(head, out);
+          }
+        } else if (step === 'bracket') {
+          if (
+            action.type === 'bracket' &&
+            !(await shadowBracket(sh, head, action.extend))
+          ) {
+            return null;
           }
         } else if (step === 'map') {
           if (head.kind === 'select' && head.mapping !== null) {
@@ -3913,8 +4351,83 @@
         own: ownCommands,
         totalLines,
         win: mainWindow(),
+        sel: globalSel,
       }) !== undefined
     );
+  }
+  // Whether the key is a Re-indent the view must not run: the replay runs it on
+  // the file's first line or drops it, wherever the window is. The view's own
+  // command dispatches nothing when it has nothing to change, so the key would
+  // be lost outside the window.
+  function reindentKeyQueued(e: KeyboardEvent): boolean {
+    if (!keyGuardPasses(replayState())) {
+      return false;
+    }
+    return reindentKey({
+      commands: commandChain(keyLayers(), e, platform.os),
+      panelOpen: panelOpen(),
+      own: ownCommands,
+      sel: globalSel,
+      win: mainWindow(),
+    });
+  }
+  // A Go to Bracket or Select to Bracket key, taken before CodeMirror's command
+  // runs on the window, which would look for the partner in the window alone.
+  // The window's answer is applied at once; a key behind queued input, with the
+  // view not showing the core as it is, or that only the core can answer, is
+  // queued. True when the key was taken.
+  function bracketKeydown(e: KeyboardEvent): boolean {
+    const v = view;
+    if (v === undefined) {
+      return false;
+    }
+    const bracket = bracketOf(
+      commandChain(keyLayers(), e, platform.os),
+      panelOpen(),
+      ownCommands,
+    );
+    const st = replayState();
+    let answer: BracketGate | undefined;
+    const gate = (): BracketGate => {
+      answer ??= gateBracket(
+        v.state,
+        windowStartLine,
+        globalSel,
+        windowStartLine === 0,
+        windowEndsFile,
+      );
+      return answer;
+    };
+    const action = bracketKeyAction({
+      bracket: bracket !== undefined,
+      focusElsewhere: st.focusElsewhere,
+      imeKey: isImeKey(e),
+      composing: v.compositionStarted,
+      editorFocused: v.hasFocus,
+      wanted: replayStateWanted(st),
+      guard: keyGuardPasses(st),
+      frozen,
+      unshown: unshownFrom !== null,
+      gate: () => gate().type,
+    });
+    if (action === 'leave' || bracket === undefined) {
+      return false;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    if (action === 'queue') {
+      queueReplay({ kind: 'key', event: e });
+    } else if (action === 'apply') {
+      const found = gate();
+      if (found.type === 'found') {
+        bracketHere(
+          v,
+          bracketSel(globalSel, bracket.extend, found.head),
+          found.at,
+        );
+      }
+    }
+    return true;
   }
   // Judge a delete key at a caret next to a part of a line not loaded, before
   // it runs: one that would reach the hidden part first reads the window around
@@ -3942,6 +4455,7 @@
           win.startLine,
           win.lineCount,
           win.holes,
+          win.endsFile,
         ),
         imeKey: isImeKey(e),
         composing: v.compositionStarted,
@@ -4065,10 +4579,14 @@
     }
     // A move to the start or end of the file whose target is outside the
     // window goes through the replay, which moves the selection in the file.
-    if (docEdgeKeyOutside(e)) {
+    // So does a Re-indent that is not the view's to run.
+    if (docEdgeKeyOutside(e) || reindentKeyQueued(e)) {
       e.preventDefault();
       e.stopPropagation();
       queueReplay({ kind: 'key', event: e });
+      return;
+    }
+    if (bracketKeydown(e)) {
       return;
     }
     if (reachKeydown(e)) {
@@ -4127,6 +4645,7 @@
         wanted: replayWanted(),
         outside: inputOutside(v.state),
         selectAllPending: selectAllGate.pending(),
+        bracketPending,
       })
     ) {
       return;
@@ -4202,6 +4721,7 @@
     }
     capture = null;
     captureStart = null;
+    activity += 1;
     lateUntil = Date.now() + LATE_MS;
     // The lost compositionend: CodeMirror stops composing on it.
     if (mode.synthesizeEnd && v !== undefined) {
@@ -4246,8 +4766,9 @@
     // commits one and starts the next): swap back to the caret after the run.
     // A swap or the shadow still running carries on with the queue. With the
     // window already on the caret the queue goes in now, so the next
-    // composition of the run is typed after it as plain input.
-    if (swapping || shadow !== null) {
+    // composition of the run is typed after it as plain input. A drain that
+    // waits for the core's answer to a bracket key carries on itself.
+    if (swapping || shadow !== null || bracketPending) {
       return;
     }
     if (replayQueue.length > 0 && v !== undefined && inputOutside(v.state)) {
@@ -4299,6 +4820,7 @@
         // A composition begun since runs the list at its own end.
         if (compositionGen === gen) {
           scheduleKept(0, true);
+          resumeReplay();
         }
       }, COMPOSITION_END_TIMEOUT_MS);
     }
@@ -4442,6 +4964,11 @@
     // The read is a click on a marker: the line, what to show of it, and
     // whether that is the part before the hole.
     click?: { line: number; entry: KeepEntry; fromEnd: boolean };
+    // The operation leaves the view where it is: the window read after it is
+    // the one already shown, and the screen keeps its top line.
+    keepScroll?: true;
+    // The partner bracket the install's frame scrolls to the centre.
+    partner?: LinePos;
   }
   // The lines on screen, `[first, end)` as global lines; null without a view.
   function screenLines(): [number, number] | null {
@@ -4470,9 +4997,14 @@
     } else if (mode === 'reload' && opts?.budget !== undefined) {
       readMode = 'budget';
     }
+    const focus = liveRecord(bracketFocus, editSeq);
     return readRequest({
       mode: readMode,
       range: w,
+      focusAt:
+        focus !== null && sameSelection(focus.sel, globalSel)
+          ? focus.at
+          : undefined,
       screen: screenLines(),
       // The core's line content moved under the view if it does not show it.
       keepAllowed: unshownFrom === null && opts?.noKeep !== true,
@@ -4483,6 +5015,95 @@
       click: opts?.click,
     });
   }
+  // The window as it is, with a core Re-indent's change shown in place: only
+  // the first line's leading whitespace goes, every other line keeps what it
+  // shows. `selBefore` is the global selection before the operation. False
+  // when the window has to be read again.
+  async function showReindentInPlace(
+    res: GlobalResult,
+    selBefore: LineSelection,
+  ): Promise<boolean> {
+    const v = view;
+    if (v === undefined) {
+      return false;
+    }
+    const edit = res.edits[0];
+    if (
+      res.edits.length > 1 ||
+      (edit !== undefined && (edit.start !== 0 || edit.text !== ''))
+    ) {
+      return false;
+    }
+    const w = edit?.end ?? 0;
+    // The window's text is unchanged: its selection stays the one it was read
+    // for, or becomes the one the operation leaves.
+    if (edit === undefined || windowStartLine > 0) {
+      windowStartOffset -= w;
+      windowEndOffset -= w;
+      if (sameSelection(readForOf(v.state), selBefore)) {
+        v.dispatch({ effects: setReadFor(res.sel) });
+      }
+      return true;
+    }
+    if (placedHoles(v.state).every((h) => h.line > 0)) {
+      const g = mainGeometry();
+      let landed: number;
+      applyingRemote = true;
+      try {
+        landed = mirrorEdits(v, g, res.edits);
+      } finally {
+        applyingRemote = false;
+      }
+      takeMainGeometry(g);
+      return landed === 1;
+    }
+    // The first line has a hole: it is read alone, from where the text that
+    // was shown after the whitespace begins.
+    const seq = editSeq;
+    let read: WindowRead;
+    try {
+      read = await invoke<WindowRead>('windowed_read', {
+        sessionId,
+        startLine: 0,
+        endLine: 1,
+        keep: [{ line: 0, start: firstLineStart(linePieces(v.state, 0), w) }],
+        view: screenLines(),
+      });
+    } catch (e) {
+      lock(t('editor.locked.read', { detail: String(e) }));
+      return false;
+    }
+    if (capture !== null || locked || view !== v || editSeq !== seq) {
+      return false;
+    }
+    const line = v.state.doc.line(1);
+    const changes = ChangeSet.of(
+      { from: 0, to: line.to, insert: read.text.replace(/(\r\n|\r|\n)$/, '') },
+      v.state.doc.length,
+    );
+    applyingRemote = true;
+    try {
+      v.dispatch({
+        changes,
+        effects: setHoles(
+          spliceLineHoles(
+            holesOf(v.state),
+            changes,
+            0,
+            read.holes,
+            markerLabel,
+          ),
+        ),
+      });
+    } finally {
+      applyingRemote = false;
+    }
+    const docAfter = v.state.doc.toString();
+    windowEndOffset =
+      windowStartOffset +
+      charToByte(docAfter, breaks, docAfter.length, holeSpans(v.state));
+    return true;
+  }
   // `op`, a global operation, runs behind the edits typed so far before the
   // window is read, and the window is then the one around the head of the
   // selection it leaves.
@@ -4492,6 +5113,7 @@
     op?: () => Promise<GlobalResult>,
     opts?: LoadOpts,
   ): Promise<void> {
+    activity += 1;
     // The swap back to the caret starts with a composition open: the editor
     // stays open to it and the queue drains in a shadow meanwhile.
     if (
@@ -4540,6 +5162,12 @@
     try {
       let res: WindowRead;
       let readFor: LineSelection | null = null;
+      let anchor: { globalLine: number; pixelWithin: number } | null = null;
+      let fresh: EditorState;
+      // The partner bracket the install's frame scrolls to the centre: the one
+      // a budget re-read is given, or the one the check below marks.
+      let scrollTo: LinePos | null = opts?.partner ?? null;
+      let marked = false;
       for (;;) {
         // Every in-flight apply must land before the read, or the read returns
         // stale bytes/lines that would desync the swapped-in window.
@@ -4551,13 +5179,38 @@
         if (pendingOp !== undefined) {
           const call = pendingOp;
           pendingOp = undefined;
-          if (!(await runGlobal(call))) {
+          const unshownBefore = unshownFrom;
+          const selBefore = globalSel;
+          const done = await runGlobal(call);
+          if (done === null) {
             endSwap();
             return;
           }
           globalRan = true;
+          if (
+            opts?.keepScroll === true &&
+            capture === null &&
+            unshownBefore === null &&
+            !locked &&
+            view !== undefined
+          ) {
+            if (await showReindentInPlace(done, selBefore)) {
+              unshownFrom = null;
+              trimLog();
+              alignViewToGlobal(view);
+              endSwap();
+              reportSelection();
+              return;
+            }
+            if (locked || view === undefined) {
+              endSwap();
+              return;
+            }
+          }
           w = nextWindow(
-            globalSel.head.line,
+            opts?.keepScroll === true
+              ? windowStartLine + MARGIN_LINES
+              : globalSel.head.line,
             totalLines,
             WINDOW_LINES,
             MARGIN_LINES,
@@ -4587,63 +5240,117 @@
           endSwap();
           return;
         }
-        if (capture === null) {
-          break;
-        }
-        // A composition runs in the old window: the queue drains in a shadow
-        // while it does, and the new window goes in once it is over. If
-        // anything changed the core since the read, read again. A whole-file
-        // operation the shadow stopped at runs here, and the window is read
-        // again around the selection it leaves.
-        const stop = await runShadow(res, readFor);
-        await applyChain;
-        if (locked || view === undefined) {
-          endSwap();
-          return;
-        }
-        if (stop !== null) {
-          if (!(await runStop(stop))) {
+        if (capture !== null) {
+          // A composition runs in the old window: the queue drains in a shadow
+          // while it does, and the new window goes in once it is over. If
+          // anything changed the core since the read, read again. A whole-file
+          // operation the shadow stopped at runs here, and the window is read
+          // again around the selection it leaves.
+          const stop = await runShadow(res, readFor);
+          await applyChain;
+          if (locked || view === undefined) {
             endSwap();
             return;
           }
-          // A copy changes neither the file nor the selection.
-          globalRan = globalRan || stop.action.type !== 'clipCopy';
-          if (afterShadowStop(stop.action) === 'reread') {
-            w = nextWindow(
-              globalSel.head.line,
-              totalLines,
-              WINDOW_LINES,
-              MARGIN_LINES,
-            );
+          if (stop !== null) {
+            if (!(await runStop(stop))) {
+              endSwap();
+              return;
+            }
+            // A copy changes neither the file nor the selection.
+            globalRan = globalRan || stop.action.type !== 'clipCopy';
+            if (afterShadowStop(stop.action) === 'reread') {
+              w = nextWindow(
+                globalSel.head.line,
+                totalLines,
+                WINDOW_LINES,
+                MARGIN_LINES,
+              );
+              continue;
+            }
+          }
+          if (capture !== null || editSeq !== seq) {
             continue;
           }
         }
-        if (capture === null && editSeq === seq) {
-          break;
+        // Capture the anchor and the cursor's global position against the OLD
+        // window before the vars are overwritten.
+        anchor =
+          mode === 'preserve' || mode === 'reload' || opts?.keepScroll === true
+            ? captureAnchor()
+            : null;
+        // Selection moves made while the swap was waiting on the read were not
+        // tracked (the swap ignores the listener); fold them in against the old
+        // window before the window variables change. An undo applied meanwhile
+        // changed the document, not just the selection. Queued input and a
+        // queued click act on the selection the queue holds, not on the view's.
+        if (
+          !globalRan &&
+          !replayPending &&
+          capture === null &&
+          !queueHasSelect()
+        ) {
+          trackSelection(view.state, docChangedDuringSwap, 'swapFold');
         }
+        docChangedDuringSwap = false;
+        const doc = docOf(res.text);
+        fresh = buildState(
+          doc,
+          holeSetOf(doc, res.holes, markerLabel),
+          readFor,
+        );
+        // A partner bracket a move left must be loaded and on screen in what
+        // is installed: a read that lacks it is made once more around the
+        // selection, with the bracket in focus.
+        const owed = partnerOwed;
+        const endsFile = res.end_offset === res.total_bytes;
+        const verdict = partnerCheckAction({
+          owed,
+          editSeq,
+          sel: globalSel,
+          goto: mode === 'goto',
+          mode,
+          atLine: owed?.at.line ?? 0,
+          readStart: res.start_line,
+          docLines: fresh.doc.lines,
+          endsFile,
+          shownOnLine:
+            owed !== null &&
+            partnerShown(fresh, res.start_line, endsFile, owed.at),
+          readForSel: sameSelection(readFor, globalSel),
+        });
+        if (import.meta.env.DEV) {
+          traceSwap({
+            at: 'partner',
+            action: verdict,
+            retried: owed?.retried ?? false,
+          });
+        }
+        partnerOwed = null;
+        if (verdict === 'retry' && owed !== null) {
+          partnerOwed = { ...owed, retried: true };
+          w = nextWindow(
+            retryTarget(
+              globalSel,
+              res.total_lines,
+              coreOp(globalSel, windowHoles(fresh, res.start_line)),
+            ),
+            res.total_lines,
+            WINDOW_LINES,
+            MARGIN_LINES,
+          );
+          continue;
+        }
+        if (verdict === 'mark' && owed !== null) {
+          scrollTo = owed.at;
+          marked = true;
+        }
+        break;
       }
-      // Capture the anchor and the cursor's global position against the OLD
-      // window before the vars are overwritten.
-      const anchor =
-        mode === 'preserve' || mode === 'reload' ? captureAnchor() : null;
-      // Selection moves made while the swap was waiting on the read were not
-      // tracked (the swap ignores the listener); fold them in against the old
-      // window before the window variables change. An undo applied meanwhile
-      // changed the document, not just the selection. Queued input and a
-      // queued click act on the selection the queue holds, not on the view's.
-      if (
-        !globalRan &&
-        !replayPending &&
-        capture === null &&
-        !queueHasSelect()
-      ) {
-        trackSelection(view.state, docChangedDuringSwap, 'swapFold');
-      }
-      docChangedDuringSwap = false;
-
       windowStartLine = res.start_line;
       windowStartOffset = res.start_offset;
       windowEndOffset = res.end_offset;
+      windowEndsFile = res.end_offset === res.total_bytes;
       windowPrevLoneCr = res.prev_lone_cr;
       windowNextIsLf = res.next_is_lf;
       breaks = scanBreaks(res.text);
@@ -4653,18 +5360,13 @@
       // the view shows the caret again.
       unshownFrom = null;
       heldCaret = null;
+      revealOwed = false;
       trimLog();
       // buildState reads `swapping`, so the fresh state starts read-only (or,
       // in the swap back to the caret, open to a captured composition only)
       // and stays that way until endSwap runs in the anchor rAF below. The caret
       // goes in before the view ever sees the state, so no gap exists between
       // the new document and its selection.
-      const doc = docOf(res.text);
-      const fresh = buildState(
-        doc,
-        holeSetOf(doc, res.holes, markerLabel),
-        readFor,
-      );
       // A goto puts the caret at the target line. Otherwise the remembered
       // global selection is intersected with the new window; the global one is
       // kept so a later swap can bring a clamped end back.
@@ -4688,10 +5390,11 @@
       );
       view.setState(
         fresh.update({
-          selection: {
-            anchor: docPos(fresh, swapped.live.anchor),
-            head: docPos(fresh, swapped.live.head),
-          },
+          selection: viewSelection(
+            docPos(fresh, swapped.live.anchor),
+            docPos(fresh, swapped.live.head),
+            viewFlag(swapped.global, fresh, windowStartLine),
+          ),
         }).state,
       );
       devTrace('loadWindow setState after');
@@ -4701,6 +5404,7 @@
       windowEndLine = windowStartLine + view.state.doc.lines;
       windowInstalls += 1;
       const budgetEpochNow = budgetInstalled();
+      partnerBudget = marked ? budgetEpochNow : null;
       traceSwap({
         at: 'placed',
         mode,
@@ -4714,7 +5418,7 @@
           if (view !== undefined) {
             if (mode === 'goto') {
               scrollLineToTop(target);
-            } else if (mode === 'reveal') {
+            } else if (mode === 'reveal' && opts?.keepScroll !== true) {
               view.dispatch({
                 effects: EditorView.scrollIntoView(
                   view.state.selection.main.head,
@@ -4727,6 +5431,9 @@
             }
             if (opts?.click !== undefined) {
               scrollToNewPart(opts.click);
+            }
+            if (scrollTo !== null) {
+              showPartner(scrollTo);
             }
           }
         } finally {
@@ -4746,6 +5453,23 @@
         `loadWindow end mode=${mode} start=${windowStartLine} chars=${view?.state.doc.length ?? -1}`,
       );
     }
+  }
+  // Scroll the partner bracket of a bracket move to the centre. The move's head
+  // is one of the bracket's ends, so the anchor follows it as a reveal does.
+  function showPartner(at: LinePos): void {
+    if (view === undefined) {
+      return;
+    }
+    const pos = viewPos(view.state, windowStartLine, windowEndsFile, at);
+    if (pos === null) {
+      return;
+    }
+    view.dispatch({
+      effects: EditorView.scrollIntoView(bracketScrollRange(pos), {
+        y: 'center',
+      }),
+    });
+    armAnchor(view.state.selection.main.head);
   }
   // After a marker click: the first character the read newly shows (the part
   // starts at the hole's start) or the last (it ends at the hole's end). A caret
@@ -4861,6 +5585,7 @@
   // ended without a `compositionend`.
   const keptTimer = keptSchedule((released) => void runKept(released));
   function scheduleKept(delay: number, released: boolean): void {
+    activity += 1;
     if (released) {
       releaseGen = compositionGen;
     }
@@ -4937,6 +5662,7 @@
   // It never runs inside CodeMirror's measure or update phase, where a dispatch
   // throws.
   function budgetFrame(epoch: number): void {
+    activity += 1;
     requestAnimationFrame(() => {
       setTimeout(() => {
         if (gone || epoch !== budgetEpoch) {
@@ -4952,6 +5678,7 @@
     if (budgetState !== 'due' || budgetTimer !== undefined || gone) {
       return;
     }
+    activity += 1;
     budgetTimer = setTimeout(() => {
       budgetTimer = undefined;
       runBudget();
@@ -4981,16 +5708,32 @@
       readForOf(v.state),
       globalSel,
     );
+    // Only the check an install that scrolled to a partner schedules scrolls
+    // to it again.
+    const focus = liveRecord(bracketFocus, editSeq);
+    const partner =
+      partnerBudget === budgetEpoch &&
+      focus !== null &&
+      sameSelection(focus.sel, globalSel)
+        ? focus.at
+        : null;
+    partnerBudget = null;
     if (verdict.reread) {
-      void budgetReread(verdict.focused);
+      void budgetReread(verdict.focused, partner);
     }
   }
   // Read the window again with the lines on screen first. Input typed
   // meanwhile is queued and replayed when the swap ends, as during an undo.
-  async function budgetReread(focused: boolean): Promise<void> {
+  async function budgetReread(
+    focused: boolean,
+    partner: LinePos | null,
+  ): Promise<void> {
     budgetRelease = hold(true);
     try {
-      await reloadWindow({ budget: { focused } });
+      await reloadWindow({
+        budget: { focused },
+        ...(partner !== null ? { partner } : {}),
+      });
     } finally {
       if (!swapping) {
         releaseBudgetHold();
@@ -5033,8 +5776,12 @@
       view.state.doc.lines,
     );
     const line = view.state.doc.line(localNo);
+    // Block tops are measured below the content's top padding, which
+    // captureAnchor took off.
     view.scrollDOM.scrollTop =
-      view.lineBlockAt(line.from).top + anchor.pixelWithin;
+      view.lineBlockAt(line.from).top +
+      view.documentPadding.top +
+      anchor.pixelWithin;
   }
 
   function scrollLineToTop(globalLine: number): void {
@@ -5152,6 +5899,7 @@
   // Layout is read in the read phase and scrollTop written in the write phase;
   // an update inside a measure is refused, so a reveal waits for a microtask.
   function requestAnchorMeasure(): void {
+    activity += 1;
     view?.requestMeasure({
       key: anchorKey,
       read: (v) => {
@@ -5326,6 +6074,7 @@
   }
 
   function onScroll(): void {
+    activity += 1;
     endHold('scroll');
     if (!swapping) {
       void maybeSwap();
@@ -6003,6 +6752,7 @@
       windowStartLine = res.start_line;
       windowStartOffset = res.start_offset;
       windowEndOffset = res.end_offset;
+      windowEndsFile = res.end_offset === res.total_bytes;
       windowPrevLoneCr = res.prev_lone_cr;
       windowNextIsLf = res.next_is_lf;
       breaks = scanBreaks(res.text);
@@ -6215,6 +6965,67 @@
   export function windowedTrace(): unknown[] {
     return trace;
   }
+  // DEV/automation: the character at global (line, col) as the window has it,
+  // where it is drawn and the visible text area.
+  export function charAt(line: number, col: number): WindowedCharProbe | null {
+    if (!import.meta.env.DEV || view === undefined) {
+      return null;
+    }
+    const scroller = view.scrollDOM;
+    const rect = scroller.getBoundingClientRect();
+    const gutters = scroller
+      .querySelector('.cm-gutters')
+      ?.getBoundingClientRect();
+    const left = rect.left + scroller.clientLeft;
+    const top = rect.top + scroller.clientTop;
+    const area = {
+      left: gutters === undefined ? left : Math.max(left, gutters.right),
+      right: left + scroller.clientWidth,
+      top,
+      bottom: top + scroller.clientHeight,
+    };
+    const pos = viewPos(view.state, windowStartLine, windowEndsFile, {
+      line,
+      col,
+    });
+    if (pos === null) {
+      return { char: null, box: null, area };
+    }
+    let hole = false;
+    holesOf(view.state).between(pos, pos + 1, (from) => {
+      if (from === pos) {
+        hole = true;
+      }
+    });
+    const drawn = view.coordsForChar(pos);
+    return {
+      char: hole ? PLACEHOLDER : view.state.doc.sliceString(pos, pos + 1),
+      box:
+        drawn === null
+          ? null
+          : {
+              left: drawn.left,
+              right: drawn.right,
+              top: drawn.top,
+              bottom: drawn.bottom,
+            },
+      area,
+    };
+  }
+  // DEV/automation: takes or releases one input hold, as a work that parks the
+  // editor does.
+  let inputHold: (() => void) | null = null;
+  export function holdInput(on: boolean): void {
+    if (!import.meta.env.DEV) {
+      return;
+    }
+    if (on) {
+      inputHold ??= hold(true);
+    } else if (inputHold !== null) {
+      inputHold();
+      inputHold = null;
+    }
+  }
 
   export function info(): {
     windowStartLine: number;
@@ -6322,6 +7133,7 @@
     windowInstalls: number;
     applies: number;
     globalOps: number;
+    bracketCalls: number;
   } {
     return {
       globalSel,
@@ -6333,7 +7145,31 @@
       windowInstalls,
       applies: applyCalls,
       globalOps: globalCalls,
+      bracketCalls,
     };
+  }
+  // DEV/automation: resolves true when nothing is running, armed or held and
+  // nothing started during the last two frames. It changes no state.
+  export async function idle(): Promise<boolean> {
+    const quiet = await quietAfterFrames({
+      frame: (cb) => requestAnimationFrame(() => cb()),
+      task: (cb, ms) => void setTimeout(cb, ms),
+      activity: () => activity,
+      capMs: IDLE_FRAME_CAP_MS,
+    });
+    return editorIdle({
+      settled: isSettled() && replayQueue.length === 0,
+      swapInFlight,
+      pendingApplies,
+      budgetTimerArmed: budgetTimer !== undefined,
+      lateOpen: Date.now() < lateUntil,
+      keptArmed: keptTimer.armed(),
+      shadowActive: shadow !== null,
+      globalOpRunning: ownGlobalOp,
+      draining,
+      holds,
+      quiet,
+    });
   }
   // DEV/automation: what the view has drawn, and how far it is scrolled.
   export function viewGeometry(): {
@@ -6358,25 +7194,45 @@
     };
   }
   // DEV/automation: a click at global byte `offset`, which lies in the loaded
-  // window, made the way the pointer makes it. False when it does not.
-  export function pointerSelect(offset: number): boolean {
-    if (
-      view === undefined ||
-      offset < windowStartOffset ||
-      offset > windowEndOffset
-    ) {
+  // window, made the way the pointer makes it; with `anchorOffset`, a drag from
+  // there. False when either does not lie in the window.
+  export function pointerSelect(
+    offset: number,
+    anchorOffset?: number,
+  ): boolean {
+    if (view === undefined) {
       return false;
     }
-    const at = byteToChar(
-      view.state.doc.toString(),
-      breaks,
-      offset - windowStartOffset,
-      holeSpans(view.state),
-    );
-    if (at === null) {
+    const docText = view.state.doc.toString();
+    const holes = holeSpans(view.state);
+    const toChar = (global: number): number | null => {
+      if (global < windowStartOffset || global > windowEndOffset) {
+        return null;
+      }
+      return byteToChar(docText, breaks, global - windowStartOffset, holes);
+    };
+    const head = toChar(offset);
+    const anchor = anchorOffset === undefined ? head : toChar(anchorOffset);
+    if (head === null || anchor === null) {
       return false;
     }
-    view.dispatch({ selection: { anchor: at }, userEvent: 'select.pointer' });
+    view.dispatch({ selection: { anchor, head }, userEvent: 'select.pointer' });
+    return true;
+  }
+  // DEV/automation: a click on the `index`th marker of global line `line`, as
+  // the marker's mousedown handles it. The marker need not be drawn: a long
+  // line without wrapping draws only its part near the view. False when the
+  // line has no such marker.
+  export function markerClick(line: number, index: number): boolean {
+    const local = line - windowStartLine;
+    if (view === undefined || local < 0 || local >= view.state.doc.lines) {
+      return false;
+    }
+    const hole = placedHoles(view.state).filter((h) => h.line === local)[index];
+    if (hole === undefined) {
+      return false;
+    }
+    onMarkerClick(view, hole.from);
     return true;
   }
   // Called by the host before a tab switch: ends an IME composition and
@@ -6391,6 +7247,7 @@
         // The requests kept for the composition's end run now, so the host
         // switches tabs only after a kept Replace has been applied.
         releaseGen = compositionGen;
+        resumeReplay();
         await runKept(true);
         await settled();
         await applyChain;

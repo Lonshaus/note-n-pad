@@ -442,7 +442,8 @@ describe('a tab torn off its bar', () => {
       'const announceReady = async (): Promise<void> => {',
     );
     expect(ready).toContain("invoke<WindowReady>('doc_window_ready'");
-    expect(ready).toContain('for (const item of ready.queued) {');
+    expect(ready).toContain('drainQueued(');
+    expect(ready).toContain('ready.queued');
     expect(ready).toContain('item.kind === QUEUED_TRANSFER');
     expect(ready).toContain('incomingTransfers.take(item.value)');
     // The first transfer is the one the role lets through.

@@ -112,11 +112,11 @@
   {#if controls === 'retry'}
     <div class="store">
       <p class="message">{t('edition.store.unreachable')}</p>
-      <button class="action" disabled={busy} onclick={() => void retry()}
-        ><span class="marquee" use:marquee={t('edition.store.retry')}
-          ><span>{t('edition.store.retry')}</span></span
-        ></button
-      >
+      <button class="action" disabled={busy} onclick={() => void retry()}>
+        <span class="marquee" use:marquee={t('edition.store.retry')}>
+          <span>{t('edition.store.retry')}</span>
+        </span>
+      </button>
     </div>
   {:else if controls === 'buy'}
     <div class="store">
@@ -125,17 +125,19 @@
         disabled={busy}
         onclick={() => void run('store_purchase')}
       >
-        <span class="marquee" use:marquee={buyText}><span>{buyText}</span></span
-        >
+        <span class="marquee" use:marquee={buyText}>
+          <span>{buyText}</span>
+        </span>
       </button>
       <button
         class="action"
         disabled={busy}
         onclick={() => void run('store_restore')}
-        ><span class="marquee" use:marquee={t('edition.store.restore')}
-          ><span>{t('edition.store.restore')}</span></span
-        ></button
       >
+        <span class="marquee" use:marquee={t('edition.store.restore')}>
+          <span>{t('edition.store.restore')}</span>
+        </span>
+      </button>
       {#if message !== null}
         <p class="message">{t(message)}</p>
       {/if}

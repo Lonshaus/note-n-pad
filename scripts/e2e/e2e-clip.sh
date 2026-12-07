@@ -118,9 +118,6 @@ wipe_test_docs() {
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
 
-auto() {
-  node scripts/auto.mjs "$1" </dev/null
-}
 doc_label() {
   auto '{"id":3,"cmd":"list_windows"}' | jq -r '.data[]|select(.label|startswith("doc-"))|.label' | head -1
 }
@@ -135,7 +132,8 @@ evl() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-clip.log" 2>&1 &
+  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-clip.log" 2>&1 7>&- 8<&- &
+  auto_ensure
   e2e_report_port_holders
   local tries=0
   until e2e_automation_up; do
@@ -155,6 +153,9 @@ launch() {
   sleep 4
 }
 quit_app() {
+  if ! e2e_app_running && _e2e_owned_ports_free; then
+    return 0
+  fi
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
   local tries=0
   while e2e_app_running; do
@@ -237,11 +238,12 @@ with open(path, 'rb') as f:
 print(h.hexdigest())
 PYEOF
 }
-# Wait for no swap and an empty queue, then a moment for what a settled editor
-# may still start.
+# Wait for no swap and an empty queue, then for the editor's idle signal.
 settle() {
   e2e_wait_until "${1:-300}" _e2e_eval_equals "$DL" "$(js_settled)" "true"
-  sleep 1
+  if ! poll_until "${1:-300}" _e2e_eval_equals "$DL" "__auto.windowedIdle().then(String)" "true"; then
+    bad "settle: the editor did not go idle in ${1:-300} s"
+  fi
 }
 # Press a key at the editor: $1 the key name, $2 the modifiers as a JS object.
 press() {
@@ -511,12 +513,12 @@ def write(path, n):
                 first = False
                 buf = []
 write('$WORK/base.log', $N_LINES)
-write('$WORK/big.log', $BIG_LINES)
 PYEOF
+e2e_lines_fixture "$WORK/big.log" "$BIG_LINES"
 echo "base.log bytes: $(file_size "$WORK/base.log")"
 check "base.log has the size of $N_LINES lines" "$(file_size "$WORK/base.log")" "$BASE_SIZE"
 check "big.log has the size of $BIG_LINES lines" "$(file_size "$WORK/big.log")" "$BIG_SIZE"
-BIG_SHA=$(file_sha256 "$WORK/big.log")
+BIG_SHA=$(e2e_lines_sha "$BIG_LINES")
 # The big file the cut works on.
 cp "$WORK/big.log" "$WORK/big-cut.log"
 printf 'seed\n' >"$WORK/seed.txt"
@@ -547,6 +549,7 @@ restore_state() {
     fi
   fi
   quit_app
+  auto_stop
   # Fallback: the app is dead now, so patch settings.json directly in case the
   # app-side restore above never reached a live automation port.
   if [ -f "$APPDIR/settings.json" ]; then

@@ -158,11 +158,24 @@ const holeField = StateField.define<RangeSet<HoleValue>>({
     return next;
   },
 });
+const setReadForEffect = StateEffect.define<LineSelection | null>();
+/** The effect that replaces the selection the window was read focused on. */
+export function setReadFor(value: LineSelection | null): StateEffect<unknown> {
+  return setReadForEffect.of(value);
+}
 // The selection the state's window was read focused on; any document change
 // ends it, since the read no longer shows what the selection stands on.
 const readForField = StateField.define<LineSelection | null>({
   create: () => null,
-  update: (value, tr) => (tr.docChanged ? null : value),
+  update(value, tr) {
+    let next = tr.docChanged ? null : value;
+    for (const e of tr.effects) {
+      if (e.is(setReadForEffect)) {
+        next = e.value;
+      }
+    }
+    return next;
+  },
 });
 /** The holes of the state's window, in document order. */
 export function holesOf(state: EditorState): RangeSet<HoleValue> {
@@ -251,6 +264,23 @@ export function docPos(state: EditorState, pos: LinePos): number {
   }
   return line.from + Math.min(pos.col - extra, line.length);
 }
+/** The selection the view is given for the ends `anchor` and `head`: an
+ *  undirectional range (a Select Line, double-click or triple-click range) when
+ *  `undirectional` is set, else a directional one. */
+export function viewSelection(
+  anchor: number,
+  head: number,
+  undirectional: boolean,
+): EditorSelection {
+  return undirectional
+    ? EditorSelection.create([
+        EditorSelection.undirectionalRange(
+          Math.min(anchor, head),
+          Math.max(anchor, head),
+        ),
+      ])
+    : EditorSelection.single(anchor, head);
+}
 /** The length in columns of a window-local line as it is in the file: its
  *  document length plus what each hole stands for beyond its placeholder. */
 export function lineLength(state: EditorState, local: number): number {
@@ -294,6 +324,75 @@ export function rangeHasPlaceholder(
     return undefined;
   });
   return found;
+}
+/** Whether the window starts the file (`startLine` 0) and the whitespace its
+ *  first line opens with runs into a part not loaded. */
+export function reindentNeedsCore(
+  state: EditorState,
+  startLine: number,
+): boolean {
+  if (startLine !== 0) {
+    return false;
+  }
+  const line = state.doc.line(1);
+  const run = /^\s*/.exec(line.text)?.[0].length ?? 0;
+  return rangeHasPlaceholder(state, line.from + run, line.from + run + 1);
+}
+/** A loaded part of a line, as byte offsets into the line's content. */
+export interface LinePiece {
+  start: number;
+  end: number;
+}
+/** The loaded parts of a window-local line, in order. */
+export function linePieces(state: EditorState, local: number): LinePiece[] {
+  const line = state.doc.line(local + 1);
+  const out: LinePiece[] = [];
+  let at = 0;
+  let byte = 0;
+  const part = (to: number): void => {
+    const bytes = byteLength(line.text.slice(at, to));
+    if (bytes > 0) {
+      out.push({ start: byte, end: byte + bytes });
+    }
+    byte += bytes;
+  };
+  for (const h of lineHoles(state, line)) {
+    part(h.at);
+    at = h.at + 1;
+    byte += h.bytes;
+  }
+  part(line.length);
+  return out;
+}
+/** Where a read of the first line starts, in bytes of the line once its leading
+ *  `w` bytes are gone: the first loaded part that reaches past them, from where
+ *  it was (from the new start when the removal cuts into it); 0 when no loaded
+ *  part remains. */
+export function firstLineStart(
+  pieces: readonly LinePiece[],
+  w: number,
+): number {
+  const piece = pieces.find((p) => p.end > w);
+  return piece === undefined ? 0 : Math.max(piece.start, w) - w;
+}
+/** The holes of a window after `changes` replaced a whole line, starting at
+ *  `lineFrom`, by a read of it: the other lines' holes mapped through the
+ *  changes (those of the replaced line go with its text), and the read's holes
+ *  placed from `lineFrom`. */
+export function spliceLineHoles(
+  oldSet: RangeSet<HoleValue>,
+  changes: ChangeDesc,
+  lineFrom: number,
+  readHoles: readonly ReadHole[],
+  label: (bytes: number) => string,
+): RangeSet<HoleValue> {
+  const added = readHoles.map((h) =>
+    new HoleValue(h.bytes, h.units, h.budget, h.in_view, label(h.bytes)).range(
+      lineFrom + h.at,
+      lineFrom + h.at + 1,
+    ),
+  );
+  return oldSet.map(changes).update({ add: added, sort: true });
 }
 /** Which ends of a global selection lie inside a hole of the window that starts
  *  at global line `startLine`. */
@@ -525,6 +624,10 @@ export interface ReadInput {
   sel?: LineSelection;
   /** `budget`: the read repeats the focus on `sel`. */
   focused?: boolean | undefined;
+  /** The first character of the partner bracket a bracket move left `sel` at:
+   *  a read focused on `sel` is focused on the bracket's edge away from the
+   *  anchor instead of the head, so the bracket is loaded. */
+  focusAt?: LinePos | undefined;
   /** `mount`: the restored caret, global. */
   caret?: LinePos | undefined;
   /** `click`: the line of the marker and what to show of it. */
@@ -549,8 +652,9 @@ function keepOf(cut: CutLine): KeepEntry | null {
 /** The request of one window read: the selection it is focused on (null for an
  *  unfocused read, which names the lines on screen instead) and the arguments
  *  for `windowed_read`. A focused read sends the head as `focus` and the anchor
- *  as `also`; `keep` shows every other cut line of the range as it was, and is
- *  sent only when `keepAllowed`. */
+ *  as `also` (with `focusAt`, the edge of the bracket there away from the
+ *  anchor as `focus`); `keep` shows every other cut line of the range as it was,
+ *  and is sent only when `keepAllowed`. */
 export function readRequest(input: ReadInput): {
   args: ReadArgs;
   readFor: LineSelection | null;
@@ -577,6 +681,13 @@ export function readRequest(input: ReadInput): {
   if (readFor !== null) {
     args.focus = readFor.head;
     args.also = readFor.anchor;
+    const at = input.focusAt;
+    if (at !== undefined && (mode === 'reveal' || mode === 'budget')) {
+      const before =
+        at.line < readFor.anchor.line ||
+        (at.line === readFor.anchor.line && at.col < readFor.anchor.col);
+      args.focus = before ? at : { line: at.line, col: at.col + 1 };
+    }
   }
   const unfocused = mode !== 'goto' && mode !== 'reveal' && mode !== 'mount';
   if (input.shadow !== true && unfocused && input.screen !== null) {
@@ -1012,6 +1123,7 @@ export async function runKeptList(
 export function keptSchedule(run: (released: boolean) => void): {
   schedule: (delay: number, released: boolean) => void;
   cancel: () => void;
+  armed: () => boolean;
 } {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let released = false;
@@ -1033,6 +1145,9 @@ export function keptSchedule(run: (released: boolean) => void): {
       closed = true;
       clearTimeout(timer);
       timer = undefined;
+    },
+    armed() {
+      return timer !== undefined;
     },
   };
 }

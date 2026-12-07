@@ -37,6 +37,7 @@ mod locale_store;
 mod mac_bookmark;
 #[cfg(target_os = "macos")]
 mod mac_single_instance;
+mod name_variant;
 mod navigation;
 mod note_store;
 mod path_guard;
@@ -571,7 +572,7 @@ struct MenuFlags {
 }
 /// Map a focused-window kind to which mode-dependent items are enabled. Document
 /// windows get everything; stickies have no search at all (but do have go to
-/// line) and cannot open or tab; the workspace closes (which hides it) and
+/// line) and cannot tab; the workspace closes (which hides it) and
 /// opens -- it holds no document of its own, but it is the one window a user
 /// can be left with when no document is up, and greying Open there leaves no
 /// way into a file from inside the app;
@@ -581,7 +582,7 @@ fn menu_flags(kind: FocusKind) -> MenuFlags {
   // goto_line.
   let (nt, op, sv, cl, fd, fr, nx, pv, gl) = match kind {
     FocusKind::Doc => (true, true, true, true, true, true, true, true, true),
-    FocusKind::Sticky => (false, false, true, true, false, false, false, false, true),
+    FocusKind::Sticky => (false, true, true, true, false, false, false, false, true),
     FocusKind::Workspace => (false, true, false, true, false, false, false, false, false),
     FocusKind::Settings | FocusKind::About | FocusKind::None => (
       false, false, false, false, false, false, false, false, false,
@@ -1919,9 +1920,9 @@ mod menu_accelerator_command_tests {
   }
 
   #[test]
-  fn new_tab_and_open_are_disabled_for_sticky() {
+  fn new_tab_is_disabled_for_sticky_and_open_is_enabled() {
     assert!(!accelerator_enabled("new-tab", FocusKind::Sticky));
-    assert!(!accelerator_enabled("open", FocusKind::Sticky));
+    assert!(accelerator_enabled("open", FocusKind::Sticky));
   }
 
   #[test]
@@ -2502,13 +2503,11 @@ fn build_tray(
   // The window icon cannot serve here — it is full colour on a white plate,
   // which the bar renders as a white square beside the system's own symbols.
   #[cfg(target_os = "macos")]
-  let tray = tray
-    .icon(tauri::image::Image::new(
-      include_bytes!("../icons/tray-macos-template.rgba"),
-      TRAY_TEMPLATE_SIZE,
-      TRAY_TEMPLATE_SIZE,
-    ))
-    .icon_as_template(true);
+  let tray = tray.icon_templated(tauri::image::Image::new(
+    include_bytes!("../icons/tray-macos-template.rgba"),
+    TRAY_TEMPLATE_SIZE,
+    TRAY_TEMPLATE_SIZE,
+  ));
   // Elsewhere a tray icon is expected to be the app's own, in colour.
   #[cfg(not(target_os = "macos"))]
   let tray = tray.icon(app.default_window_icon().unwrap().clone());
@@ -2603,6 +2602,49 @@ where
       }
     }
     open_in_new_window(app, &path);
+  }
+}
+/// The groups of picked paths that each get a window of their own: every path
+/// in one group when they open as tabs, else one group per path.
+fn sticky_open_groups(paths: Vec<String>, as_tabs: bool) -> Vec<Vec<String>> {
+  if paths.is_empty() {
+    return Vec::new();
+  }
+  if as_tabs {
+    vec![paths]
+  } else {
+    paths.into_iter().map(|path| vec![path]).collect()
+  }
+}
+/// Open the files picked from a sticky. A sticky has no tabs, so with the
+/// open target on tabs a new, empty document window takes them all in picked
+/// order; otherwise each file gets a window of its own.
+#[tauri::command(async)]
+fn open_files_from_sticky(app: tauri::AppHandle, paths: Vec<String>) {
+  let as_tabs = settings::app_settings(&app).open_target == "tab";
+  for group in sticky_open_groups(paths, as_tabs) {
+    if let [path] = group.as_slice() {
+      open_in_new_window(&app, path);
+      continue;
+    }
+    let mut window = match windows::open_empty_document(&app) {
+      Ok(label) => app.get_webview_window(&label),
+      Err(err) => {
+        log::warn!("could not open a window for the picked files: {err}");
+        None
+      }
+    };
+    for path in &group {
+      if window
+        .as_ref()
+        .is_some_and(|window| pending_opens::open_in_window(window, path))
+      {
+        continue;
+      }
+      // A path that cannot reach the window, and every later one, gets a window of its own.
+      window = None;
+      open_in_new_window(&app, path);
+    }
   }
 }
 /// A document window went away: files queued for it and never delivered open in
@@ -2856,6 +2898,7 @@ pub fn run() {
         previous_hook(info);
       }));
       let handle = app.handle();
+      name_variant::init_variant(handle);
       // Without the WebView2 Runtime not one window can be built, so the launch
       // would end in a panic with nothing on screen. Say so in a native message
       // box — the only surface available when no webview can exist — and stop.
@@ -3131,6 +3174,7 @@ pub fn run() {
       locale_store::restore_default_locale,
       licenses::list_acknowledgements,
       privacy::read_privacy_policy,
+      name_variant::name_variant_ui,
       windows::new_sticky_note,
       windows::open_document_window,
       windows::launch_window_collapsing,
@@ -3211,12 +3255,14 @@ pub fn run() {
       windowed::windowed_offset_line,
       windowed::windowed_end_pos,
       windowed::windowed_find,
+      windowed::windowed_bracket,
       windowed::windowed_search,
       windowed::windowed_search_cancel,
       windowed::windowed_replace_all,
       windowed::windowed_replace_range,
       windowed::windowed_enter,
       windowed::windowed_indent_range,
+      windowed::windowed_reindent_first,
       windowed::clip_copy_session,
       windowed::windowed_paste_clip,
       windowed::windowed_paste_system,
@@ -3267,6 +3313,7 @@ pub fn run() {
       project::rebind_project,
       project::forget_project_rebinds,
       open_picked_files,
+      open_files_from_sticky,
       app_watch::list_running_apps,
       platform::platform_info,
       edition::edition_info,
@@ -3428,7 +3475,8 @@ mod tests {
   fn sticky_has_no_search_and_no_tabs() {
     let f = menu_flags(FocusKind::Sticky);
     assert!(f.save && f.close);
-    assert!(!f.new_tab && !f.open);
+    assert!(f.open);
+    assert!(!f.new_tab);
     assert!(!f.find && !f.find_replace && !f.find_next && !f.find_prev);
     // A sticky has go to line through its editor, and on Windows a disabled
     // item would swallow its key.
@@ -3667,6 +3715,130 @@ mod tests {
   fn should_forget_tabs_quit_in_flight_keeps_tabs_regardless_of_batch_record() {
     let close_at = Instant::now();
     assert!(!should_forget_tabs(close_at, None, true));
+  }
+}
+
+#[cfg(test)]
+mod sticky_open_tests {
+  use super::sticky_open_groups;
+  // Reads the source because the failure modes are a deadlock and a menu item
+  // that does nothing, with nothing to assert at runtime.
+  const SOURCE: &str = include_str!("lib.rs");
+
+  fn paths() -> Vec<String> {
+    ["a", "b", "c"].map(String::from).to_vec()
+  }
+
+  fn frontend(name: &str) -> String {
+    std::fs::read_to_string(
+      std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../src")
+        .join(name),
+    )
+    .unwrap_or_else(|_| panic!("{name} is next to the Rust crate"))
+  }
+  /// The text from the first `marker` up to the first `close` after it.
+  fn body<'a>(source: &'a str, marker: &str, close: &str) -> &'a str {
+    let at = source
+      .find(marker)
+      .unwrap_or_else(|| panic!("{marker} no longer exists"));
+    let rest = &source[at..];
+    &rest[..rest.find(close).expect("the function has no end")]
+  }
+
+  #[test]
+  fn picked_paths_share_one_group_as_tabs() {
+    assert_eq!(sticky_open_groups(paths(), true), vec![paths()]);
+  }
+
+  #[test]
+  fn picked_paths_get_one_group_each_as_windows() {
+    assert_eq!(
+      sticky_open_groups(paths(), false),
+      vec![
+        vec!["a".to_string()],
+        vec!["b".to_string()],
+        vec!["c".to_string()]
+      ]
+    );
+  }
+
+  #[test]
+  fn no_picked_paths_make_no_group() {
+    assert!(sticky_open_groups(Vec::new(), true).is_empty());
+    assert!(sticky_open_groups(Vec::new(), false).is_empty());
+  }
+
+  #[test]
+  fn open_files_from_sticky_is_async_and_routes_through_groups() {
+    let at = SOURCE
+      .find("fn open_files_from_sticky")
+      .expect("open_files_from_sticky no longer exists in lib.rs");
+    assert!(
+      SOURCE[..at]
+        .trim_end()
+        .ends_with("#[tauri::command(async)]"),
+      "open_files_from_sticky builds windows, so it must be #[tauri::command(async)]"
+    );
+    let text = body(SOURCE, "fn open_files_from_sticky", "\n}\n");
+    for needle in [
+      "open_target == \"tab\"",
+      "sticky_open_groups(",
+      "open_empty_document(",
+      "pending_opens::open_in_window(",
+      "open_in_new_window(",
+    ] {
+      assert!(
+        text.contains(needle),
+        "open_files_from_sticky lost {needle}"
+      );
+    }
+    assert!(!text.contains("open_shell_paths"));
+  }
+
+  #[test]
+  fn open_files_from_sticky_is_registered() {
+    let handler = body(SOURCE, "generate_handler![", "\n    ])");
+    assert!(handler.contains("open_files_from_sticky,"));
+  }
+
+  #[test]
+  fn sticky_runs_open_and_hands_the_picked_files_over() {
+    let source = frontend("StickyApp.svelte");
+    let run = body(&source, "function runMenuAction", "\n  }\n");
+    assert!(
+      run.contains("case 'open'"),
+      "runMenuAction has no case 'open'"
+    );
+    assert!(source.contains("open({ multiple: true, directory: false })"));
+    assert!(source.contains("invoke('open_files_from_sticky'"));
+  }
+
+  #[test]
+  fn announce_ready_drains_the_queue_through_the_open_gate() {
+    let source = frontend("DocumentApp.svelte");
+    let text = body(&source, "const announceReady", "\n    };\n");
+    for needle in [
+      "drainQueued(",
+      "documentWindow.openSettled()",
+      "documentWindow.queuedLeft = ",
+      "pickedWindowEmpty(",
+    ] {
+      assert!(text.contains(needle), "announceReady lost {needle}");
+    }
+    assert!(!text.contains("for (const item of ready.queued)"));
+  }
+
+  #[test]
+  fn cancel_and_close_handlers_collapse_only_an_empty_window() {
+    let source = frontend("DocumentApp.svelte");
+    for name in ["onLargeCancel", "onLongLineCancel", "onOpenFailedClose"] {
+      let text = body(&source, &format!("function {name}"), "\n  }\n");
+      assert!(
+        text.contains("documentWindow.isEmpty"),
+        "{name} no longer collapses through documentWindow.isEmpty"
+      );
+    }
   }
 }
 

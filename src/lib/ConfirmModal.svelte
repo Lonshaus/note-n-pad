@@ -234,32 +234,32 @@
     </div>
     <div class="modal-actions">
       {#if primaryLabel !== undefined && onprimary !== undefined}
-        <button class="btn primary" onclick={() => fire(onprimary)}
-          ><span class="marquee" use:marquee={primaryLabel}
-            ><span>{primaryLabel}</span></span
-          ></button
-        >
+        <button class="btn primary" onclick={() => fire(onprimary)}>
+          <span class="marquee" use:marquee={primaryLabel}>
+            <span>{primaryLabel}</span>
+          </span>
+        </button>
       {/if}
       {#if secondaryLabel !== undefined && onsecondary !== undefined}
-        <button class="btn" onclick={() => fire(onsecondary)}
-          ><span class="marquee" use:marquee={secondaryLabel}
-            ><span>{secondaryLabel}</span></span
-          ></button
-        >
+        <button class="btn" onclick={() => fire(onsecondary)}>
+          <span class="marquee" use:marquee={secondaryLabel}>
+            <span>{secondaryLabel}</span>
+          </span>
+        </button>
       {/if}
       {#if tertiaryLabel !== undefined && ontertiary !== undefined}
-        <button class="btn" onclick={() => fire(ontertiary)}
-          ><span class="marquee" use:marquee={tertiaryLabel}
-            ><span>{tertiaryLabel}</span></span
-          ></button
-        >
+        <button class="btn" onclick={() => fire(ontertiary)}>
+          <span class="marquee" use:marquee={tertiaryLabel}>
+            <span>{tertiaryLabel}</span>
+          </span>
+        </button>
       {/if}
       {#if dismissable}
-        <button class="btn" data-cancel onclick={oncancel}
-          ><span class="marquee" use:marquee={cancelLabel ?? ''}
-            ><span>{cancelLabel}</span></span
-          ></button
-        >
+        <button class="btn" data-cancel onclick={oncancel}>
+          <span class="marquee" use:marquee={cancelLabel ?? ''}>
+            <span>{cancelLabel}</span>
+          </span>
+        </button>
       {/if}
     </div>
   </div>

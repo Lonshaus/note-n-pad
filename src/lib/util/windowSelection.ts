@@ -69,15 +69,25 @@ export function toLiveSelection(
     head: toLivePos(global.head, win),
   };
 }
-
+/** The live selection in global lines; `undirectional` is carried when set. */
 export function toGlobalSelection(
   live: LineSelection,
   startLine: number,
 ): LineSelection {
-  return {
+  const global: LineSelection = {
     anchor: toGlobalPos(live.anchor, startLine),
     head: toGlobalPos(live.head, startLine),
   };
+  return live.undirectional === true
+    ? { ...global, undirectional: true }
+    : global;
+}
+/** `global` with the `undirectional` flag set when `undirectional` is true. */
+export function placedGlobal(
+  global: LineSelection,
+  undirectional: boolean,
+): LineSelection {
+  return undirectional ? { ...global, undirectional: true } : global;
 }
 /** A window swap: the live selection for the new window. The global selection
  *  is returned unchanged, so a later swap can bring the clamped ends back. */
@@ -115,16 +125,38 @@ export function selectionAfterChange(
   if (docChanged || collapsed) {
     return next;
   }
-  return {
-    anchor:
-      moved?.anchor !== true && samePos(prevLive.anchor, nextLive.anchor)
-        ? global.anchor
-        : next.anchor,
-    head:
-      moved?.head !== true && samePos(prevLive.head, nextLive.head)
-        ? global.head
-        : next.head,
+  const keepAnchor =
+    moved?.anchor !== true && samePos(prevLive.anchor, nextLive.anchor);
+  const keepHead =
+    moved?.head !== true && samePos(prevLive.head, nextLive.head);
+  // Neither end moved while the view drew a clamped image of `global`: the
+  // flag is the global one, the view's range was not made for it.
+  const clamped =
+    keepAnchor &&
+    keepHead &&
+    !sameSelection(toGlobalSelection(prevLive, startLine), global);
+  const result: LineSelection = {
+    anchor: keepAnchor ? global.anchor : next.anchor,
+    head: keepHead ? global.head : next.head,
   };
+  const flag = clamped ? global.undirectional : nextLive.undirectional;
+  return flag === true ? { ...result, undirectional: true } : result;
+}
+/** Whether a position lies on a line of the loaded window, `end` being the
+ *  line after its last. A window that does not end the file (`endsFile` false)
+ *  has an empty stand-in line last, which holds the file's next line and so
+ *  only its column 0. */
+function onWindowLine(
+  pos: LinePos,
+  startLine: number,
+  end: number,
+  endsFile: boolean | undefined,
+): boolean {
+  return (
+    pos.line >= startLine &&
+    pos.line < end &&
+    (endsFile !== false || pos.line < end - 1 || pos.col === 0)
+  );
 }
 /** Whether both ends of the selection lie on lines of the loaded window, and
  *  neither is in a part of a line it does not hold (`holes`, when given). */
@@ -133,13 +165,12 @@ export function insideWindow(
   startLine: number,
   lineCount: number,
   holes?: WindowHoles,
+  endsFile?: boolean,
 ): boolean {
   const end = startLine + lineCount;
   return (
-    global.anchor.line >= startLine &&
-    global.anchor.line < end &&
-    global.head.line >= startLine &&
-    global.head.line < end &&
+    onWindowLine(global.anchor, startLine, end, endsFile) &&
+    onWindowLine(global.head, startLine, end, endsFile) &&
     (holes === undefined || !hiddenEnd(global, holes))
   );
 }
@@ -203,19 +234,18 @@ export function replayReady(
   lineCount: number,
   holes?: WindowHoles,
   decision?: ReachDecision,
+  endsFile?: boolean,
 ): boolean {
   if (decision === 'reload') {
     return false;
   }
   if (coreOp(global, holes)) {
-    const line = global.head.line;
     return (
-      line >= startLine &&
-      line < startLine + lineCount &&
+      onWindowLine(global.head, startLine, startLine + lineCount, endsFile) &&
       (holes === undefined || !holes.hidden(global.head))
     );
   }
-  return insideWindow(global, startLine, lineCount, holes);
+  return insideWindow(global, startLine, lineCount, holes, endsFile);
 }
 /** What Replace does with the selection: 'here' replaces in the window, 'reveal'
  *  first reads a window focused on it, 'find' acts as Find Next. A selection too
@@ -226,10 +256,13 @@ export function replaceRoute(
     startLine: number;
     lineCount: number;
     holes?: WindowHoles | undefined;
+    endsFile?: boolean | undefined;
   },
   revealed: boolean,
 ): 'here' | 'reveal' | 'find' {
-  if (insideWindow(sel, win.startLine, win.lineCount, win.holes)) {
+  if (
+    insideWindow(sel, win.startLine, win.lineCount, win.holes, win.endsFile)
+  ) {
     return 'here';
   }
   if (globalOpPath(sel) || revealed || coreOp(sel, win.holes)) {
@@ -250,17 +283,19 @@ export function movedEnds(
 }
 /** The ends a pointer selection queues: the converted position of each end it
  *  moved (`moved`, by default the ends whose position differs), the queued
- *  caret's end for the others. */
+ *  caret's end for the others, and whether the selection is undirectional (a
+ *  double-click or triple-click range). */
 export function queuedSelectEnds<T>(
   prev: { anchor: number; head: number },
-  next: { anchor: number; head: number },
+  next: { anchor: number; head: number; undirectional?: boolean | undefined },
   convert: (pos: number) => T,
   caret: { anchor: T; head: T },
   moved: { anchor: boolean; head: boolean } = movedEnds(prev, next),
-): { anchor: T; head: T } {
+): { anchor: T; head: T; undirectional: boolean } {
   return {
     anchor: moved.anchor ? convert(next.anchor) : caret.anchor,
     head: moved.head ? convert(next.head) : caret.head,
+    undirectional: next.undirectional === true,
   };
 }
 /** The first line of a window holding both ends of a selection that fits one,

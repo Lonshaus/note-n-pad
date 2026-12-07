@@ -11,10 +11,10 @@
 // initial value. Gating itself lives at the feature entry points, not here.
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
-/// The name the app calls itself. The Windows trial is the full package and
-/// never changes its name.
-pub const fn app_name() -> &'static str {
-  "Note&Pad"
+/// The name the app calls itself: the name variant's when one is installed. The
+/// Windows trial is the full package and never changes its name.
+pub fn app_name() -> &'static str {
+  crate::name_variant::display_name(crate::name_variant::global())
 }
 /// Lite until `init` says otherwise.
 static LITE: AtomicBool = AtomicBool::new(true);
@@ -559,6 +559,7 @@ mod gate_tests {
           "windowed_redo",
           "windowed_save",
           "windowed_find",
+          "windowed_bracket",
           "windowed_search",
           "windowed_replace_all",
           "windowed_end_pos",

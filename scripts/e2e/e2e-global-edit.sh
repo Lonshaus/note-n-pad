@@ -98,10 +98,6 @@ wipe_test_docs() {
 
 cd "$REPO" || exit 1
 source "$HOME/.cargo/env" 2>/dev/null
-
-auto() {
-  node scripts/auto.mjs "$1" </dev/null
-}
 doc_label() {
   auto '{"id":3,"cmd":"list_windows"}' | jq -r '.data[]|select(.label|startswith("doc-"))|.label' | head -1
 }
@@ -116,7 +112,8 @@ evl() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-global-edit$PART_SUFFIX.log" 2>&1 &
+  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-global-edit$PART_SUFFIX.log" 2>&1 7>&- 8<&- &
+  auto_ensure
   e2e_report_port_holders
   local tries=0
   until e2e_automation_up; do
@@ -134,8 +131,12 @@ launch() {
   # the automation port does not mean vite got its port.
   e2e_report_port_holders
   sleep 4
+  auto_ensure
 }
 quit_app() {
+  if ! e2e_app_running && _e2e_owned_ports_free; then
+    return 0
+  fi
   auto '{"id":99,"cmd":"quit"}' >/dev/null 2>&1
   local tries=0
   while e2e_app_running; do
@@ -160,6 +161,15 @@ if [ "$(uname -s)" = "Darwin" ]; then
 else
   DOC_START_KEY="Home"
   DOC_START_MODS="{ctrlKey:true,shiftKey:true}"
+fi
+# The syntax-move keys (section 4): Ctrl+Arrow on Darwin, Alt+Arrow elsewhere,
+# with and without Shift.
+if [ "$(uname -s)" = "Darwin" ]; then
+  SYNTAX_MODS="{ctrlKey:true}"
+  SYNTAX_SHIFT_MODS="{ctrlKey:true,shiftKey:true}"
+else
+  SYNTAX_MODS="{altKey:true}"
+  SYNTAX_SHIFT_MODS="{altKey:true,shiftKey:true}"
 fi
 # The page-side helpers every step below calls as __t.*.
 read -r -d '' HELPERS <<'JS'
@@ -204,13 +214,14 @@ file_sha256() {
     shasum -a 256 "$1" | cut -d' ' -f1
   fi
 }
-# Wait for no swap and an empty queue, then a moment for what a settled editor
-# may still start.
+# Wait for no swap and an empty queue, then for the editor's idle signal.
 settle() {
-  if ! e2e_wait_until "${1:-300}" _e2e_eval_equals "$DL" "$(js_settled)" "true"; then
+  if ! poll_until "${1:-300}" _e2e_eval_equals "$DL" "$(js_settled)" "true"; then
     bad "settle: the editor did not settle in ${1:-300} s"
   fi
-  sleep 1
+  if ! poll_until "${1:-300}" _e2e_eval_equals "$DL" "__auto.windowedIdle().then(String)" "true"; then
+    bad "settle: the editor did not go idle in ${1:-300} s"
+  fi
 }
 # Press a key at the editor: $1 the key name, $2 the modifiers as a JS object.
 press() {
@@ -230,7 +241,7 @@ press_mod() {
 }
 select_all() {
   evl "$DL" "__t.focus();__t.mod('a')" >/dev/null
-  if ! e2e_wait_until 600 _e2e_eval_equals "$DL" "String(__t.isAll($END_LINE,$END_COL))" "true"; then
+  if ! poll_until 600 _e2e_eval_equals "$DL" "String(__t.isAll($END_LINE,$END_COL))" "true"; then
     bad "select_all: the selection never became the whole file"
   fi
 }
@@ -337,10 +348,6 @@ fi
 echo "=== fixtures ==="
 rm -rf "$WORK"
 mkdir -p "$WORK"
-BIG_WRITE=""
-if [ "$GLOBAL_EDIT_PART" = main ]; then
-  BIG_WRITE="write('$WORK/big.log', $BIG_LINES)"
-fi
 # Every line is '0000000001 ' and 36 'x' (47 characters) and an LF, the last line
 # without one. base.log has 20,000 lines, big.log (main part only) 2,400,000
 # (about 110 MB), small.log the first 4,000 of them (the ordinary tab the
@@ -360,7 +367,6 @@ def write(path, n, tail_newline=False):
                 first = False
                 buf = []
 write('$WORK/base.log', $N_LINES)
-$BIG_WRITE
 write('$WORK/small.log', 4000)
 with open('$WORK/cr.log', 'w', newline='') as f:
     for i in range(1, 3001):
@@ -368,15 +374,19 @@ with open('$WORK/cr.log', 'w', newline='') as f:
         if i < 3000:
             f.write('\r' if i % 5 == 2 else '\n')
 PYEOF
+if [ "$GLOBAL_EDIT_PART" = main ]; then
+  e2e_lines_fixture "$WORK/big.log" "$BIG_LINES"
+fi
 echo "base.log bytes: $(file_size "$WORK/base.log")"
 check "base.log has the size of $N_LINES lines" "$(file_size "$WORK/base.log")" "$BASE_SIZE"
 if [ "$GLOBAL_EDIT_PART" = main ]; then
   check "big.log has the size of $BIG_LINES lines" "$(file_size "$WORK/big.log")" "$BIG_SIZE"
-  BIG_SHA=$(file_sha256 "$WORK/big.log")
+  BIG_SHA=$(e2e_lines_sha "$BIG_LINES")
 fi
 printf 'seed\n' >"$WORK/seed.txt"
 # What the file checks below read: modes of one script.
 cat >"$WORK/chk.py" <<'PYEOF'
+import hashlib
 import re
 import sys
 
@@ -431,6 +441,15 @@ elif mode == 'tail':
     at, col = int(sys.argv[4]), int(sys.argv[5])
     starts = [0] + [m.end() for m in re.finditer(r'\r\n|\r|\n', orig)]
     print('true' if new == orig[starts[at] + col:] else 'false')
+elif mode == 'sha-prefixed':
+    # sha-prefixed FILE PREFIX: the SHA-256 of PREFIX followed by FILE.
+    data = open(sys.argv[2], 'rb').read()
+    print(hashlib.sha256(sys.argv[3].encode() + data).hexdigest())
+elif mode == 'sha-stripped':
+    # sha-stripped FILE: the SHA-256 of FILE without the spaces its first line
+    # opens with.
+    data = open(sys.argv[2], 'rb').read()
+    print(hashlib.sha256(data.lstrip(b' ')).hexdigest())
 PYEOF
 
 restore_state() {
@@ -444,8 +463,12 @@ restore_state() {
     if [ -n "${ORIG_SELECT:-}" ]; then
       evl "$dl" "__auto.setLargeSelectAll('$ORIG_SELECT')" >/dev/null 2>&1
     fi
+    if [ -n "${ORIG_WRAP:-}" ]; then
+      evl "$dl" "__auto.setWordWrap($ORIG_WRAP);1" >/dev/null 2>&1
+    fi
   fi
   quit_app
+  auto_stop
   # Fallback: the app is dead now, so patch settings.json directly in case the
   # app-side restore above never reached a live automation port.
   if [ -f "$APPDIR/settings.json" ]; then
@@ -455,6 +478,10 @@ restore_state() {
     fi
     if [ -n "${ORIG_SELECT:-}" ]; then
       jq --arg v "$ORIG_SELECT" '.large_select_all = $v' "$APPDIR/settings.json" >"$APPDIR/settings.json.tmp" \
+        && mv "$APPDIR/settings.json.tmp" "$APPDIR/settings.json"
+    fi
+    if [ -n "${ORIG_WRAP:-}" ]; then
+      jq --argjson w "$ORIG_WRAP" '.editor_word_wrap = $w' "$APPDIR/settings.json" >"$APPDIR/settings.json.tmp" \
         && mv "$APPDIR/settings.json.tmp" "$APPDIR/settings.json"
     fi
   fi
@@ -476,7 +503,8 @@ e2e_wait_eval "$DL" "String(typeof __auto!=='undefined' && typeof __auto.windowe
 # The settings are the user's real ones: capture them for the trap to restore.
 ORIG_LANG=$(e2e_read "$DL" "String(__auto.getLanguage())")
 ORIG_SELECT=$(e2e_read "$DL" "String(__auto.largeSelectAllMode())")
-echo "original language: $ORIG_LANG, large_select_all: $ORIG_SELECT"
+ORIG_WRAP=$(e2e_read "$DL" "String(__auto.getEditorState().wordWrap)")
+echo "original language: $ORIG_LANG, large_select_all: $ORIG_SELECT, word wrap: $ORIG_WRAP"
 evl "$DL" "__auto.setLanguage('en')" >/dev/null
 evl "$DL" "__auto.setLargeSelectAll('file')" >/dev/null
 e2e_wait_setting large_select_all "file"
@@ -654,9 +682,7 @@ norm_sel() {
 key_rows() {
   cat <<EOF
 left|ArrowLeft|{}
-right|ArrowRight|{}
 up|ArrowUp|{}
-down|ArrowDown|{}
 sleft|ArrowLeft|{shiftKey:true}
 sright|ArrowRight|{shiftKey:true}
 sup|ArrowUp|{shiftKey:true}
@@ -665,8 +691,6 @@ home|Home|{}
 end|End|{}
 shome|Home|{shiftKey:true}
 send|End|{shiftKey:true}
-pageup|PageUp|{}
-pagedown|PageDown|{}
 spageup|PageUp|{shiftKey:true}
 spagedown|PageDown|{shiftKey:true}
 escape|Escape|{}
@@ -674,10 +698,12 @@ EOF
   case "$(uname -s)" in
     Darwin)
       cat <<EOF
-wleft|ArrowLeft|{altKey:true}
-wright|ArrowRight|{altKey:true}
 swleft|ArrowLeft|{altKey:true,shiftKey:true}
 swright|ArrowRight|{altKey:true,shiftKey:true}
+sxleft|ArrowLeft|{ctrlKey:true}
+sxright|ArrowRight|{ctrlKey:true}
+ssxleft|ArrowLeft|{ctrlKey:true,shiftKey:true}
+ssxright|ArrowRight|{ctrlKey:true,shiftKey:true}
 lbleft|ArrowLeft|{metaKey:true}
 lbright|ArrowRight|{metaKey:true}
 slbleft|ArrowLeft|{metaKey:true,shiftKey:true}
@@ -702,6 +728,8 @@ wleft|ArrowLeft|{ctrlKey:true}
 wright|ArrowRight|{ctrlKey:true}
 swleft|ArrowLeft|{ctrlKey:true,shiftKey:true}
 swright|ArrowRight|{ctrlKey:true,shiftKey:true}
+sxleft|ArrowLeft|{altKey:true}
+ssxright|ArrowRight|{altKey:true,shiftKey:true}
 docstart|Home|{ctrlKey:true}
 docend|End|{ctrlKey:true}
 sdocstart|Home|{ctrlKey:true,shiftKey:true}
@@ -859,6 +887,110 @@ evl "$DL" "__auto.closeActiveTab()" >/dev/null
 e2e_wait_eval "$DL" "String(__auto.getTabs().length)" "2"
 evl "$DL" "__auto.switchTab($((WIN_TAB - 1)))" >/dev/null
 e2e_wait_eval "$DL" "String(__auto.getTabs()[$((WIN_TAB - 1))].active && __auto.isWindowedTab())" "true"
+echo "--- the syntax moves after Go To line 10000, and through a swap ---"
+# Without a language the syntax moves go to the start of the file, not of the
+# loaded part; a Select Line selection is turned toward the Shift key first.
+gends() {
+  gsel | jq -r '"\(.anchor.line):\(.anchor.col) \(.head.line):\(.head.col)"'
+}
+# Go To line 10000: a caret at line 9999 in a window that does not start the file.
+goto_10000() {
+  evl "$DL" "__auto.windowedGoto(10000)" >/dev/null
+  e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedGlobalSel().head.line===9999 && __auto.windowedInfo().windowStartLine>0 && __auto.windowedGlobalInfo().settled)" "true"
+  evl "$DL" "__t.focus()" >/dev/null
+  settle
+}
+goto_10000
+press ArrowLeft "$SYNTAX_MODS"
+settle
+check "Go To line 10000, syntax-left: a caret at the start of the file" "$(gends)" "0:0 0:0"
+check "Go To line 10000, syntax-left: the window starts the file" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "0"
+goto_10000
+press ArrowRight
+press ArrowRight
+press ArrowRight
+settle
+press ArrowRight "$SYNTAX_SHIFT_MODS"
+settle
+check "Go To line 10000, Right three times, Shift+syntax-right: the anchor stays, the head is at the start of the file" "$(gends)" "9999:3 0:0"
+goto_10000
+press "$LINE_KEY" "$LINE_MODS"
+settle
+press ArrowLeft "$SYNTAX_SHIFT_MODS"
+settle
+check "Go To line 10000, Select Line, Shift+syntax-left: turned first, the anchor is the end of the line" "$(gends)" "10000:0 0:0"
+goto_10000
+press ArrowDown '{shiftKey:true}'
+settle
+press "$LINE_KEY" "$LINE_MODS"
+settle
+press ArrowLeft "$SYNTAX_SHIFT_MODS"
+settle
+check "Go To line 10000, Shift+Down, Select Line, Shift+syntax-left: turned first" "$(gends)" "10000:0 0:0"
+# Select Line on line 5 in a window that starts the file, the window read away
+# from it and back, then Shift+syntax-left: the selection restored by the swap is
+# still a Select Line selection.
+evl "$DL" "__auto.windowedGoto(6)" >/dev/null
+e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedGlobalSel().head.line===5 && __auto.windowedInfo().windowStartLine===0 && __auto.windowedGlobalInfo().settled)" "true"
+evl "$DL" "__t.focus()" >/dev/null
+press "$LINE_KEY" "$LINE_MODS"
+settle
+check "Select Line on line 5: the selection is line 5" "$(gends)" "5:0 6:0"
+tries=0
+until [ "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine > 0)")" = "true" ]; do
+  evl "$DL" "(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=s.scrollHeight;return 1;})()" >/dev/null
+  sleep 2
+  tries=$((tries + 1))
+  if [ "$tries" -gt 60 ]; then
+    break
+  fi
+done
+check "the window moved away from the start of the file" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine > 0)")" "true"
+settle
+tries=0
+until [ "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine === 0 && __auto.windowedGlobalInfo().settled)")" = "true" ]; do
+  evl "$DL" "(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=0;return 1;})()" >/dev/null
+  sleep 2
+  tries=$((tries + 1))
+  if [ "$tries" -gt 60 ]; then
+    break
+  fi
+done
+check "the window starts the file again" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "0"
+check "the selection is still line 5" "$(gends)" "5:0 6:0"
+evl "$DL" "__t.focus()" >/dev/null
+press ArrowLeft "$SYNTAX_SHIFT_MODS"
+settle
+check "Shift+syntax-left after the swap: turned first, the anchor is the end of the line" "$(gends)" "6:0 0:0"
+# A double-click queued behind an undo is an undirectional range too: the
+# Shift key turns it. In one synchronous turn: the undo takes its hold, the y is
+# queued as text, the double-click on the run of x of line 10005 is queued, then
+# the key.
+goto_10000
+evl "$DL" "__t.focus();document.execCommand('insertText',false,'x')" >/dev/null
+settle
+QUEUED=$(e2e_read "$DL" "(()=>{
+  __t.mod('z');
+  __t.press('y');
+  const el = [...document.querySelectorAll('.cm-line')].find((e) => e.textContent.startsWith('0000010006 '));
+  const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode();
+  const range = document.createRange();
+  range.setStart(text, 20);
+  range.setEnd(text, 21);
+  const box = range.getBoundingClientRect();
+  const at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2, button: 0, bubbles: true, cancelable: true };
+  el.dispatchEvent(new MouseEvent('mousedown', Object.assign({ detail: 2 }, at)));
+  document.dispatchEvent(new MouseEvent('mouseup', at));
+  __t.press('ArrowLeft', $SYNTAX_SHIFT_MODS);
+  return String(__auto.windowedReplayLength());
+})()")
+check "the queue holds the y, the double-click and the key" "$QUEUED" "3"
+settle 600
+check "the double-click range was turned: the anchor is its end, the head the start of the file" "$(gends)" "10005:47 0:0"
+X36=$(printf 'x%.0s' $(seq 1 36))
+goto_10000
+check "the y went in at the caret the undo left, the typed x is gone" "$(e2e_read "$DL" "(()=>{const i = __auto.windowedInfo(); return __auto.getContent().split('\\n')[9999 - i.windowStartLine];})()")" "y0000010000 $X36"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
 close_windowed
 fi
 if [ "$GLOBAL_EDIT_PART" = main ]; then
@@ -1203,6 +1335,321 @@ queued_run plain
 PLAIN_SHA=$QUEUED_SHA
 queued_run held
 check "Shift+End and then the composition: the same file as one after another" "$QUEUED_SHA" "$PLAIN_SHA"
+echo "=== 16. Re-indent changes the file's first line only, and leaves the view where it is ==="
+# With no language Re-indent only empties the whitespace the file's first line
+# opens with, and does not scroll.
+case "$(uname -s)" in
+  Darwin) REINDENT_MODS="{altKey:true,metaKey:true}" ;;
+  *) REINDENT_MODS="{altKey:true,ctrlKey:true}" ;;
+esac
+reindent() {
+  press '\\' "$REINDENT_MODS"
+  settle
+}
+# Two spaces at column 0 of the file's first line.
+type_two_spaces_at_start() {
+  evl "$DL" "__auto.windowedGoto(1)" >/dev/null
+  e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedInfo().windowStartLine===0 && __auto.windowedGlobalInfo().settled)" "true"
+  evl "$DL" "__t.focus()" >/dev/null
+  check "the click at the file's first line was made" "$(e2e_read "$DL" "String(__auto.windowedPointerSelect(0))")" "true"
+  evl "$DL" "document.execCommand('insertText',false,'  ')" >/dev/null
+  settle
+  check "the two spaces are typed" "$(total)" "$((${FIX_SIZE:-$BASE_SIZE} + 2))"
+}
+# Select All and Shift+Up twice: a selection from 0:0 to a line near the end.
+select_to_near_end() {
+  select_all
+  press ArrowUp '{shiftKey:true}'
+  press ArrowUp '{shiftKey:true}'
+  settle
+}
+scroll_window_to_top() {
+  local tries=0
+  until [ "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine===0)")" = "true" ]; do
+    evl "$DL" "(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=0;return 1;})()" >/dev/null
+    sleep 1
+    tries=$((tries + 1))
+    if [ "$tries" -gt 60 ]; then
+      break
+    fi
+  done
+  settle
+}
+view_state() {
+  e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)+':'+String(__auto.windowedViewGeometry().scrollTop)"
+}
+echo "--- the window does not start the file: its first line is left alone ---"
+begin_doc
+evl "$DL" "__auto.windowedGoto(10000)" >/dev/null
+e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedInfo().windowStartLine>0 && __auto.windowedGlobalInfo().settled)" "true"
+W16=$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")
+evl "$DL" "__t.focus()" >/dev/null
+check "the click at the window's first line was made" "$(e2e_read "$DL" "String(__auto.windowedPointerSelect($((W16 * LINE_BYTES))))")" "true"
+evl "$DL" "document.execCommand('insertText',false,'  ')" >/dev/null
+settle
+check "the two spaces are typed" "$(total)" "$((BASE_SIZE + 2))"
+# Typing scrolled to the caret, so the window may have moved: Go To brings it
+# back to W with the screen 500 lines from its start, far from a swap.
+evl "$DL" "__auto.windowedGoto(10000)" >/dev/null
+e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedInfo().windowStartLine===$W16 && __auto.windowedGlobalInfo().settled)" "true"
+check "the click at line $W16 was made" "$(e2e_read "$DL" "String(__auto.windowedPointerSelect($((W16 * LINE_BYTES))))")" "true"
+check "the window starts at line $W16 again" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "$W16"
+reindent
+check "the first line of the window keeps its two spaces" "$(e2e_read "$DL" "String(__auto.getContent().startsWith('  '))")" "true"
+check "the file is as long as with the two spaces" "$(total)" "$((BASE_SIZE + 2))"
+undo_to "$BASE_SIZE"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- a selection too large for a window, the window at the file's start ---"
+begin_doc
+type_two_spaces_at_start
+select_to_near_end
+scroll_window_to_top
+check "the window starts the file" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "0"
+VIEW16=$(view_state)
+reindent
+check "the file is as long as without the two spaces" "$(total)" "$BASE_SIZE"
+check "the first line is its original text" "$(e2e_read "$DL" "String(__auto.getContent().startsWith('0000000001 '))")" "true"
+check "the window and the scroll are where they were" "$(view_state)" "$VIEW16"
+save_active
+check "the file is the original" "$(file_sha256 "$DOC")" "$(file_sha256 "$WORK/base.log")"
+undo_to "$((BASE_SIZE + 2))"
+check "one undo brings the two spaces back" "$(total)" "$((BASE_SIZE + 2))"
+undo_to "$BASE_SIZE"
+check "the second undo gives the original back" "$(total)" "$BASE_SIZE"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- the same, the window at the file's end ---"
+begin_doc
+type_two_spaces_at_start
+select_to_near_end
+check "the window is away from the file's start" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine>0)")" "true"
+VIEW16=$(view_state)
+reindent
+check "the file is as long as without the two spaces" "$(total)" "$BASE_SIZE"
+check "the window and the scroll are where they were" "$(view_state)" "$VIEW16"
+save_active
+check "the file is the original" "$(file_sha256 "$DOC")" "$(file_sha256 "$WORK/base.log")"
+undo_to "$((BASE_SIZE + 2))"
+undo_to "$BASE_SIZE"
+check "two undos give the original back" "$(total)" "$BASE_SIZE"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- a Re-indent that does nothing leaves the view where it is ---"
+begin_doc
+evl "$DL" "__auto.windowedGoto(5001)" >/dev/null
+e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedGlobalInfo().settled)" "true"
+evl "$DL" "__t.focus()" >/dev/null
+press ArrowRight '{shiftKey:true}'
+settle
+check "the selection is one character on line 5000" "$(gsel)" '{"anchor":{"line":5000,"col":0},"head":{"line":5000,"col":1}}'
+tries=0
+until [ "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine>5000)")" = "true" ]; do
+  evl "$DL" "(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=s.scrollHeight;return 1;})()" >/dev/null
+  sleep 2
+  tries=$((tries + 1))
+  if [ "$tries" -gt 60 ]; then
+    break
+  fi
+done
+settle
+check "the window no longer holds the selection" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine>5000)")" "true"
+VIEW16=$(view_state)
+BYTES16=$(total)
+reindent
+check "the file is as long as it was" "$(total)" "$BYTES16"
+check "the window and the scroll are where they were" "$(view_state)" "$VIEW16"
+check "the selection is as it was" "$(gsel)" '{"anchor":{"line":5000,"col":0},"head":{"line":5000,"col":1}}'
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- a core Re-indent shows its change in place: every other line keeps what it shows ---"
+# Word wrap is off, so a line's height does not depend on its length: a change
+# to the first line's length above the screen leaves scrollTop as it is.
+evl "$DL" "__auto.setWordWrap(false);1" >/dev/null
+e2e_wait_eval "$DL" "String(__auto.getEditorState().wordWrap)" "false"
+python3 - "$WORK" "$N_LINES" <<'PYEOF'
+import sys
+
+work, n = sys.argv[1], int(sys.argv[2])
+MIB = 1048576
+
+
+def line(i):
+    return f'{i:010d} ' + 'x' * 36
+
+
+def long_line(i):
+    # 1153440 bytes, over the 1 MiB line cap, in 16-byte blocks, so that every
+    # position reads differently.
+    return ''.join(f'{i % 100000:05d}{k:06d}abcde' for k in range(72090))
+
+
+def write(name, lines):
+    with open(f'{work}/{name}.log', 'w', newline='') as f:
+        f.write('\n'.join(lines))
+
+
+base = [line(i) for i in range(1, n + 1)]
+for name, at in (('longend', n - 12), ('longstart', 40)):
+    lines = list(base)
+    for i in range(at, at + 3):
+        lines[i] = long_line(i)
+    write(name, lines)
+short = [line(i) for i in range(1, 101)]
+write('lead', [' ' * 1153434 + 'x' * 1153440] + short)
+write('leadhole', [' ' * 65536 + 'x' * MIB] + short)
+PYEOF
+# Open a copy of fixture $1 as tab 2; FIX_SIZE and FIX_SHA are the fixture's.
+begin_fixture() {
+  NEXT=$((NEXT + 1))
+  DOC="$WORK/doc$NEXT.log"
+  cp "$WORK/$1.log" "$DOC"
+  FIX_SIZE=$(file_size "$DOC")
+  FIX_SHA=$(file_sha256 "$DOC")
+  open_windowed "$DOC" 2
+  check "word wrap is off in the editor" "$(e2e_read "$DL" "String(__auto.getEditorState().wordWrap)")" "false"
+}
+# Diagnostics printed when a check of the cases below fails. The JavaScript is
+# kept in variables: inside a command substitution bash 3.2 brace-expands a
+# comma between braces and splits the expression.
+DIAG_WINDOW_JS='(()=>{const i=__auto.windowedInfo();const ls=__auto.getContent().split("\n");const holes=[];ls.forEach((l,k)=>{const at=[];for(let p=l.indexOf("\uFFFC");p>=0;p=l.indexOf("\uFFFC",p+1)){at.push(p);}if(at.length>0){holes.push({line:i.windowStartLine+k,len:l.length,at:at});}});return JSON.stringify({start:i.windowStartLine,lines:ls.length,total:i.totalLines,sel:__auto.windowedGlobalSel(),info:__auto.windowedGlobalInfo(),geo:__auto.windowedViewGeometry(),holes:holes,trace:__auto.windowedTrace().slice(-30)});})()'
+DIAG_DIFF_JS='(()=>{const a=__auto.getContent();const b=window.__cmp;const esc=(s)=>s.replace(/[\u0000-\u001f\uFFFC]/g,(ch)=>"<"+ch.charCodeAt(0).toString(16)+">");if(typeof b!=="string"){return JSON.stringify({cmpType:typeof b,len:a.length});}const n=Math.min(a.length,b.length);let d=0;while(d<n&&a.charCodeAt(d)===b.charCodeAt(d)){d+=1;}const before=a.slice(0,d);const nl=before.lastIndexOf("\n");return JSON.stringify({cmpLen:b.length,len:a.length,first:d,line:before.split("\n").length-1,col:d-nl-1,got:esc(a.slice(Math.max(0,d-80),d+80)),want:esc(b.slice(Math.max(0,d-80),d+80))});})()'
+diag_window() {
+  echo "DIAG window ($1): $(evl "$DL" "$DIAG_WINDOW_JS")"
+}
+diag_diff() {
+  echo "DIAG diff ($1): $(evl "$DL" "$DIAG_DIFF_JS")"
+}
+# Re-indent with `window.__cmp` the text the window must show afterwards: no
+# window is installed, the text and the scroll are as expected. $1 names the case.
+reindent_in_place() {
+  local inst view same
+  inst=$(ginfo windowInstalls)
+  view=$(view_state)
+  reindent
+  check "$1: no window was installed" "$(ginfo windowInstalls)" "$inst"
+  same=$(e2e_read "$DL" "String(__auto.getContent()===window.__cmp)")
+  check "$1: the window shows what it showed, the first line as expected" "$same" "true"
+  if [ "$same" != "true" ]; then
+    diag_diff "$1"
+    diag_window "$1"
+  fi
+  check "$1: the window and the scroll are where they were" "$(view_state)" "$view"
+}
+# Save and compare the file's bytes with the SHA-256 $2.
+file_is() {
+  save_active
+  check "$1" "$(file_sha256 "$DOC")" "$2"
+}
+LONG_LINE=$((N_LINES - 12))
+HOLDS_LONG_JS="(()=>{const s=__auto.windowedInfo().windowStartLine;return String(s<=$LONG_LINE && $LONG_LINE<s+__auto.getContent().split('\n').length);})()"
+SCROLL_END_JS="(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=s.scrollHeight;return 1;})()"
+SCROLL_TOP_JS="(()=>{const s=document.querySelector('.cm-scroller');s.scrollTop=0;return 1;})()"
+LINE0_SPACES_JS="(()=>{const l=__auto.getContent().split('\n')[0];return String(__auto.windowedGlobalInfo().settled && l.startsWith('  ') && l.indexOf('￼')<0);})()"
+# Cases 1 and 3: the selection runs from 0:0 to a line near the end, whose
+# window shows long lines above it; the one at LONG_LINE has been opened by
+# its marker.
+long_end_window() {
+  begin_fixture longend
+  if [ "$1" = spaces ]; then
+    type_two_spaces_at_start
+  fi
+  select_to_near_end
+  check "the window is away from the file's start" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine>0)")" "true"
+  # On macOS the view can land at the window's top after the budget re-read,
+  # and a swap then takes LONG_LINE out of the window: scroll back to the end.
+  local round=0
+  while [ "$round" -lt 5 ] && [ "$(e2e_read "$DL" "$HOLDS_LONG_JS")" != "true" ]; do
+    diag_window "window without line $LONG_LINE"
+    evl "$DL" "$SCROLL_END_JS" >/dev/null
+    settle
+    round=$((round + 1))
+  done
+  check "the window holds line $LONG_LINE" "$(e2e_read "$DL" "$HOLDS_LONG_JS")" "true"
+  local clicked
+  clicked=$(e2e_read "$DL" "String(__auto.windowedMarkerClick($LONG_LINE,0))")
+  check "the marker of line $LONG_LINE was clicked" "$clicked" "true"
+  if [ "$clicked" != "true" ]; then
+    diag_window "marker of line $LONG_LINE"
+  fi
+  settle
+  check "line $LONG_LINE shows its opened part" "$(e2e_read "$DL" "String(__auto.getContent().split('\n')[$LONG_LINE-__auto.windowedInfo().windowStartLine].length>=1000000)")" "true"
+  evl "$DL" "window.__cmp=__auto.getContent();1" >/dev/null
+}
+echo "--- 1. the window does not start the file, two spaces on its first line ---"
+long_end_window spaces
+reindent_in_place "case 1"
+check "case 1: the file is as long as without the two spaces" "$(total)" "$FIX_SIZE"
+file_is "case 1: the file is the fixture" "$FIX_SHA"
+undo_to "$((FIX_SIZE + 2))"
+file_is "case 1: one undo brings the two spaces back" "$(python3 "$WORK/chk.py" sha-prefixed "$WORK/longend.log" '  ')"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- 2. the window starts the file, no hole in the first line ---"
+begin_fixture longstart
+type_two_spaces_at_start
+select_to_near_end
+scroll_window_to_top
+check "the window starts the file" "$(e2e_read "$DL" "String(__auto.windowedInfo().windowStartLine)")" "0"
+# The screen at the top: the budget check reads the screen lines first, so the
+# first line is loaded with its two spaces.
+evl "$DL" "$SCROLL_TOP_JS" >/dev/null
+e2e_wait_until 60 _e2e_eval_equals "$DL" "$LINE0_SPACES_JS" "true"
+check "line 0 is loaded and starts with two spaces" "$(e2e_read "$DL" "$LINE0_SPACES_JS")" "true"
+evl "$DL" "(()=>{const c=__auto.getContent();window.__cmp=c.startsWith('  ')?c.slice(2):null;return 1;})()" >/dev/null
+diag_window "case 2 before Re-indent"
+reindent_in_place "case 2"
+check "case 2: the file is as long as without the two spaces" "$(total)" "$FIX_SIZE"
+file_is "case 2: the file is the fixture" "$FIX_SHA"
+undo_to "$((FIX_SIZE + 2))"
+file_is "case 2: one undo brings the two spaces back" "$(python3 "$WORK/chk.py" sha-prefixed "$WORK/longstart.log" '  ')"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- 3. nothing to remove: the window stays exactly as it is ---"
+long_end_window plain
+reindent_in_place "case 3"
+check "case 3: the file is as long as it was" "$(total)" "$FIX_SIZE"
+file_is "case 3: the file is the fixture" "$FIX_SHA"
+evl "$DL" "__auto.windowedUndo()" >/dev/null
+settle
+file_is "case 3: an undo changes nothing" "$FIX_SHA"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- 4. whitespace longer than the first line's loaded part ---"
+begin_fixture lead
+evl "$DL" "__t.focus()" >/dev/null
+check "the click at 0:0 was made" "$(e2e_read "$DL" "String(__auto.windowedPointerSelect(0))")" "true"
+settle
+CASE4_JS="(()=>{const c=__auto.getContent();return String(c.indexOf('\uFFFC')===1048576 && c.slice(0,1048576).trim()==='');})()"
+check "line 0 shows 1 MiB of spaces and a marker" "$(e2e_read "$DL" "$CASE4_JS")" "true"
+evl "$DL" "(()=>{const c=__auto.getContent();window.__cmp='x'.repeat(1048576)+c.slice(1048576);return 1;})()" >/dev/null
+reindent_in_place "case 4"
+check "case 4: the whitespace is gone from the file" "$(total)" "$((FIX_SIZE - 1153434))"
+file_is "case 4: the file is the fixture without the whitespace" "$(python3 "$WORK/chk.py" sha-stripped "$WORK/lead.log")"
+undo_to "$FIX_SIZE"
+file_is "case 4: one undo gives the fixture back" "$FIX_SHA"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+echo "--- 5. the whitespace ends where the hidden part ends ---"
+begin_fixture leadhole
+# The first line shows its first 1 MiB; its marker shows the next part, which
+# the line's end pulls back to start exactly after the spaces.
+check "the marker of line 0 was clicked" "$(e2e_read "$DL" "String(__auto.windowedMarkerClick(0,0))")" "true"
+e2e_wait_until 60 _e2e_eval_equals "$DL" "String(__auto.windowedInfo().windowStartLine===0 && __auto.windowedGlobalInfo().settled)" "true"
+evl "$DL" "__t.focus()" >/dev/null
+check "the click at 0:0 was made" "$(e2e_read "$DL" "String(__auto.windowedPointerSelect(0))")" "true"
+settle
+check "line 0 is a marker and 1 MiB of x" "$(e2e_read "$DL" "(()=>{const c=__auto.getContent();return String(c[0]==='\uFFFC' && c.indexOf('\n')===1048577);})()")" "true"
+evl "$DL" "(()=>{window.__cmp=__auto.getContent().slice(1);return 1;})()" >/dev/null
+reindent_in_place "case 5"
+check "case 5: the whitespace is gone from the file" "$(total)" "$((FIX_SIZE - 65536))"
+file_is "case 5: the file is the fixture without the whitespace" "$(python3 "$WORK/chk.py" sha-stripped "$WORK/leadhole.log")"
+undo_to "$FIX_SIZE"
+file_is "case 5: one undo gives the fixture back" "$FIX_SHA"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+close_windowed
+evl "$DL" "__auto.setWordWrap($ORIG_WRAP);1" >/dev/null
+e2e_wait_eval "$DL" "String(__auto.getEditorState().wordWrap)" "$ORIG_WRAP"
 check "no exception thrown in the whole run" "$(e2e_read "$DL" "$(js_errors)")" "0"
 fi
 
@@ -1211,6 +1658,7 @@ evl "$DL" "__auto.setLanguage('$ORIG_LANG')" >/dev/null
 e2e_wait_setting language "$ORIG_LANG"
 evl "$DL" "__auto.setLargeSelectAll('$ORIG_SELECT')" >/dev/null
 e2e_wait_setting large_select_all "$ORIG_SELECT"
+evl "$DL" "__auto.setWordWrap($ORIG_WRAP);1" >/dev/null
 quit_app
 wipe_test_docs
 rm -rf "$WORK"

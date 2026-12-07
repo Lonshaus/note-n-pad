@@ -123,8 +123,8 @@ export function charToByte(
  *  null for an offset strictly inside a two-byte `\r\n` or a hole of `holes`: no
  *  document position matches it (a reload can merge a lone `\r` and a `\n` into
  *  one break).
- *  ponytail: re-encodes each code point (O(window)) but runs only per undo/redo,
- *  not per keystroke; add a per-line byte index if it ever shows on the profile. */
+ *  ponytail: one native encode per skipped chunk plus a per-character walk of at
+ *  most one chunk per call; add a per-line byte index if it ever shows on the profile. */
 export function byteToChar(
   doc: string,
   breaks: readonly string[],
@@ -147,6 +147,21 @@ export function byteToCharAt(
   traceSlow('byteToChar', started, doc.length);
   return chars;
 }
+/** UTF-16 units per chunk that `scanByteToChar` skips with one native encode. */
+export const SCAN_CHUNK = 65536;
+/** Per-character steps `scanByteToChar` has taken; read by tests only. */
+export const scanWork = { steps: 0 };
+const chunkBuf = new Uint8Array(3 * SCAN_CHUNK);
+/** UTF-8 length of one code point; a lone surrogate counts 3 (U+FFFD). */
+export function utf8Width(code: number): number {
+  if (code < 0x80) {
+    return 1;
+  }
+  if (code < 0x800) {
+    return 2;
+  }
+  return code >= 0x10000 ? 4 : 3;
+}
 function scanByteToChar(
   doc: string,
   breaks: readonly string[],
@@ -160,32 +175,66 @@ function scanByteToChar(
   let chars = 0;
   let k = 0;
   let h = 0;
-  for (const ch of doc) {
-    if (bytes >= byteOffset) {
-      break;
+  while (chars < doc.length) {
+    let end = Math.min(chars + SCAN_CHUNK, doc.length);
+    // Never end a chunk between a high and a low surrogate.
+    if (
+      end < doc.length &&
+      (doc.charCodeAt(end - 1) & 0xfc00) === 0xd800 &&
+      (doc.charCodeAt(end) & 0xfc00) === 0xdc00
+    ) {
+      end -= 1;
     }
-    let width: number;
-    while (holes !== undefined && (holes[h]?.from ?? chars) < chars) {
-      h += 1;
+    const piece = doc.slice(chars, end);
+    let chunkBytes = encoder.encodeInto(piece, chunkBuf).written;
+    const lfs = countLf(doc, chars, end);
+    for (let i = 0; i < lfs; i += 1) {
+      chunkBytes += (breaks[k + i] ?? '\n').length - 1;
     }
-    const hole = holes?.[h];
-    if (hole !== undefined && hole.from === chars) {
-      width = hole.bytes;
-      h += 1;
-      if (bytes + width > byteOffset) {
-        return 'hole';
+    let holeEnd = h;
+    while (holes !== undefined && (holes[holeEnd]?.from ?? end) < end) {
+      const hole = holes[holeEnd];
+      if (hole !== undefined && hole.from >= chars) {
+        chunkBytes += hole.bytes - PLACEHOLDER_BYTES;
       }
-    } else if (ch === '\n') {
-      width = (breaks[k] ?? '\n').length;
-      k += 1;
-      if (width === 2 && bytes + 1 === byteOffset) {
-        return 'crlf';
-      }
-    } else {
-      width = byteLength(ch);
+      holeEnd += 1;
     }
-    bytes += width;
-    chars += ch.length;
+    if (bytes + chunkBytes < byteOffset) {
+      bytes += chunkBytes;
+      chars = end;
+      k += lfs;
+      h = holeEnd;
+      continue;
+    }
+    for (const ch of piece) {
+      if (bytes >= byteOffset) {
+        break;
+      }
+      scanWork.steps += 1;
+      let width: number;
+      while (holes !== undefined && (holes[h]?.from ?? chars) < chars) {
+        h += 1;
+      }
+      const hole = holes?.[h];
+      if (hole !== undefined && hole.from === chars) {
+        width = hole.bytes;
+        h += 1;
+        if (bytes + width > byteOffset) {
+          return 'hole';
+        }
+      } else if (ch === '\n') {
+        width = (breaks[k] ?? '\n').length;
+        k += 1;
+        if (width === 2 && bytes + 1 === byteOffset) {
+          return 'crlf';
+        }
+      } else {
+        width = utf8Width(ch.codePointAt(0) ?? 0);
+      }
+      bytes += width;
+      chars += ch.length;
+    }
+    return chars;
   }
   return chars;
 }
@@ -790,6 +839,18 @@ export function selectionFilters(deps: SelectionFilterDeps): Extension[] {
     }),
   ];
 }
+/** The filter that drops Re-indent's change while the window does not start the
+ *  file: without a language the only line it can change is the file's first,
+ *  never the window's. Only `indentSelection` has the user event `indent`. */
+export function reindentFilter(startLine: () => number): Extension {
+  return EditorState.transactionFilter.of((tr) =>
+    tr.docChanged &&
+    tr.annotation(Transaction.userEvent) === 'indent' &&
+    startLine() > 0
+      ? []
+      : tr,
+  );
+}
 /** What the filters that route input around the loaded window read from the
  *  editor. `E` is the keydown the component keeps. */
 export interface GlobalFilterDeps<E> {
@@ -950,4 +1011,58 @@ export function globalFilters<E>(deps: GlobalFilterDeps<E>): Extension[] {
       return [];
     }),
   ];
+}
+/** What the editor has in flight after `settled`: true only when `settled` and
+ *  `quiet` hold and nothing else is running, armed or held. */
+export function editorIdle(s: {
+  settled: boolean;
+  swapInFlight: boolean;
+  pendingApplies: number;
+  budgetTimerArmed: boolean;
+  lateOpen: boolean;
+  keptArmed: boolean;
+  shadowActive: boolean;
+  globalOpRunning: boolean;
+  draining: boolean;
+  holds: number;
+  quiet: boolean;
+}): boolean {
+  return (
+    s.settled &&
+    s.quiet &&
+    !s.swapInFlight &&
+    s.pendingApplies === 0 &&
+    !s.budgetTimerArmed &&
+    !s.lateOpen &&
+    !s.keptArmed &&
+    !s.shadowActive &&
+    !s.globalOpRunning &&
+    !s.draining &&
+    s.holds === 0
+  );
+}
+/** Resolves true when `activity()` is unchanged after two frames and a task, or
+ *  after `capMs` when the frames do not come. */
+export function quietAfterFrames(deps: {
+  frame: (cb: () => void) => void;
+  task: (cb: () => void, ms: number) => void;
+  activity: () => number;
+  capMs: number;
+}): Promise<boolean> {
+  const before = deps.activity();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (): void => {
+      if (!done) {
+        done = true;
+        resolve(deps.activity() === before);
+      }
+    };
+    deps.frame(() => {
+      deps.frame(() => {
+        deps.task(finish, 0);
+      });
+    });
+    deps.task(finish, deps.capMs);
+  });
 }

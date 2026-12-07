@@ -9,37 +9,54 @@ import {
   type StateCommand,
   type Transaction,
 } from '@codemirror/state';
-import type { Command, KeyBinding } from '@codemirror/view';
+import { Direction, type Command, type KeyBinding } from '@codemirror/view';
 import {
+  cursorCharRight,
   cursorDocEnd,
   cursorDocStart,
+  cursorGroupLeft,
+  cursorGroupRight,
+  cursorLineDown,
+  cursorPageDown,
+  cursorPageUp,
+  cursorSyntaxLeft,
+  cursorSyntaxRight,
   indentLess,
   indentMore,
+  indentSelection,
   insertNewlineAndIndent,
   selectDocEnd,
   selectDocStart,
   selectLine,
   selectLineDown,
   selectLineUp,
+  selectSyntaxLeft,
+  selectSyntaxRight,
   simplifySelection,
 } from '@codemirror/commands';
 import { REBINDABLE, buildKeymap } from '../editor/keymap';
 import {
+  afterBracketAnswer,
   afterShadowStop,
+  bracketOf,
   classifyCommand,
   dequeueStep,
   docEdgeOutside,
+  docEdgeSelect,
   globalItemAction,
   globalOpPath,
   globalSelectAction,
   globalStartAction,
   groupDecision,
   inputOutside,
+  isReindentChain,
   joinAfterStep,
   keepsInput,
   needsEndPos,
   normalizeBreaks,
   opText,
+  reindentAction,
+  reindentKey,
   selectionOutside,
   shadowStep,
   trackOf,
@@ -54,8 +71,10 @@ import {
 } from './globalRouting';
 import {
   commandChain,
+  composingInWindow,
   copiedRange,
   coreKeyBindings,
+  keptScrollAfter,
   type KeyLayers,
 } from './replayKeys';
 import {
@@ -459,6 +478,233 @@ describe('cm-indent-enter fixture', () => {
     }
   });
 });
+// One case of the Re-indent fixture: what `indentSelection` does with no
+// language. `dispatched` is whether it made a change at all.
+interface ReindentRow {
+  name: string;
+  input: string;
+  anchor: At;
+  head: At;
+  dispatched: boolean;
+  lines: string[];
+  resultAnchor: At;
+  resultHead: At;
+}
+type ReindentCase = Pick<ReindentRow, 'name' | 'input' | 'anchor' | 'head'>;
+const REINDENT_FIXTURE = new URL(
+  './__fixtures__/cm-reindent.json',
+  import.meta.url,
+);
+function runReindent(c: ReindentCase): ReindentRow {
+  const state = EditorState.create({ doc: c.input });
+  const selected = state.update({
+    selection: EditorSelection.single(pos(state, c.anchor), pos(state, c.head)),
+  }).state;
+  let after = selected;
+  let dispatched = false;
+  indentSelection({
+    state: selected,
+    dispatch: (tr) => {
+      dispatched = true;
+      after = tr.state;
+    },
+  });
+  const range = after.selection.main;
+  return {
+    ...c,
+    dispatched,
+    lines: after.doc.toJSON(),
+    resultAnchor: where(after, range.anchor),
+    resultHead: where(after, range.head),
+  };
+}
+const REINDENT_CASES: ReindentCase[] = [
+  {
+    name: 'spaces: a caret before the run',
+    input: '  abc\ndef',
+    anchor: at(0, 0),
+    head: at(0, 0),
+  },
+  {
+    name: 'spaces: a caret inside the run',
+    input: '    abc\ndef',
+    anchor: at(0, 2),
+    head: at(0, 2),
+  },
+  {
+    name: 'spaces: a caret at the end of the run',
+    input: '  abc\ndef',
+    anchor: at(0, 2),
+    head: at(0, 2),
+  },
+  {
+    name: 'spaces: a caret after the run',
+    input: '  abc\ndef',
+    anchor: at(0, 4),
+    head: at(0, 4),
+  },
+  {
+    name: 'tabs: a caret inside the run',
+    input: '\t\tx\ny',
+    anchor: at(0, 1),
+    head: at(0, 1),
+  },
+  {
+    name: 'U+00A0: a caret after the run',
+    input: '\u00a0\u00a0x\ny',
+    anchor: at(0, 3),
+    head: at(0, 3),
+  },
+  {
+    name: 'U+3000: a caret at the end of the run',
+    input: '\u3000x\ny',
+    anchor: at(0, 1),
+    head: at(0, 1),
+  },
+  {
+    name: 'U+FEFF: a caret inside the run',
+    input: '\ufeff \ufeffx\ny',
+    anchor: at(0, 1),
+    head: at(0, 1),
+  },
+  {
+    name: 'U+2028 inside the run',
+    input: ' \u2028 x\ny',
+    anchor: at(0, 3),
+    head: at(0, 3),
+  },
+  {
+    name: 'a mixed run of tab, space and U+00A0',
+    input: ' \t\u00a0x y\nz',
+    anchor: at(0, 5),
+    head: at(0, 5),
+  },
+  {
+    name: 'a run that is the whole line',
+    input: '   \nabc',
+    anchor: at(0, 2),
+    head: at(0, 2),
+  },
+  {
+    name: 'an empty run',
+    input: 'abc\n  def',
+    anchor: at(0, 1),
+    head: at(0, 1),
+  },
+  {
+    name: 'U+0085 is no whitespace',
+    input: '\u0085  x\ny',
+    anchor: at(0, 2),
+    head: at(0, 2),
+  },
+  {
+    name: 'an empty document',
+    input: '',
+    anchor: at(0, 0),
+    head: at(0, 0),
+  },
+  {
+    name: 'a range inside the run',
+    input: '      abc\ndef',
+    anchor: at(0, 1),
+    head: at(0, 4),
+  },
+  {
+    name: 'a range from inside the run to after it',
+    input: '    abc\ndef',
+    anchor: at(0, 2),
+    head: at(0, 6),
+  },
+  {
+    name: 'a reversed range from after the run into it',
+    input: '    abc\ndef',
+    anchor: at(0, 6),
+    head: at(0, 2),
+  },
+  {
+    name: 'a range across lines from the run',
+    input: '  a\n  b\n  c',
+    anchor: at(0, 1),
+    head: at(2, 2),
+  },
+  {
+    name: 'a range across lines ending at column 0',
+    input: '  a\n  b\nc',
+    anchor: at(0, 1),
+    head: at(2, 0),
+  },
+  {
+    name: 'a range ending at column 0 of line 2',
+    input: '  a\nb',
+    anchor: at(0, 0),
+    head: at(1, 0),
+  },
+  {
+    name: 'a reversed range across lines',
+    input: '  a\n  b\n  c',
+    anchor: at(2, 1),
+    head: at(0, 0),
+  },
+  {
+    name: 'a caret on line 2 with whitespace',
+    input: '  a\n  b',
+    anchor: at(1, 1),
+    head: at(1, 1),
+  },
+  {
+    name: 'a range of the lines after line 1',
+    input: '  a\n  b\n  c',
+    anchor: at(1, 0),
+    head: at(2, 2),
+  },
+];
+describe('cm-reindent fixture', () => {
+  it('has a row for every case, with names that are unique', () => {
+    expect(new Set(REINDENT_CASES.map((c) => c.name)).size).toBe(
+      REINDENT_CASES.length,
+    );
+  });
+  it('holds what CodeMirror does for every case', () => {
+    const rows = REINDENT_CASES.map(runReindent);
+    if (process.env['UPDATE_FIXTURE'] === '1') {
+      writeFileSync(REINDENT_FIXTURE, `${JSON.stringify(rows, null, 2)}\n`);
+    }
+    // Parsed values are compared, never the formatting.
+    const stored: unknown = JSON.parse(readFileSync(REINDENT_FIXTURE, 'utf8'));
+    expect(stored).toEqual(rows);
+  });
+  it('changes only the first line, and only when the selection covers it and its run is not empty', () => {
+    for (const row of REINDENT_CASES.map(runReindent)) {
+      const before = row.input.split('\n');
+      for (let i = 1; i < before.length; i += 1) {
+        expect(row.lines[i], `${row.name} line ${i}`).toBe(before[i]);
+      }
+      const run = /^\s*/.exec(before[0] ?? '')?.[0] ?? '';
+      const covers = Math.min(row.anchor.line, row.head.line) === 0;
+      expect(row.dispatched, row.name).toBe(covers && run !== '');
+      expect(row.lines[0], row.name).toBe(
+        covers ? (before[0] ?? '').slice(run.length) : before[0],
+      );
+    }
+  });
+  it('moves a column of the first line left by the run, to 0 at the least', () => {
+    for (const row of REINDENT_CASES.map(runReindent)) {
+      if (!row.dispatched) {
+        expect(row.resultAnchor, row.name).toEqual(row.anchor);
+        expect(row.resultHead, row.name).toEqual(row.head);
+        continue;
+      }
+      const run = (/^\s*/.exec(row.input)?.[0] ?? '').length;
+      for (const [from, to] of [
+        [row.anchor, row.resultAnchor],
+        [row.head, row.resultHead],
+      ] as const) {
+        const col = from.line === 0 ? Math.max(0, from.col - run) : from.col;
+        expect(to, row.name).toEqual({ line: from.line, col });
+      }
+    }
+  });
+});
 // --- Routing -----------------------------------------------------------------
 const sel = (
   anchorLine: number,
@@ -858,6 +1104,49 @@ const select = (select: SelectSpec): GlobalAction => ({
   type: 'select',
   select,
 });
+// The four syntax moves of each platform and the class each one has.
+const SYNTAX_ROWS: [string, Ev, SelectSpec][] = [
+  [
+    'macos',
+    keyEv('ArrowLeft', { ctrlKey: true }),
+    { type: 'docEdge', end: false },
+  ],
+  [
+    'macos',
+    keyEv('ArrowRight', { ctrlKey: true }),
+    { type: 'docEdge', end: false },
+  ],
+  [
+    'macos',
+    keyEv('ArrowLeft', { ctrlKey: true, shiftKey: true }),
+    { type: 'extendSyntax', forward: false },
+  ],
+  [
+    'macos',
+    keyEv('ArrowRight', { ctrlKey: true, shiftKey: true }),
+    { type: 'extendSyntax', forward: true },
+  ],
+  [
+    'windows',
+    keyEv('ArrowLeft', { altKey: true }),
+    { type: 'docEdge', end: false },
+  ],
+  [
+    'windows',
+    keyEv('ArrowRight', { altKey: true }),
+    { type: 'docEdge', end: false },
+  ],
+  [
+    'windows',
+    keyEv('ArrowLeft', { altKey: true, shiftKey: true }),
+    { type: 'extendSyntax', forward: false },
+  ],
+  [
+    'windows',
+    keyEv('ArrowRight', { altKey: true, shiftKey: true }),
+    { type: 'extendSyntax', forward: true },
+  ],
+];
 
 describe('the command table', () => {
   it('has a row for every command of the windowed keymap on every platform', () => {
@@ -904,16 +1193,20 @@ describe('the command table', () => {
     }
   });
 
-  it('keeps the syntax moves as normal for now', () => {
-    expect(actionOf('macos', keyEv('ArrowLeft', { ctrlKey: true }))).toEqual({
-      type: 'normal',
-    });
-    expect(
-      actionOf(
-        'windows',
-        keyEv('ArrowRight', { altKey: true, shiftKey: true }),
-      ),
-    ).toEqual({ type: 'normal' });
+  it('classes the syntax moves as the start of the file', () => {
+    for (const [os, e, spec] of SYNTAX_ROWS) {
+      const classes = commandChain(layersFor(os), e, os).map((c) =>
+        classifyCommand(c, own),
+      );
+      expect(classes, `${os} ${e.key}`).toContainEqual({
+        type: 'select',
+        select: spec,
+      });
+      expect(
+        actionOf(os, e, { sel: LARGE }),
+        `${os} ${e.key} ${e.shiftKey}`,
+      ).toEqual(select(spec));
+    }
   });
 });
 
@@ -1111,6 +1404,201 @@ describe('globalItemAction', () => {
   });
 });
 
+describe('Re-indent', () => {
+  const REINDENT: Record<(typeof OSES)[number], Ev> = {
+    macos: ev('\\', 220, { altKey: true, metaKey: true }),
+    windows: ev('\\', 220, { altKey: true, ctrlKey: true }),
+    linux: ev('\\', 220, { altKey: true, ctrlKey: true }),
+  };
+  const chainOf = (os: (typeof OSES)[number]) =>
+    commandChain(layersFor(os), REINDENT[os], os);
+  const OP = op('reindentFirst');
+  // A window of 2000 lines from `startLine`; `core` is what its first line's
+  // whitespace needs.
+  const windowAt = (startLine: number, core: boolean): WindowLines => ({
+    startLine,
+    lineCount: 2000,
+    reindentCore: () => core,
+  });
+  const routed = (
+    os: (typeof OSES)[number],
+    sel: LineSelection,
+    win: WindowLines,
+  ) =>
+    globalItemAction({
+      item: { kind: 'key' },
+      sel,
+      commands: chainOf(os),
+      panelOpen: false,
+      own,
+      totalLines: TOTAL,
+      win,
+    });
+  const keyOf = (
+    os: (typeof OSES)[number],
+    sel: LineSelection,
+    win: WindowLines,
+  ) =>
+    reindentKey({
+      commands: chainOf(os),
+      panelOpen: false,
+      own,
+      sel,
+      win,
+    });
+  it('is the Re-indent class on every platform', () => {
+    for (const os of OSES) {
+      expect(chainOf(os), os).toHaveLength(1);
+      expect(classifyCommand(chainOf(os)[0] as Command, own), os).toEqual({
+        type: 'reindentFirst',
+      });
+      expect(isReindentChain(chainOf(os), false, own), os).toBe(true);
+    }
+    expect(
+      isReindentChain(
+        commandChain(layersFor('macos'), keyEv('Tab'), 'macos'),
+        false,
+        own,
+      ),
+    ).toBe(false);
+  });
+  it('runs the operation for a core-op selection starting on line 0', () => {
+    for (const os of OSES) {
+      expect(routed(os, LARGE, windowAt(0, false)), os).toEqual(OP);
+      expect(routed(os, sel(5000, 0, 0, 3), windowAt(1000, false)), os).toEqual(
+        OP,
+      );
+    }
+  });
+  it('drops it for a core-op selection starting on a later line', () => {
+    for (const os of OSES) {
+      expect(routed(os, sel(1, 0, 5000, 0), windowAt(0, true)), os).toEqual({
+        type: 'drop',
+      });
+    }
+  });
+  it('runs the operation for a caret on line 0 when the first line needs the core', () => {
+    for (const os of OSES) {
+      const win = windowAt(0, true);
+      expect(routed(os, caret(0, 2), win), os).toEqual(OP);
+      expect(keyOf(os, caret(0, 2), win), os).toBe(true);
+    }
+  });
+  it('leaves the key to the view when the window shows the first line whole', () => {
+    for (const os of OSES) {
+      expect(routed(os, caret(0, 2), windowAt(0, false)), os).toEqual({
+        type: 'normal',
+      });
+      expect(keyOf(os, caret(0, 2), windowAt(0, false)), os).toBe(false);
+    }
+  });
+  it('leaves a selection the window holds that does not start on line 0 to the view', () => {
+    for (const os of OSES) {
+      for (const win of [windowAt(0, true), windowAt(0, false)]) {
+        expect(routed(os, caret(5, 0), win), os).toEqual({ type: 'normal' });
+        expect(keyOf(os, caret(5, 0), win), os).toBe(false);
+      }
+      expect(routed(os, caret(1500, 0), windowAt(1000, false)), os).toEqual({
+        type: 'normal',
+      });
+    }
+  });
+  it('covers the five branches of reindentAction', () => {
+    const win = windowAt(1000, false);
+    // A core-op selection: line 0 runs, later lines drop.
+    expect(reindentAction(sel(0, 0, 5000, 0), win, true)).toEqual(OP);
+    expect(reindentAction(sel(2, 0, 5000, 0), win, true)).toEqual({
+      type: 'drop',
+    });
+    // Held: the view runs it unless the first line needs the core.
+    expect(reindentAction(caret(1200, 0), win, false)).toEqual({
+      type: 'normal',
+    });
+    expect(reindentAction(caret(0, 1), windowAt(0, true), false)).toEqual(OP);
+    // Not held, on line 0 or not.
+    expect(reindentAction(sel(0, 0, 10, 0), win, false)).toEqual(OP);
+    expect(reindentAction(sel(10, 0, 20, 0), win, false)).toEqual({
+      type: 'drop',
+    });
+  });
+  it('runs the operation from a window that starts above 0, whatever its first line holds', () => {
+    // Line 1 of the window has no leading whitespace: `reindentCore` is false.
+    const win = windowAt(1000, false);
+    for (const os of OSES) {
+      expect(routed(os, LARGE, win), os).toEqual(OP);
+      expect(keyOf(os, LARGE, win), os).toBe(true);
+      expect(routed(os, sel(0, 0, 10, 0), win), os).toEqual(OP);
+      expect(keyOf(os, sel(0, 0, 10, 0), win), os).toBe(true);
+      expect(routed(os, sel(10, 0, 20, 0), win), os).toEqual({ type: 'drop' });
+      expect(keyOf(os, sel(10, 0, 20, 0), win), os).toBe(true);
+    }
+  });
+  it('is the drain and the shadow that hand the operation to the whole-file path', () => {
+    const commands = chainOf('macos');
+    const input = {
+      item: { kind: 'key' } as RoutedItem,
+      sel: LARGE,
+      commands,
+      panelOpen: false,
+      own,
+      headMapping: false,
+      ready: false,
+      totalLines: TOTAL,
+      win: windowAt(0, false),
+    };
+    expect(
+      dequeueStep({ ...input, swapping: false, holds: 0, composing: false }),
+    ).toEqual({
+      step: 'global',
+      action: OP,
+    });
+    expect(shadowStep(input)).toEqual({ step: 'global', action: OP });
+    expect(afterShadowStop(OP)).toBe('reread');
+  });
+  it('drops the key as a step, and with the scroll kept an empty queue after it is done', () => {
+    const commands = chainOf('macos');
+    const dropped = dequeueStep({
+      item: { kind: 'key' },
+      sel: sel(10, 0, 5000, 0),
+      commands,
+      panelOpen: false,
+      own,
+      swapping: false,
+      holds: 0,
+      headMapping: false,
+      ready: false,
+      composing: false,
+      totalLines: TOTAL,
+      win: windowAt(0, false),
+    });
+    expect(dropped.step).toBe('drop');
+    const kept = keptScrollAfter(
+      dropped.step,
+      isReindentChain(commands, false, own),
+      false,
+    );
+    expect(kept).toBe(true);
+    const next = (keptScroll: boolean) =>
+      dequeueStep({
+        item: undefined,
+        sel: sel(10, 0, 5000, 0),
+        commands: [],
+        panelOpen: false,
+        own,
+        swapping: false,
+        holds: 0,
+        headMapping: false,
+        ready: false,
+        composing: false,
+        totalLines: TOTAL,
+        win: windowAt(0, false),
+        keptScroll,
+      }).step;
+    expect(next(kept)).toBe('done');
+    expect(next(false)).toBe('swap');
+  });
+});
+
 describe('dequeueStep', () => {
   const base = {
     sel: LARGE,
@@ -1119,6 +1607,7 @@ describe('dequeueStep', () => {
     own,
     swapping: false,
     holds: 0,
+    composing: false,
     headMapping: false,
     ready: false,
     totalLines: TOTAL,
@@ -1172,6 +1661,57 @@ describe('dequeueStep', () => {
     const r = dequeueStep({ ...base, item: { kind: 'key' }, commands });
     expect(r.step).toBe('undo');
     expect(r.action).toEqual({ type: 'undo' });
+  });
+  it('waits at a queued undo or redo while a composition no capture covers is open', () => {
+    for (const kind of ['undo', 'redo'] as const) {
+      for (const sel of [SMALL, LARGE]) {
+        const item: RoutedItem = { kind };
+        expect(
+          dequeueStep({ ...base, item, sel, composing: true }).step,
+          `${kind} ${sel === SMALL ? 'small' : 'large'} composing`,
+        ).toBe('wait');
+        expect(
+          dequeueStep({ ...base, item, sel, composing: false }).step,
+          `${kind} ${sel === SMALL ? 'small' : 'large'} idle`,
+        ).toBe('undo');
+      }
+    }
+  });
+  it('runs a queued undo once the composition is given up', () => {
+    const composing = (givenUp: boolean) =>
+      composingInWindow({ started: true, capturing: false, givenUp });
+    const item: RoutedItem = { kind: 'undo' };
+    expect(
+      dequeueStep({ ...base, item, composing: composing(true) }).step,
+    ).toBe('undo');
+    expect(
+      dequeueStep({ ...base, item, composing: composing(false) }).step,
+    ).toBe('wait');
+  });
+  it('waits at an undo key while a composition no capture covers is open', () => {
+    const commands = commandChain(
+      layersFor('macos'),
+      ev('z', 90, { metaKey: true }),
+      'macos',
+    );
+    const item: RoutedItem = { kind: 'key' };
+    const sel = LARGE;
+    expect(
+      dequeueStep({ ...base, item, commands, sel, composing: true }).step,
+    ).toBe('wait');
+    expect(
+      dequeueStep({ ...base, item, commands, sel, composing: false }).step,
+    ).toBe('undo');
+  });
+  it('lets a composition hold back no item but an undo or redo', () => {
+    const item: RoutedItem = { kind: 'text', userEvent: 'input.type' };
+    expect(dequeueStep({ ...base, item, composing: true }).step).toBe(
+      dequeueStep({ ...base, item, composing: false }).step,
+    );
+    const key: RoutedItem = { kind: 'key', handled: true };
+    expect(
+      dequeueStep({ ...base, item: key, ready: true, composing: true }).step,
+    ).toBe('run');
   });
   it('is the drain step for an item that stays on the window', () => {
     expect(
@@ -1294,6 +1834,7 @@ describe('a move to the start or end of the file from inside the window', () => 
     own,
     headMapping: false,
     ready: true,
+    composing: false,
     totalLines: TOTAL,
   };
 
@@ -1431,6 +1972,246 @@ describe('a move to the start or end of the file from inside the window', () => 
       head: END,
     });
     expect(act(EXTEND_END, cursor).replay).toBe(false);
+  });
+});
+describe('the syntax moves without a language', () => {
+  const TOP = { startLine: 0, lineCount: 100 };
+  const MID = { startLine: 4000, lineCount: 100 };
+  const BOTTOM = { startLine: 8900, lineCount: 100 };
+  const flagged = (s: LineSelection): LineSelection => ({
+    ...s,
+    undirectional: true,
+  });
+  const chainOf = (os: string, e: Ev): Command[] =>
+    commandChain(layersFor(os), e, os);
+  const docEdgeFor = (
+    os: string,
+    e: Ev,
+    inWin: WindowLines,
+    from: LineSelection,
+  ): SelectSpec | undefined =>
+    docEdgeSelect({
+      commands: chainOf(os, e),
+      panelOpen: false,
+      own,
+      totalLines: TOTAL,
+      win: inWin,
+      sel: from,
+    });
+  const actionIn = (
+    os: string,
+    e: Ev,
+    inWin: WindowLines,
+    from: LineSelection,
+  ): GlobalAction =>
+    globalItemAction({
+      item: { kind: 'key' },
+      sel: from,
+      commands: chainOf(os, e),
+      panelOpen: false,
+      own,
+      totalLines: TOTAL,
+      win: inWin,
+    });
+  const MAC_SELECT_ROWS = SYNTAX_ROWS.filter(
+    ([os, e]) => os === 'macos' && e.shiftKey,
+  );
+
+  it('is outside the window only when the window does not start the file', () => {
+    for (const forward of [false, true]) {
+      const spec: SelectSpec = { type: 'extendSyntax', forward };
+      expect(docEdgeOutside(spec, TOP, TOTAL), String(forward)).toBe(false);
+      expect(docEdgeOutside(spec, MID, TOTAL), String(forward)).toBe(true);
+      expect(docEdgeOutside(spec, BOTTOM, TOTAL), String(forward)).toBe(true);
+    }
+  });
+
+  it('is a selection action for a selection the window holds only when the window does not start the file', () => {
+    for (const [os, e, spec] of SYNTAX_ROWS) {
+      const held = sel(4010, 0, 4020, 0);
+      expect(docEdgeFor(os, e, MID, held), `${os} ${e.key}`).toEqual(spec);
+      expect(actionIn(os, e, MID, held), `${os} ${e.key}`).toEqual(
+        select(spec),
+      );
+      const top = sel(10, 0, 20, 0);
+      expect(docEdgeFor(os, e, TOP, top), `${os} ${e.key}`).toBeUndefined();
+      expect(actionIn(os, e, TOP, top), `${os} ${e.key}`).toEqual({
+        type: 'normal',
+      });
+    }
+  });
+
+  it('is a selection action for the selecting key at a window that starts the file but does not hold the selection', () => {
+    const spec = (e: Ev): SelectSpec | undefined =>
+      MAC_SELECT_ROWS.find(([, row]) => row === e)?.[2];
+    const outside = flagged(sel(200, 0, 210, 0));
+    const large = flagged(sel(300, 0, 5000, 0));
+    for (const from of [outside, large]) {
+      for (const [os, e] of MAC_SELECT_ROWS) {
+        expect(docEdgeFor(os, e, TOP, from), e.key).toEqual(spec(e));
+        expect(actionIn(os, e, TOP, from), e.key).toEqual(
+          select(spec(e) as SelectSpec),
+        );
+      }
+      const [os, left] = MAC_SELECT_ROWS[0] as [string, Ev, SelectSpec];
+      const action = actionIn(os, left, TOP, from);
+      if (action.type !== 'select') {
+        throw new Error('not a selection action');
+      }
+      expect(globalSelectAction(action.select, from, END).sel).toEqual(
+        sel(from.head.line, from.head.col, 0, 0),
+      );
+    }
+  });
+
+  it('leaves the moving key to the window that starts the file, whatever the selection', () => {
+    const outside = sel(200, 0, 210, 0);
+    for (const [os, e, spec] of SYNTAX_ROWS) {
+      if (spec.type !== 'docEdge') {
+        continue;
+      }
+      expect(docEdgeFor(os, e, TOP, outside), `${os} ${e.key}`).toBeUndefined();
+      expect(actionIn(os, e, TOP, outside), `${os} ${e.key}`).toEqual({
+        type: 'normal',
+      });
+    }
+  });
+
+  it('is a selection action for a selection too large for a window wherever the window is', () => {
+    for (const [os, e, spec] of SYNTAX_ROWS) {
+      for (const inWin of [TOP, MID, BOTTOM]) {
+        expect(actionIn(os, e, inWin, LARGE), `${os} ${e.key}`).toEqual(
+          select(spec),
+        );
+      }
+    }
+  });
+
+  it('is a keySelect step in the drain and in the shadow', () => {
+    for (const [os, e, spec] of SYNTAX_ROWS) {
+      const input = {
+        item: { kind: 'key' } as RoutedItem,
+        sel: sel(4010, 0, 4020, 0),
+        commands: chainOf(os, e),
+        panelOpen: false,
+        own,
+        headMapping: false,
+        ready: true,
+        composing: false,
+        totalLines: TOTAL,
+        win: MID,
+      };
+      const drain = dequeueStep({ ...input, swapping: false, holds: 0 });
+      expect(drain.step, `drain ${os} ${e.key}`).toBe('keySelect');
+      expect(drain.action).toEqual(select(spec));
+      const shadow = shadowStep(input);
+      expect(shadow.step, `shadow ${os} ${e.key}`).toBe('keySelect');
+      expect(shadow.action).toEqual(select(spec));
+    }
+  });
+
+  describe('the selection after a Shift syntax move', () => {
+    const left: SelectSpec = { type: 'extendSyntax', forward: false };
+    const right: SelectSpec = { type: 'extendSyntax', forward: true };
+    const mine = (spec: SelectSpec, from: LineSelection) =>
+      globalSelectAction(spec, from, END);
+
+    it('puts the head at the start of the file without a replay', () => {
+      for (const spec of [left, right]) {
+        expect(mine(spec, sel(2000, 5, 4000, 7))).toEqual({
+          sel: sel(2000, 5, 0, 0),
+          replay: false,
+          restore: null,
+        });
+      }
+    });
+
+    it('keeps the anchor of a caret, a forward range and a backward range', () => {
+      for (const spec of [left, right]) {
+        expect(mine(spec, caret(40, 3)).sel).toEqual(sel(40, 3, 0, 0));
+        expect(mine(spec, sel(10, 2, 20, 5)).sel).toEqual(sel(10, 2, 0, 0));
+        expect(mine(spec, sel(20, 5, 10, 2)).sel).toEqual(sel(20, 5, 0, 0));
+      }
+    });
+
+    it('turns an undirectional range toward the key first', () => {
+      const lines = flagged(sel(10, 0, 20, 0));
+      expect(mine(left, lines).sel).toEqual(sel(20, 0, 0, 0));
+      expect(mine(right, lines).sel).toEqual(sel(10, 0, 0, 0));
+      const backward = flagged(sel(20, 0, 10, 0));
+      expect(mine(left, backward).sel).toEqual(sel(20, 0, 0, 0));
+      expect(mine(right, backward).sel).toEqual(sel(10, 0, 0, 0));
+    });
+
+    it('does not need the end of the file', () => {
+      expect(needsEndPos(left)).toBe(false);
+      expect(needsEndPos(right)).toBe(false);
+    });
+  });
+
+  describe('against the commands of CodeMirror without a language', () => {
+    const text = 'alpha beta\ngamma delta\nepsilon zeta\neta theta';
+    const base = EditorState.create({ doc: text });
+    const offset = (p: LinePos): number =>
+      base.doc.line(p.line + 1).from + p.col;
+    const lineOf = (offsetAt: number): LinePos => {
+      const line = base.doc.lineAt(offsetAt);
+      return { line: line.number - 1, col: offsetAt - line.from };
+    };
+    // The members of a view that moveBySyntax and the commands read.
+    const run = (
+      command: Command,
+      from: LineSelection,
+    ): { anchor: LinePos; head: LinePos } => {
+      const range = from.undirectional
+        ? EditorSelection.undirectionalRange(
+            offset(from.anchor),
+            offset(from.head),
+          )
+        : EditorSelection.range(offset(from.anchor), offset(from.head));
+      let state = EditorState.create({
+        doc: text,
+        selection: EditorSelection.create([range]),
+      });
+      command({
+        state,
+        dispatch: (tr: Transaction) => {
+          state = tr.state;
+        },
+        textDirectionAt: () => Direction.LTR,
+      } as never);
+      const main = state.selection.main;
+      return { anchor: lineOf(main.anchor), head: lineOf(main.head) };
+    };
+    const SELECTIONS: [string, LineSelection][] = [
+      ['a caret', caret(2, 4)],
+      ['a forward range', sel(1, 2, 2, 5)],
+      ['a backward range', sel(2, 5, 1, 2)],
+      ['an undirectional range', flagged(sel(1, 2, 2, 5))],
+    ];
+    const COMMANDS: [string, Command][] = [
+      ['cursorSyntaxLeft', cursorSyntaxLeft],
+      ['cursorSyntaxRight', cursorSyntaxRight],
+      ['selectSyntaxLeft', selectSyntaxLeft],
+      ['selectSyntaxRight', selectSyntaxRight],
+    ];
+
+    it('gives what the table says for every selection', () => {
+      for (const [name, command] of COMMANDS) {
+        const cls = classifyCommand(command, own);
+        if (cls?.type !== 'select') {
+          throw new Error(`${name} is not a selection command`);
+        }
+        for (const [what, from] of SELECTIONS) {
+          const got = run(command, from);
+          const want = globalSelectAction(cls.select, from, END).sel;
+          expect(got, `${name} on ${what}`).toEqual({
+            anchor: want.anchor,
+            head: want.head,
+          });
+        }
+      }
+    });
   });
 });
 describe('a copy or cut through a clip', () => {
@@ -1599,6 +2380,7 @@ describe('the steps of a copy through a clip', () => {
     own,
     headMapping: false,
     ready: false,
+    composing: false,
     totalLines: TOTAL,
     win: WIN,
   };
@@ -1746,7 +2528,7 @@ describe('globalSelectAction', () => {
     expect(act({ type: 'simplify' }, BACK).sel).toEqual(caret(2000, 5));
   });
 
-  it('puts the caret at the head for a jump to a bracket and restores the selection when it finds none', () => {
+  it('puts the caret at the head for Add Cursor Above and Below and restores the selection when they do nothing', () => {
     expect(act({ type: 'restore' }, FROM)).toEqual({
       sel: caret(4000, 7),
       replay: true,
@@ -1872,16 +2654,13 @@ describe('globalSelectAction', () => {
       expect(down.sel.head).toEqual({ line: 50, col: 0 });
     });
 
-    it('leaves a plain selection and a bracket extension unturned', () => {
+    it('leaves a plain selection unturned', () => {
       expect(act({ type: 'extend', forward: false }, FROM_PLAIN).sel).toEqual(
         FROM_PLAIN,
       );
-      const lines: LineSelection = {
-        anchor: { line: 0, col: 0 },
-        head: { line: 100, col: 0 },
-        undirectional: true,
-      };
-      expect(act({ type: 'extend', forward: null }, lines).sel).toBe(lines);
+      expect(act({ type: 'extend', forward: true }, FROM_PLAIN).sel).toEqual(
+        FROM_PLAIN,
+      );
     });
   });
 
@@ -2043,6 +2822,7 @@ describe('a queued clip paste', () => {
     own,
     headMapping: false,
     ready: false,
+    composing: false,
     totalLines: TOTAL,
     win: WIN,
   };
@@ -2275,6 +3055,7 @@ describe('the drain and the shadow for a head key that reaches a part not loaded
     panelOpen: false,
     own,
     headMapping: false,
+    composing: false,
     totalLines: TOTAL,
     win: lines,
     item: { kind: 'key' } as RoutedItem,
@@ -2341,5 +3122,403 @@ describe('the drain and the shadow for a head key that reaches a part not loaded
     expect(
       dequeueStep({ ...drain, ready: false, decision: 'refuse' }).step,
     ).toBe('swap');
+  });
+});
+
+describe('the selection keys the end-to-end run no longer sends', () => {
+  const text = Array.from({ length: 12 }, (_, i) => `alpha beta ${i}`).join(
+    '\n',
+  );
+  const base = EditorState.create({ doc: text });
+  const offset = (p: LinePos): number => base.doc.line(p.line + 1).from + p.col;
+  const lineOf = (offsetAt: number): LinePos => {
+    const line = base.doc.lineAt(offsetAt);
+    return { line: line.number - 1, col: offsetAt - line.from };
+  };
+  const docEnd = lineOf(text.length);
+  const refuse = (): never => {
+    throw new Error('the empty-range path ran');
+  };
+  // The members of a view that the commands read on a non-empty range.
+  const run = (
+    command: Command,
+    from: LineSelection,
+  ): { anchor: LinePos; head: LinePos } => {
+    let state = EditorState.create({
+      doc: text,
+      selection: EditorSelection.create([
+        EditorSelection.range(offset(from.anchor), offset(from.head)),
+      ]),
+    });
+    command({
+      state,
+      dispatch: (tr: Transaction) => {
+        state = tr.state;
+      },
+      textDirectionAt: () => Direction.LTR,
+      scrollDOM: { clientHeight: 400, scrollHeight: 400 },
+      dom: { ownerDocument: { defaultView: { innerHeight: 800 } } },
+      defaultLineHeight: 20,
+      moveVertically: refuse,
+      moveByChar: refuse,
+      moveByGroup: refuse,
+    } as never);
+    const main = state.selection.main;
+    return { anchor: lineOf(main.anchor), head: lineOf(main.head) };
+  };
+  const RANGES: [string, LineSelection][] = [
+    ['a forward range', sel(2, 3, 7, 5)],
+    ['a backward range', sel(7, 5, 2, 3)],
+  ];
+  // The first layer with a binding for the key.
+  const layerOf = (os: string, e: Ev): number =>
+    layersFor(os).findIndex((layer) => commandChain([layer], e, os).length > 0);
+  const PAGE_UP = ev('PageUp', 33);
+  const PAGE_DOWN = ev('PageDown', 34);
+  const ALT = { altKey: true };
+  const ALT_SHIFT = { altKey: true, shiftKey: true };
+  // Per key: platform, event, class, stock command, the kept key that must
+  // resolve in the same layer, and that layer (0 offscreen, 2 normal).
+  const ROWS: [string, string, Ev, SelectSpec, Command, Ev, number][] = [
+    ...(['macos', 'windows', 'linux'] as const).flatMap(
+      (os): [string, string, Ev, SelectSpec, Command, Ev, number][] => [
+        [
+          `${os} right`,
+          os,
+          keyEv('ArrowRight'),
+          { type: 'collapse', forward: true },
+          cursorCharRight,
+          keyEv('ArrowLeft'),
+          2,
+        ],
+        [
+          `${os} down`,
+          os,
+          keyEv('ArrowDown'),
+          { type: 'collapse', forward: true },
+          cursorLineDown,
+          keyEv('ArrowUp'),
+          0,
+        ],
+        [
+          `${os} pageup`,
+          os,
+          PAGE_UP,
+          { type: 'collapse', forward: false },
+          cursorPageUp,
+          keyEv('ArrowLeft'),
+          2,
+        ],
+        [
+          `${os} pagedown`,
+          os,
+          PAGE_DOWN,
+          { type: 'collapse', forward: true },
+          cursorPageDown,
+          keyEv('ArrowLeft'),
+          2,
+        ],
+      ],
+    ),
+    [
+      'macos wleft',
+      'macos',
+      keyEv('ArrowLeft', ALT),
+      { type: 'collapse', forward: false },
+      cursorGroupLeft,
+      keyEv('ArrowLeft'),
+      2,
+    ],
+    [
+      'macos wright',
+      'macos',
+      keyEv('ArrowRight', ALT),
+      { type: 'collapse', forward: true },
+      cursorGroupRight,
+      keyEv('ArrowLeft'),
+      2,
+    ],
+    ...(['windows', 'linux'] as const).flatMap(
+      (os): [string, string, Ev, SelectSpec, Command, Ev, number][] => [
+        [
+          `${os} sxright`,
+          os,
+          keyEv('ArrowRight', ALT),
+          { type: 'docEdge', end: false },
+          cursorSyntaxRight,
+          keyEv('ArrowLeft', ALT),
+          2,
+        ],
+        [
+          `${os} ssxleft`,
+          os,
+          keyEv('ArrowLeft', ALT_SHIFT),
+          { type: 'extendSyntax', forward: false },
+          selectSyntaxLeft,
+          keyEv('ArrowRight', ALT_SHIFT),
+          2,
+        ],
+      ],
+    ),
+  ];
+
+  it('resolves each key to its selection spec on a large selection', () => {
+    for (const [name, os, e, spec] of ROWS) {
+      expect(actionOf(os, e, { sel: LARGE }), name).toEqual(select(spec));
+    }
+  });
+
+  it('gives what the stock command gives on a forward and a backward range', () => {
+    for (const [name, , , spec, command] of ROWS) {
+      for (const [what, from] of RANGES) {
+        const want = globalSelectAction(spec, from, docEnd).sel;
+        expect(run(command, from), `${name} on ${what}`).toEqual({
+          anchor: want.anchor,
+          head: want.head,
+        });
+      }
+    }
+  });
+
+  it('resolves each key in the layer of the kept key next to it', () => {
+    for (const [name, os, e, , , kept, layer] of ROWS) {
+      expect(layerOf(os, e), name).toBe(layer);
+      expect(layerOf(os, kept), `${name} kept`).toBe(layer);
+    }
+  });
+});
+
+describe('the bracket keys', () => {
+  // Go to Bracket has a default key, Select to Bracket is bound here.
+  const BOUND: [string, string, string][] = [
+    ...DEFAULTS,
+    ['editor.select-to-bracket', 'Shift+Cmd+E', 'Ctrl+Shift+E'],
+  ];
+  function bracketLayers(os: string): KeyLayers {
+    const mac = os === 'macos';
+    const { offscreen, normal } = buildKeymap('windowed', os, (id) => {
+      const row = BOUND.find(([rowId]) => rowId === id);
+      return row === undefined ? null : mac ? row[1] : row[2];
+    });
+    return [offscreen, coreKeyBindings(own), normal];
+  }
+  const KEYS_OF: [string, string, Ev, boolean][] = [
+    [
+      'macos',
+      'Go to Bracket',
+      ev('|', 220, { metaKey: true, shiftKey: true }),
+      false,
+    ],
+    [
+      'macos',
+      'Select to Bracket',
+      ev('E', 69, { metaKey: true, shiftKey: true }),
+      true,
+    ],
+    [
+      'windows',
+      'Go to Bracket',
+      ev('|', 220, { ctrlKey: true, shiftKey: true }),
+      false,
+    ],
+    [
+      'windows',
+      'Select to Bracket',
+      ev('E', 69, { ctrlKey: true, shiftKey: true }),
+      true,
+    ],
+  ];
+  const chainOf = (os: string, e: Ev) => commandChain(bracketLayers(os), e, os);
+  const routed = (os: string, e: Ev, sel: LineSelection, kind = 'key') =>
+    globalItemAction({
+      item: { kind: kind as RoutedItem['kind'] },
+      sel,
+      commands: chainOf(os, e),
+      panelOpen: false,
+      own,
+      totalLines: TOTAL,
+      win: WIN,
+    });
+
+  it('are the bracket class on macOS and Windows', () => {
+    for (const [os, name, e, extend] of KEYS_OF) {
+      expect(bracketOf(chainOf(os, e), false, own), `${os} ${name}`).toEqual({
+        extend,
+      });
+    }
+  });
+  it('leave the other keys, the panel\u2019s Escape included, to their own class', () => {
+    expect(
+      bracketOf(chainOf('macos', keyEv('ArrowRight')), false, own),
+    ).toBeUndefined();
+    expect(
+      bracketOf(chainOf('macos', keyEv('Escape')), false, own),
+    ).toBeUndefined();
+  });
+  it('are judged by the selection alone, whatever its size', () => {
+    for (const [os, name, e, extend] of KEYS_OF) {
+      for (const sel of [LARGE, SMALL, caret(5, 0), caret(5000, 3)]) {
+        expect(routed(os, e, sel), `${os} ${name}`).toEqual({
+          type: 'bracket',
+          extend,
+        });
+      }
+    }
+  });
+  it('are not judged again once their effect is done, nor for text', () => {
+    const [, , e] = KEYS_OF[0] ?? [];
+    expect(e).toBeDefined();
+    const item: RoutedItem = { kind: 'key', handled: true };
+    expect(
+      globalItemAction({
+        item,
+        sel: LARGE,
+        commands: chainOf('macos', e as Ev),
+        panelOpen: false,
+        own,
+        totalLines: TOTAL,
+        win: WIN,
+      }),
+    ).toEqual({ type: 'normal' });
+    expect(routed('macos', e as Ev, LARGE, 'text')).toEqual({
+      type: 'deleteFirst',
+    });
+  });
+  it('are no longer a selection command of the table', () => {
+    for (const [os, , e] of KEYS_OF) {
+      for (const command of chainOf(os, e)) {
+        expect(classifyCommand(command, own)?.type).not.toBe('select');
+      }
+    }
+  });
+  it('keep Add Cursor Above and Below in their class', () => {
+    expect(
+      routed('macos', keyEv('ArrowUp', { altKey: true, metaKey: true }), LARGE),
+    ).toEqual({ type: 'select', select: { type: 'restore' } });
+  });
+
+  describe('as a step of the drain', () => {
+    const [os, , e] = KEYS_OF[0] ?? [];
+    const base = {
+      item: { kind: 'key' } as RoutedItem,
+      sel: LARGE,
+      commands: chainOf(os ?? 'macos', e as Ev),
+      panelOpen: false,
+      own,
+      swapping: false,
+      holds: 0,
+      composing: false,
+      headMapping: false,
+      ready: false,
+      totalLines: TOTAL,
+      win: WIN,
+    };
+    const action = { type: 'bracket', extend: false };
+    it('is a bracket step, wherever the window is', () => {
+      for (const ready of [true, false]) {
+        expect(dequeueStep({ ...base, ready })).toEqual({
+          step: 'bracket',
+          action,
+        });
+      }
+      expect(dequeueStep({ ...base, sel: SMALL }).step).toBe('bracket');
+    });
+    it('waits for a swap, a hold or a composition no capture covers', () => {
+      expect(dequeueStep({ ...base, swapping: true }).step).toBe('wait');
+      expect(dequeueStep({ ...base, holds: 1 }).step).toBe('wait');
+      expect(dequeueStep({ ...base, composing: true }).step).toBe('wait');
+    });
+    it('swaps first when an earlier step left the selection unshown', () => {
+      expect(dequeueStep({ ...base, revealOwed: true }).step).toBe('swap');
+      expect(dequeueStep({ ...base, revealOwed: false }).step).toBe('bracket');
+      expect(
+        dequeueStep({ ...base, revealOwed: true, swapping: true }).step,
+      ).toBe('wait');
+    });
+    it('is the same step in the shadow, which has no swap or hold', () => {
+      const { swapping, holds, composing, ...shadowBase } = base;
+      expect(swapping || holds > 0 || composing).toBe(false);
+      expect(shadowStep(shadowBase)).toEqual({ step: 'bracket', action });
+    });
+  });
+
+  describe('once the core has answered', () => {
+    const answer = (
+      partner: boolean,
+      held: boolean,
+      capturing = false,
+      slotAtHead = false,
+    ) => afterBracketAnswer({ partner, held, capturing, slotAtHead });
+    it('shows a partner the view has, and reads the window for one it has not', () => {
+      expect(answer(true, true)).toBe('here');
+      expect(answer(true, false)).toBe('reveal');
+    });
+    it('does nothing when there is no partner', () => {
+      expect(answer(false, false)).toBe('nothing');
+      expect(answer(false, true)).toBe('nothing');
+    });
+    it('does not write the view while a composition is captured', () => {
+      expect(answer(true, true, true)).toBe('captureSwap');
+      expect(answer(true, false, true, true)).toBe('captureSwap');
+    });
+    it('hands what stands before the composition\u2019s slot to the swap, and waits for the commit when nothing does', () => {
+      expect(answer(false, false, true, false)).toBe('captureSwap');
+      expect(answer(false, false, true, true)).toBe('nothing');
+    });
+  });
+});
+
+describe('docEdgeOutside with the window ending the file or not', () => {
+  const END_SPEC: SelectSpec = { type: 'docEdge', end: true };
+  const EXTEND_END: SelectSpec = { type: 'extendDoc', end: true };
+  const START: SelectSpec = { type: 'docEdge', end: false };
+  // A window of lines 0 to 1999 of a file of 2001 lines, which holds the
+  // empty stand-in line as its 2001st line.
+  const reaching = { startLine: 0, lineCount: 2001 };
+  it('is outside for a window whose stand-in line reaches the file\u2019s line count', () => {
+    for (const spec of [END_SPEC, EXTEND_END]) {
+      expect(docEdgeOutside(spec, reaching, 2001)).toBe(false);
+      expect(
+        docEdgeOutside(spec, { ...reaching, endsFile: false }, 2001),
+        spec.type,
+      ).toBe(true);
+    }
+  });
+  it('is not outside for a window that ends the file', () => {
+    for (const spec of [END_SPEC, EXTEND_END]) {
+      expect(
+        docEdgeOutside(spec, { ...reaching, endsFile: true }, 2001),
+        spec.type,
+      ).toBe(false);
+      expect(
+        docEdgeOutside(
+          spec,
+          { startLine: 0, lineCount: 100, endsFile: true },
+          2001,
+        ),
+        spec.type,
+      ).toBe(false);
+    }
+  });
+  it('leaves the start of the file to the line count, as before', () => {
+    expect(docEdgeOutside(START, { ...reaching, endsFile: false }, 2001)).toBe(
+      false,
+    );
+    expect(
+      docEdgeOutside(
+        START,
+        { startLine: 50, lineCount: 100, endsFile: true },
+        2001,
+      ),
+    ).toBe(true);
+  });
+  it('is outside again for a caret on the stand-in line at a column after 0', () => {
+    const win = { ...reaching, endsFile: false };
+    expect(selectionOutside(caret(2000, 3), win)).toBe(true);
+    expect(selectionOutside(caret(2000, 0), win)).toBe(false);
+    expect(selectionOutside(caret(2000, 3), { ...win, endsFile: true })).toBe(
+      false,
+    );
+    expect(selectionOutside(caret(2000, 3), reaching)).toBe(false);
   });
 });

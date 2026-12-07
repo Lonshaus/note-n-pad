@@ -141,6 +141,13 @@ export interface WindowLines {
   startLine: number;
   lineCount: number;
   holes?: WindowHoles | undefined;
+  /** Whether the window starts the file and the whitespace its first line opens
+   *  with runs into a part not loaded, which only the core can remove. */
+  reindentCore?: (() => boolean) | undefined;
+  /** Whether the window ends the file. Its document then ends with the
+   *  file's last line; else with an empty stand-in line that holds nothing of
+   *  the file but its column 0. Absent: every line counts as the file's. */
+  endsFile?: boolean | undefined;
 }
 /** Whether the selection fits one window, no operation on it runs in the core,
  *  and it is not in the loaded window: a hidden end is outside. */
@@ -149,7 +156,7 @@ export function selectionOutside(
   win: WindowLines,
 ): boolean {
   return (
-    !insideWindow(sel, win.startLine, win.lineCount, win.holes) &&
+    !insideWindow(sel, win.startLine, win.lineCount, win.holes, win.endsFile) &&
     fitsWindow(sel) &&
     !coreOp(sel, win.holes)
   );
@@ -159,19 +166,25 @@ export function selectionOutside(
 export function inputOutside(sel: LineSelection, win: WindowLines): boolean {
   return selectionOutside(sel, win) || coreOp(sel, win.holes);
 }
-/** Whether a move to the start or end of the file, `spec` being one of the
- *  four doc-edge selection commands, ends outside the loaded window. */
+/** Whether a move to the start or end of the file, `spec` being a doc-edge or
+ *  syntax-move selection command, ends outside the loaded window. */
 export function docEdgeOutside(
   spec: SelectSpec,
   win: WindowLines,
   totalLines: number,
 ): boolean {
+  if (spec.type === 'extendSyntax') {
+    return win.startLine > 0;
+  }
   if (spec.type !== 'docEdge' && spec.type !== 'extendDoc') {
     return false;
   }
-  return spec.end
-    ? win.startLine + win.lineCount < totalLines
-    : win.startLine > 0;
+  if (!spec.end) {
+    return win.startLine > 0;
+  }
+  return win.endsFile !== undefined
+    ? !win.endsFile
+    : win.startLine + win.lineCount < totalLines;
 }
 /** Whether the swap now running leaves the editor open to a captured
  *  composition. A global operation of this very editor holds the gate read-only
@@ -300,8 +313,11 @@ export type SelectSpec =
   | { type: 'lineBoundary' }
   | { type: 'docEdge'; end: boolean }
   /** Moves the head by the replay; `forward` turns a Select Line selection. */
-  | { type: 'extend'; forward: boolean | null }
+  | { type: 'extend'; forward: boolean }
   | { type: 'extendDoc'; end: boolean }
+  /** Moves the head to the start of the file; `forward` turns a Select Line
+   *  selection. */
+  | { type: 'extendSyntax'; forward: boolean }
   | { type: 'simplify' }
   | { type: 'line' }
   /** Acts at the head, or leaves the selection as it was. */
@@ -314,9 +330,15 @@ export type CommandClass =
   | { type: 'indent' }
   | { type: 'outdent' }
   | { type: 'select'; select: SelectSpec }
+  /** Go to Bracket, or Select to Bracket with `extend`: the head moves to the
+   *  partner of the bracket next to it, whatever the selection. */
+  | { type: 'bracket'; extend: boolean }
   | { type: 'undo' }
   | { type: 'redo' }
   | { type: 'closeBox' }
+  /** Re-indent, which with no language only empties the file's first line's
+   *  leading whitespace. */
+  | { type: 'reindentFirst' }
   /** Runs on the window as it is. */
   | { type: 'normal' }
   | { type: 'drop' };
@@ -339,7 +361,7 @@ const collapse = (forward: boolean): CommandClass => ({
   type: 'select',
   select: { type: 'collapse', forward },
 });
-const extend = (forward: boolean | null): CommandClass => ({
+const extend = (forward: boolean): CommandClass => ({
   type: 'select',
   select: { type: 'extend', forward },
 });
@@ -391,7 +413,8 @@ classify(
   ],
   LINE_BOUNDARY,
 );
-classify([cursorDocStart], {
+// Without a language the syntax moves go to the start of the file.
+classify([cursorDocStart, cursorSyntaxLeft, cursorSyntaxRight], {
   type: 'select',
   select: { type: 'docEdge', end: false },
 });
@@ -434,8 +457,6 @@ classify(
   ],
   extend(true),
 );
-// Extends from the anchor without turning a Select Line selection.
-classify([selectMatchingBracket], extend(null));
 classify([selectDocStart], {
   type: 'select',
   select: { type: 'extendDoc', end: false },
@@ -444,12 +465,22 @@ classify([selectDocEnd], {
   type: 'select',
   select: { type: 'extendDoc', end: true },
 });
+classify([selectSyntaxLeft], {
+  type: 'select',
+  select: { type: 'extendSyntax', forward: false },
+});
+classify([selectSyntaxRight], {
+  type: 'select',
+  select: { type: 'extendSyntax', forward: true },
+});
 classify([simplifySelection], {
   type: 'select',
   select: { type: 'simplify' },
 });
 classify([selectLine], { type: 'select', select: { type: 'line' } });
-classify([cursorMatchingBracket, addCursorAbove, addCursorBelow], {
+classify([cursorMatchingBracket], { type: 'bracket', extend: false });
+classify([selectMatchingBracket], { type: 'bracket', extend: true });
+classify([addCursorAbove, addCursorBelow], {
   type: 'select',
   select: { type: 'restore' },
 });
@@ -472,19 +503,8 @@ classify([insertNewlineAndIndent], { type: 'enter' });
 classify([splitLine], { type: 'split' });
 classify([indentMore, tabKey], { type: 'indent' });
 classify([indentLess, shiftTabKey], { type: 'outdent' });
-// The syntax moves jump to the ends of the window, not of the file, without a
-// language; they run on the window until they are classed with the doc edges.
-classify(
-  [
-    toggleTabFocusMode,
-    selectAll,
-    cursorSyntaxLeft,
-    cursorSyntaxRight,
-    selectSyntaxLeft,
-    selectSyntaxRight,
-  ],
-  { type: 'normal' },
-);
+// Run on the window as they are.
+classify([toggleTabFocusMode, selectAll], { type: 'normal' });
 // Edits that are no goal of the global path, and the ones that do nothing
 // without a language or on a selection: they stay as they were.
 classify(
@@ -495,7 +515,6 @@ classify(
     copyLineDown,
     deleteLine,
     insertBlankLine,
-    indentSelection,
     toggleComment,
     toggleLineComment,
     toggleBlockComment,
@@ -514,6 +533,7 @@ classify(
   ],
   { type: 'drop' },
 );
+classify([indentSelection], { type: 'reindentFirst' });
 /** What `command` is on a selection too large for a window; undefined for a
  *  command that is in no row of the table. */
 export function classifyCommand(
@@ -536,7 +556,14 @@ export function classifyCommand(
 }
 /** The whole-file operations a queued item can turn into. */
 export type GlobalOp =
-  'delete' | 'replace' | 'enter' | 'split' | 'indent' | 'outdent' | 'clipCut';
+  | 'delete'
+  | 'replace'
+  | 'enter'
+  | 'split'
+  | 'indent'
+  | 'outdent'
+  | 'clipCut'
+  | 'reindentFirst';
 /** The two ends of a range of the file, as the core takes them. */
 export interface ClipEnds {
   anchor: LinePos;
@@ -559,7 +586,8 @@ export interface ClipCut extends ClipCopy {
  *  'drop' removes it, 'deleteFirst' deletes the selection and then runs the
  *  item as typed text at the caret, 'op' is the whole-file operation,
  *  'clipCopy' copies a range through a clip without changing the file,
- *  'select' moves the selection by the command, 'undo' and 'redo' stand for the
+ *  'select' moves the selection by the command, 'bracket' moves the head to the
+ *  partner of a bracket (see `bracketScan`), 'undo' and 'redo' stand for the
  *  item turned into an undo or redo, 'clipPaste' asks the clipboard what it
  *  holds and pastes that (see `resolveClip`). */
 export type GlobalAction =
@@ -570,6 +598,7 @@ export type GlobalAction =
   | { type: 'op'; op: 'clipCut'; cut: ClipCut }
   | ({ type: 'clipCopy' } & ClipCopy)
   | { type: 'select'; select: SelectSpec }
+  | { type: 'bracket'; extend: boolean }
   | { type: 'undo' }
   | { type: 'redo' }
   | { type: 'clipPaste' };
@@ -620,25 +649,105 @@ function clipAction(
     cut: { copy, remove, linewise: caret, refuseSupply },
   };
 }
-/** The doc-edge command a key is, when its target lies outside the window. */
+/** The doc-edge command a key is, when its target lies outside the window. A
+ *  selecting syntax move also goes when the window does not hold `sel`: the
+ *  view cannot turn a Select Line selection it holds clamped. */
 export function docEdgeSelect(i: {
   commands: readonly Command[];
   panelOpen: boolean;
   own: OwnCommands;
   totalLines: number;
   win: WindowLines;
+  sel: LineSelection;
 }): SelectSpec | undefined {
   for (const command of i.commands) {
     const cls = classifyCommand(command, i.own);
     if (cls === undefined || (cls.type === 'closeBox' && !i.panelOpen)) {
       continue;
     }
-    return cls.type === 'select' &&
-      docEdgeOutside(cls.select, i.win, i.totalLines)
-      ? cls.select
-      : undefined;
+    if (cls.type !== 'select') {
+      return undefined;
+    }
+    const goes =
+      docEdgeOutside(cls.select, i.win, i.totalLines) ||
+      (cls.select.type === 'extendSyntax' &&
+        !insideWindow(
+          i.sel,
+          i.win.startLine,
+          i.win.lineCount,
+          i.win.holes,
+          i.win.endsFile,
+        ));
+    return goes ? cls.select : undefined;
   }
   return undefined;
+}
+/** The first class a command of the chain has in the table, a Close Box with
+ *  no panel open not counting. */
+function firstClass(
+  commands: readonly Command[],
+  panelOpen: boolean,
+  own: OwnCommands,
+): CommandClass | undefined {
+  for (const command of commands) {
+    const cls = classifyCommand(command, own);
+    if (cls !== undefined && !(cls.type === 'closeBox' && !panelOpen)) {
+      return cls;
+    }
+  }
+  return undefined;
+}
+/** Whether the key's chain opens with Go to Bracket or Select to Bracket, and
+ *  which: `extend` is Select to Bracket. */
+export function bracketOf(
+  commands: readonly Command[],
+  panelOpen: boolean,
+  own: OwnCommands,
+): { extend: boolean } | undefined {
+  const first = firstClass(commands, panelOpen, own);
+  return first?.type === 'bracket' ? { extend: first.extend } : undefined;
+}
+/** Whether the key's chain opens with Re-indent. */
+export function isReindentChain(
+  commands: readonly Command[],
+  panelOpen: boolean,
+  own: OwnCommands,
+): boolean {
+  return firstClass(commands, panelOpen, own)?.type === 'reindentFirst';
+}
+/** What a Re-indent key does for the selection `sel` and the window `win`;
+ *  `core` is whether an operation on the selection runs in the core. Without a
+ *  language only the file's first line can change, so a selection that does
+ *  not start on it needs nothing, and one the window holds runs in the view
+ *  unless the first line's whitespace runs into a part not loaded. */
+export function reindentAction(
+  sel: LineSelection,
+  win: WindowLines,
+  core: boolean,
+): GlobalAction {
+  const first0 = Math.min(sel.anchor.line, sel.head.line) === 0;
+  const op: GlobalAction = { type: 'op', op: 'reindentFirst' };
+  if (
+    !core &&
+    insideWindow(sel, win.startLine, win.lineCount, win.holes, win.endsFile)
+  ) {
+    return first0 && win.reindentCore?.() === true ? op : NORMAL;
+  }
+  return first0 ? op : DROP;
+}
+/** Whether the key is a Re-indent the view must not run: the replay does it, or
+ *  drops it. */
+export function reindentKey(i: {
+  commands: readonly Command[];
+  panelOpen: boolean;
+  own: OwnCommands;
+  sel: LineSelection;
+  win: WindowLines;
+}): boolean {
+  return (
+    isReindentChain(i.commands, i.panelOpen, i.own) &&
+    reindentAction(i.sel, i.win, coreOp(i.sel, i.win.holes)).type !== 'normal'
+  );
 }
 /** What to do with the queue's head at the moment it is taken out, by the
  *  selection it acts on. `commands` is the chain of commands the key falls
@@ -679,6 +788,20 @@ export function globalItemAction(i: {
   }
   if (i.item.handled === true) {
     return NORMAL;
+  }
+  if (i.item.kind === 'key') {
+    // Judged by the selection alone: the head's partner is looked for in the
+    // view or the core, whatever the selection's size.
+    const bracket = bracketOf(i.commands, i.panelOpen, i.own);
+    if (bracket !== undefined) {
+      return { type: 'bracket', extend: bracket.extend };
+    }
+  }
+  if (
+    i.item.kind === 'key' &&
+    isReindentChain(i.commands, i.panelOpen, i.own)
+  ) {
+    return reindentAction(i.sel, i.win, coreOp(i.sel, i.win.holes));
   }
   if (!coreOp(i.sel, i.win.holes)) {
     // A move to the start or end of the file acts on the whole file even from
@@ -735,7 +858,12 @@ export function globalItemAction(i: {
  *  selection key to apply, 'drop' removes the item. The others are those of
  *  `drainStep`. */
 export type DequeueStep =
-  ReturnType<typeof drainStep> | 'global' | 'keySelect' | 'drop' | 'clipCopy';
+  | ReturnType<typeof drainStep>
+  | 'global'
+  | 'keySelect'
+  | 'drop'
+  | 'clipCopy'
+  | 'bracket';
 
 export interface DequeueInput {
   item: RoutedItem | undefined;
@@ -747,11 +875,18 @@ export interface DequeueInput {
   holds: number;
   headMapping: boolean;
   ready: boolean;
+  /** A composition no capture covers is open in the window. */
+  composing: boolean;
   /** What the head key does at a caret next to a part not loaded, when it was
    *  asked (see `reachDecision`); absent: it runs. */
   decision?: ReachDecision | undefined;
   totalLines: number;
   win: WindowLines;
+  /** The view was left where it is on purpose (see `drainStep`). */
+  keptScroll?: boolean | undefined;
+  /** A step moved the selection and may not have shown it: the window is read
+   *  around the selection before a bracket key looks for its partner. */
+  revealOwed?: boolean | undefined;
 }
 /** The next step for the queue's head. An item that works on the whole file is
  *  judged before `drainStep` sees it, so the window is not swapped (or the
@@ -784,6 +919,11 @@ export function dequeueStep(i: DequeueInput): {
       return { step: busy ? 'wait' : 'clipCopy', action };
     case 'select':
       return { step: busy ? 'wait' : 'keySelect', action };
+    case 'bracket':
+      if (busy || i.composing) {
+        return { step: 'wait', action };
+      }
+      return { step: i.revealOwed === true ? 'swap' : 'bracket', action };
     case 'undo':
     case 'redo':
       return {
@@ -793,6 +933,7 @@ export function dequeueStep(i: DequeueInput): {
           head: action.type,
           headMapping: false,
           ready: i.ready,
+          composing: i.composing,
         }),
         action,
       };
@@ -803,6 +944,8 @@ export function dequeueStep(i: DequeueInput): {
         head: i.item?.kind ?? null,
         headMapping: i.headMapping,
         ready: i.ready,
+        composing: i.composing,
+        keptScroll: i.keptScroll,
       });
       // A key that would act on a part not loaded is dropped; one that must
       // read the window again first is not ready, so it swaps.
@@ -817,10 +960,34 @@ export function dequeueStep(i: DequeueInput): {
  *  and acts on its own selection `sh.sel`. A copy through a clip stops it like
  *  a whole-file operation: the read loop runs it. */
 export function shadowStep(
-  i: Omit<DequeueInput, 'swapping' | 'holds'>,
+  i: Omit<DequeueInput, 'swapping' | 'holds' | 'composing'>,
 ): ReturnType<typeof dequeueStep> {
-  const r = dequeueStep({ ...i, swapping: false, holds: 0 });
+  const r = dequeueStep({ ...i, swapping: false, holds: 0, composing: false });
   return r.step === 'clipCopy' ? { step: 'global', action: r.action } : r;
+}
+/** What the drain does once the core has answered a bracket key. 'here' sets
+ *  the selection and shows it in the view, 'reveal' sets it and reads the
+ *  window around it, 'captureSwap' sets it (when there is a partner) and leaves
+ *  the queue to the swap that replays it in a shadow, 'nothing' leaves the
+ *  selection as it is. With a composition captured meanwhile the view is not
+ *  written. */
+export function afterBracketAnswer(s: {
+  /** The core found a partner. */
+  partner: boolean;
+  /** The view has the partner's position (only read with a partner). */
+  held: boolean;
+  /** A composition is captured. */
+  capturing: boolean;
+  /** The composition's slot is the queue's head now the key is taken. */
+  slotAtHead: boolean;
+}): 'here' | 'reveal' | 'captureSwap' | 'nothing' {
+  if (s.capturing) {
+    return s.partner || !s.slotAtHead ? 'captureSwap' : 'nothing';
+  }
+  if (!s.partner) {
+    return 'nothing';
+  }
+  return s.held ? 'here' : 'reveal';
 }
 /** What the read loop of a window swap does once the action the shadow stopped
  *  at has run: it reads the window again, around the selection the action
@@ -842,6 +1009,13 @@ const before = (a: LinePos, b: LinePos): boolean =>
 const same = (a: LinePos, b: LinePos): boolean =>
   a.line === b.line && a.col === b.col;
 const cursorAt = (p: LinePos): LineSelection => ({ anchor: p, head: p });
+/** Whether a Shift key toward `forward` first turns the selection: a Select
+ *  Line selection whose head is on the other side. */
+function turns(sel: LineSelection, forward: boolean): boolean {
+  return (
+    sel.undirectional === true && !before(sel.head, sel.anchor) !== forward
+  );
+}
 /** Whether `globalSelectAction` needs the end of the file. */
 export function needsEndPos(spec: SelectSpec): boolean {
   return (
@@ -885,16 +1059,22 @@ export function globalSelectAction(
         restore: null,
       };
     case 'extend': {
-      const turn =
-        sel.undirectional === true &&
-        spec.forward !== null &&
-        !before(sel.head, sel.anchor) !== spec.forward;
+      const turn = turns(sel, spec.forward);
       return {
         sel: turn ? { anchor: sel.head, head: sel.anchor } : sel,
         replay: true,
         restore: null,
       };
     }
+    case 'extendSyntax':
+      return {
+        sel: {
+          anchor: turns(sel, spec.forward) ? sel.head : sel.anchor,
+          head: start,
+        },
+        replay: false,
+        restore: null,
+      };
     case 'extendDoc':
       return {
         sel: { anchor: sel.anchor, head: spec.end ? end : start },

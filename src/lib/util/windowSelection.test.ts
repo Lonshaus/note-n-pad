@@ -17,6 +17,7 @@ import {
   movesSelection,
   nothingSelectableBefore,
   needsGlobalOp,
+  placedGlobal,
   queuedClipboardAction,
   queuedSelectEnds,
   replayKind,
@@ -26,6 +27,7 @@ import {
   selectAllTarget,
   selectionAfterChange,
   selectionAfterSwap,
+  toGlobalSelection,
   toLiveSelection,
   wholeFileAfter,
   wholeFileSelection,
@@ -428,6 +430,36 @@ describe('isImeKey', () => {
   });
 });
 
+describe('insideWindow with the window ending the file or not', () => {
+  // The last line of a window that does not end the file is its empty stand-in
+  // line, which holds the file's next line only at its column 0.
+  it('holds column 0 of the stand-in line and no column after it', () => {
+    expect(insideWindow(sel(110, 0, 149, 0), 100, 50, undefined, false)).toBe(
+      true,
+    );
+    expect(insideWindow(sel(110, 0, 149, 3), 100, 50, undefined, false)).toBe(
+      false,
+    );
+    expect(insideWindow(sel(149, 1, 110, 0), 100, 50, undefined, false)).toBe(
+      false,
+    );
+  });
+  it('holds every column of the last line of a window that ends the file', () => {
+    expect(insideWindow(sel(110, 0, 149, 3), 100, 50, undefined, true)).toBe(
+      true,
+    );
+  });
+  it('holds the lines before the stand-in at any column', () => {
+    expect(insideWindow(sel(110, 4, 148, 9), 100, 50, undefined, false)).toBe(
+      true,
+    );
+  });
+  it('gives today\u2019s answer when the window does not say', () => {
+    expect(insideWindow(sel(110, 0, 149, 3), 100, 50)).toBe(true);
+    expect(insideWindow(sel(110, 0, 149, 3), 100, 50, undefined)).toBe(true);
+  });
+});
+
 describe('replayReady', () => {
   it('needs both ends of a selection that fits one window inside it', () => {
     expect(replayReady(sel(5, 0, 6, 0), 0, 100)).toBe(true);
@@ -439,6 +471,28 @@ describe('replayReady', () => {
     expect(replayReady(sel(0, 0, 1500, 0), 1000, 2000)).toBe(true);
     expect(replayReady(sel(0, 0, 1500, 0), 0, 1000)).toBe(false);
     expect(replayReady(sel(1500, 0, 0, 0), 0, 1000)).toBe(true);
+  });
+  describe('with the window ending the file or not', () => {
+    const ready = (s: LineSelection, endsFile?: boolean): boolean =>
+      replayReady(s, 0, 100, undefined, undefined, endsFile);
+    it('is not ready for a caret right of column 0 on the stand-in line', () => {
+      expect(ready(sel(99, 3, 99, 3), false)).toBe(false);
+      expect(ready(sel(99, 0, 99, 0), false)).toBe(true);
+      expect(ready(sel(98, 3, 98, 3), false)).toBe(true);
+    });
+    it('is ready there when the window ends the file, and as before without the flag', () => {
+      expect(ready(sel(99, 3, 99, 3), true)).toBe(true);
+      expect(ready(sel(99, 3, 99, 3))).toBe(true);
+    });
+    it('judges only the head of a selection no window holds', () => {
+      // 1999 lines apart does not fit a 2000-line window with margins.
+      expect(
+        replayReady(sel(0, 0, 1999, 3), 0, 2000, undefined, undefined, false),
+      ).toBe(false);
+      expect(
+        replayReady(sel(0, 0, 1999, 0), 0, 2000, undefined, undefined, false),
+      ).toBe(true);
+    });
   });
 });
 
@@ -453,7 +507,7 @@ describe('queuedSelectEnds', () => {
         convert,
         caret,
       ),
-    ).toEqual({ anchor: 1030, head: 1030 });
+    ).toEqual({ anchor: 1030, head: 1030, undirectional: false });
   });
   it('keeps the queued caret as the anchor of a shift-click', () => {
     expect(
@@ -463,7 +517,26 @@ describe('queuedSelectEnds', () => {
         convert,
         caret,
       ),
-    ).toEqual({ anchor: 900, head: 1040 });
+    ).toEqual({ anchor: 900, head: 1040, undirectional: false });
+  });
+  it('tells an undirectional range, a double-click range, from a directional one', () => {
+    const queue = (undirectional: boolean) =>
+      queuedSelectEnds(
+        { anchor: 5, head: 5 },
+        { anchor: 11, head: 47, undirectional },
+        convert,
+        caret,
+      );
+    expect(queue(true)).toEqual({
+      anchor: 1011,
+      head: 1047,
+      undirectional: true,
+    });
+    expect(queue(false)).toEqual({
+      anchor: 1011,
+      head: 1047,
+      undirectional: false,
+    });
   });
   it('tells which ends moved', () => {
     expect(movedEnds({ anchor: 1, head: 2 }, { anchor: 1, head: 3 })).toEqual({
@@ -788,7 +861,7 @@ describe('queuedSelectEnds with the ends the caller says moved', () => {
         { anchor: 900, head: 905 },
         { anchor: false, head: true },
       ),
-    ).toEqual({ anchor: 900, head: 1005 });
+    ).toEqual({ anchor: 900, head: 1005, undirectional: false });
   });
 });
 
@@ -893,6 +966,20 @@ describe('a window with a part of a line not loaded', () => {
 
     it('is ready for a head key that is refused, which the drain drops', () => {
       expect(replayReady(plain, 100, 50, holes(null), 'refuse')).toBe(true);
+    });
+
+    it('is ready for a Select to Bracket whose anchor stays hidden after the read made for it', () => {
+      // Backward: the head is the loaded end after the `(`, the anchor is the
+      // far end, in the part of the line not loaded.
+      const bracket = sel(120, 5, 110, 2);
+      const read = holes(bracket, (p) => p.line === 120);
+      expect(coreOp(bracket, read)).toBe(true);
+      expect(replayReady(bracket, 100, 50, read)).toBe(true);
+      // The same window read for no selection: not ready, the drain would swap
+      // back until the clamp replaces the selection.
+      const unread = holes(null, (p) => p.line === 120);
+      expect(coreOp(bracket, unread)).toBe(false);
+      expect(replayReady(bracket, 100, 50, unread)).toBe(false);
     });
   });
 
@@ -1012,5 +1099,109 @@ describe('nothingSelectableBefore', () => {
         null,
       ),
     ).toBe(true);
+  });
+});
+
+describe('the undirectional flag of a selection', () => {
+  const flagged = (s: LineSelection): LineSelection => ({
+    ...s,
+    undirectional: true,
+  });
+
+  it('is carried to the global selection when set, and absent otherwise', () => {
+    expect(toGlobalSelection(flagged(sel(1, 0, 2, 0)), 100)).toEqual(
+      flagged(sel(101, 0, 102, 0)),
+    );
+    expect(toGlobalSelection(sel(1, 0, 2, 0), 100)).toStrictEqual(
+      sel(101, 0, 102, 0),
+    );
+  });
+
+  it("is the live selection's when an end moved", () => {
+    const global = flagged(sel(105, 0, 106, 0));
+    const prev = sel(5, 0, 6, 0);
+    expect(
+      selectionAfterChange(global, prev, sel(5, 0, 8, 0), 100, false),
+    ).toStrictEqual(sel(105, 0, 108, 0));
+    expect(
+      selectionAfterChange(
+        sel(105, 0, 106, 0),
+        prev,
+        flagged(sel(5, 0, 8, 0)),
+        100,
+        false,
+      ),
+    ).toEqual(flagged(sel(105, 0, 108, 0)));
+  });
+
+  it('is set by Select Line over the range already selected', () => {
+    const global = sel(105, 0, 106, 0);
+    const live = sel(5, 0, 6, 0);
+    expect(
+      selectionAfterChange(global, live, flagged(live), 100, false),
+    ).toEqual(flagged(global));
+  });
+
+  it("is the live range's when it drops the flag over the same positions", () => {
+    const live = sel(5, 0, 6, 0);
+    expect(
+      selectionAfterChange(
+        flagged(sel(105, 0, 106, 0)),
+        live,
+        live,
+        100,
+        false,
+      ),
+    ).toStrictEqual(sel(105, 0, 106, 0));
+  });
+
+  it('stays when neither end moved and the view drew a clamped image', () => {
+    // The global selection starts before the window; the view shows it clamped.
+    const global = flagged(sel(10, 2, 120, 5));
+    const clamped = sel(0, 0, 20, 5);
+    expect(selectionAfterChange(global, clamped, clamped, 100, false)).toEqual(
+      global,
+    );
+    expect(
+      selectionAfterChange(global, clamped, flagged(clamped), 100, false),
+    ).toEqual(global);
+    expect(
+      selectionAfterChange(
+        sel(10, 2, 120, 5),
+        clamped,
+        flagged(clamped),
+        100,
+        false,
+      ),
+    ).toStrictEqual(sel(10, 2, 120, 5));
+  });
+
+  it("is the live selection's on a document change and on a collapse", () => {
+    const global = flagged(sel(105, 0, 106, 0));
+    const live = sel(5, 0, 6, 0);
+    expect(
+      selectionAfterChange(global, live, flagged(live), 100, true),
+    ).toEqual(flagged(sel(105, 0, 106, 0)));
+    expect(selectionAfterChange(global, live, live, 100, true)).toStrictEqual(
+      sel(105, 0, 106, 0),
+    );
+    expect(
+      selectionAfterChange(global, live, sel(6, 0, 6, 0), 100, false),
+    ).toStrictEqual(sel(106, 0, 106, 0));
+    expect(
+      selectionAfterChange(
+        sel(105, 0, 106, 0),
+        live,
+        flagged(sel(6, 0, 6, 0)),
+        100,
+        false,
+      ),
+    ).toEqual(flagged(sel(106, 0, 106, 0)));
+  });
+
+  it('is added to a placed global selection when true, and left alone otherwise', () => {
+    const global = sel(5, 0, 6, 0);
+    expect(placedGlobal(global, true)).toEqual(flagged(global));
+    expect(placedGlobal(global, false)).toBe(global);
   });
 });
