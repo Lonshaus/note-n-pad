@@ -54,6 +54,7 @@ mod shortcut;
 mod shortcuts;
 mod snapshot_lock;
 mod spill;
+mod step_map;
 #[cfg_attr(not(all(target_os = "macos", feature = "storekit")), allow(dead_code))]
 mod store_state;
 #[cfg(all(target_os = "macos", feature = "storekit"))]
@@ -3245,6 +3246,7 @@ pub fn run() {
       windowed::windowed_offset_pos,
       windowed::windowed_pos_offset,
       windowed::windowed_apply,
+      windowed::windowed_note_selection,
       windowed::windowed_undo,
       windowed::windowed_redo,
       windowed::windowed_save,

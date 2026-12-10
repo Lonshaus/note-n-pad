@@ -126,6 +126,7 @@ import {
   hiddenEnd,
   insideWindow,
   queuedClipboardAction,
+  sameSelection,
   type LinePos,
   type LineSelection,
   type ReachDecision,
@@ -262,6 +263,214 @@ export function groupDecision(s: {
   }
   return s.forceNewGroup || decideNewGroup(s.prev, s.current);
 }
+/** What the core is told of an edit's step: whether it opens a new one, whether
+ *  it is a composition's edit after its first (it joins the step before it even
+ *  where a selection was held after that one), and whether it is the text typed
+ *  over a selection too large for a window (it enters as one replacement with
+ *  the delete that cleared it). */
+export interface GroupPlan {
+  newGroup: boolean;
+  compose: boolean;
+  fuse: boolean;
+}
+export function groupPlan(s: Parameters<typeof groupDecision>[0]): GroupPlan {
+  return {
+    newGroup: groupDecision(s),
+    compose: s.current.composing && !s.current.compositionStart,
+    fuse: s.joinNextApply,
+  };
+}
+/** The arguments of the core call that removes what a cut took: the range it
+ *  removes, and `sel`, the selection the cut acted on, for an undo to put back
+ *  (not the line a cut at a caret removes). */
+export function cutRemoveArgs(i: {
+  sessionId: number;
+  remove: { anchor: LinePos };
+  head: LinePos;
+  sel: LineSelection;
+  sep: string;
+}): {
+  sessionId: number;
+  anchor: LinePos;
+  head: LinePos;
+  text: string;
+  insertSep: string;
+  newGroup: boolean;
+  selBefore: LineSelection;
+} {
+  return {
+    sessionId: i.sessionId,
+    anchor: i.remove.anchor,
+    head: i.head,
+    text: '',
+    insertSep: i.sep,
+    newGroup: true,
+    selBefore: i.sel,
+  };
+}
+/** The writers of the selection the editor holds: the tags of `setGlobalSel`
+ *  and of `trackSelection`, and the shadow's own. */
+export type SelWriteTag =
+  | 'listener'
+  | 'listenerHeld'
+  | 'endSwapFold'
+  | 'swapFold'
+  | 'undoJump'
+  | 'undoReload'
+  | 'undoMirror'
+  | 'bracket'
+  | 'runSelectA'
+  | 'runSelectB'
+  | 'restoreMain'
+  | 'globalResult'
+  | 'keySelect'
+  | 'drainClamp'
+  | 'shadow'
+  | 'gotoLoad'
+  | 'selectionAfterSwap'
+  | 'clickCaret'
+  | 'runSelectAll'
+  | 'findHit'
+  | 'replaceAll'
+  | 'gotoPanelA'
+  | 'gotoPanelB'
+  | 'mount'
+  | 'shadowUpdate'
+  | 'shadowGoto'
+  | 'shadowSwap'
+  | 'shadowUndoReload'
+  | 'shadowUndoJump'
+  | 'shadowUndoMirror'
+  | 'shadowSelect'
+  | 'shadowBracket'
+  | 'shadowKeySelect'
+  | 'shadowRestore';
+/** What a write to the selection is, for the selection a step records after its
+ *  change: 'user' is a change the user made, which ends the step; 'start' is the
+ *  first of two writes of one change, and 'twoWrites' the second, the change
+ *  being compared once at the end of the second; 'part' is part of a change of
+ *  the text, 'history' an undo's or a redo's own, 'window' the window's own. */
+export type WriteClass =
+  'user' | 'start' | 'twoWrites' | 'part' | 'history' | 'window';
+/** The class of a write. `docChanged`: the write folds a document change;
+ *  `replay`: a selection key that goes on to be replayed on the window (it writes
+ *  twice); `replacing`: the Find Next that a Replace starts; `remote`: the shadow
+ *  mirrors edits of the core. */
+export function writeClass(
+  tag: SelWriteTag,
+  ctx: {
+    docChanged?: boolean;
+    replay?: boolean;
+    replacing?: boolean;
+    remote?: boolean;
+  } = {},
+): WriteClass {
+  switch (tag) {
+    case 'listener':
+      return ctx.docChanged === true ? 'part' : 'user';
+    case 'listenerHeld':
+    case 'globalResult':
+    case 'replaceAll':
+      return 'part';
+    case 'swapFold':
+      return ctx.docChanged === true ? 'history' : 'user';
+    case 'endSwapFold':
+    case 'bracket':
+    case 'runSelectA':
+    case 'runSelectB':
+    case 'gotoLoad':
+    case 'clickCaret':
+    case 'runSelectAll':
+    case 'gotoPanelA':
+    case 'gotoPanelB':
+    case 'shadowSelect':
+    case 'shadowBracket':
+      return 'user';
+    case 'findHit':
+      return ctx.replacing === true ? 'part' : 'user';
+    case 'keySelect':
+    case 'shadowKeySelect':
+      return ctx.replay === true ? 'start' : 'user';
+    case 'restoreMain':
+    case 'shadowRestore':
+      return 'twoWrites';
+    case 'shadowUpdate':
+      if (ctx.docChanged !== true) {
+        return 'user';
+      }
+      return ctx.remote === true ? 'history' : 'part';
+    case 'undoJump':
+    case 'undoReload':
+    case 'undoMirror':
+    case 'shadowGoto':
+    case 'shadowUndoReload':
+    case 'shadowUndoJump':
+    case 'shadowUndoMirror':
+      return 'history';
+    case 'drainClamp':
+    case 'shadow':
+    case 'selectionAfterSwap':
+    case 'mount':
+    case 'shadowSwap':
+      return 'window';
+  }
+}
+/** What the editor keeps to know when to tell the core the selection held after
+ *  a step's change: `armed` from a journaled call, an undo or a redo until the
+ *  first selection change the user makes; `held` the selection before the first
+ *  write of a change made in two writes. */
+export interface NoteState {
+  armed: boolean;
+  held: LineSelection | null;
+}
+export const NOTE_IDLE: NoteState = { armed: false, held: null };
+/** What a write or the end of a change leaves: the state, and the selection to
+ *  tell the core, the one held before the change. */
+export interface NoteStep {
+  state: NoteState;
+  note: LineSelection | null;
+}
+/** A journaled call, an undo or a redo has run: the next selection change of
+ *  the user is the one the step records. */
+export function noteArm(): NoteState {
+  return { armed: true, held: null };
+}
+/** A write of class `cls` that took the selection from `before` to `after`. A
+ *  change of the user that leaves the selection different is noted once. */
+export function noteWrite(
+  state: NoteState,
+  cls: WriteClass,
+  before: LineSelection,
+  after: LineSelection,
+): NoteStep {
+  if (cls === 'start') {
+    return {
+      state:
+        state.armed && state.held === null ? { ...state, held: before } : state,
+      note: null,
+    };
+  }
+  if (
+    cls !== 'user' ||
+    !state.armed ||
+    state.held !== null ||
+    sameSelection(before, after)
+  ) {
+    return { state, note: null };
+  }
+  return { state: NOTE_IDLE, note: before };
+}
+/** The end of a change made in two writes, whose selection is `after`. */
+export function noteEnd(state: NoteState, after: LineSelection): NoteStep {
+  if (state.held === null) {
+    return { state, note: null };
+  }
+  const held = state.held;
+  if (!state.armed || sameSelection(held, after)) {
+    return { state: { ...state, held: null }, note: null };
+  }
+  return { state: NOTE_IDLE, note: held };
+}
 /** Whether the flag that joins the next edit to the global delete before it
  *  survives the drain's next step: only a step that waits for the edit or runs
  *  it keeps it, anything else running first clears it. */
@@ -279,11 +488,16 @@ export function joinAfterStep(flag: boolean, step: DequeueStep): boolean {
 export function undoSelection(s: {
   tracked: readonly [LinePos, LinePos] | undefined;
   branch: 'mirror' | 'reload_only' | 'goto';
+  /** The selection the step put back, which is the one after the undo or redo
+   *  whatever else was tracked. */
+  restored?: LineSelection | undefined;
 }): { sel: LineSelection | null; mode: 'none' | 'reload' | 'reveal' | 'goto' } {
   const sel =
-    s.tracked === undefined
-      ? null
-      : { anchor: s.tracked[0], head: s.tracked[1] };
+    s.restored !== undefined
+      ? s.restored
+      : s.tracked === undefined
+        ? null
+        : { anchor: s.tracked[0], head: s.tracked[1] };
   if (s.branch === 'mirror') {
     return { sel, mode: 'none' };
   }
@@ -295,14 +509,16 @@ export function undoSelection(s: {
 /** The selection an undo whose change lies outside the window reveals: the
  *  tracked one when it was tracked for an operation in the core, none when it
  *  was tracked only for a hidden end, which no window shows (the window then
- *  jumps to the change). */
+ *  jumps to the change). The selection a step put back is always revealed. */
 export function undoJump(
   tracked: readonly [LinePos, LinePos] | undefined,
   reason: TrackReason | null,
+  restored?: LineSelection,
 ): ReturnType<typeof undoSelection> {
   return undoSelection({
     tracked: reason === 'hidden' ? undefined : tracked,
     branch: 'goto',
+    restored,
   });
 }
 /** How a selection command moves the selection of a window-less selection. */

@@ -19,6 +19,7 @@ use crate::piece_table::{OriginalIndex, OriginalSource, PieceTable};
 use crate::range_edit::{Fingerprint, FINGERPRINT_MISMATCH};
 use crate::replace_layer::{self, Builder, ChangeList, Dir, Src, Table};
 use crate::spill::{self, SpillBuilder, SpillCtx, SpillRef};
+use crate::step_map::{self, ChangeBuilder, ChangeMap};
 use crate::windowed_scan::{scan_backward, scan_forward, Event, Flow, ScanStop};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
@@ -243,12 +244,66 @@ enum JournalEntry {
   Edits(EditGroup),
   Replace(ReplaceEntry),
 }
+/// A selection of the editor, as the journal records it: the two ends and
+/// whether the range is undirectional.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct StepSel {
+  pub anchor: Pos,
+  pub head: Pos,
+  #[serde(default)]
+  pub undirectional: bool,
+}
+/// A selection the journal holds: as the editor gave it, or, once mapped through
+/// a step, as byte offsets of the text it is valid in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Held {
+  Sel(StepSel),
+  Offs {
+    anchor: u64,
+    head: u64,
+    undirectional: bool,
+  },
+}
+/// What the command being run tells the journal about the step it opens or joins:
+/// the selection held before it, and how it joins the step before it.
+#[derive(Clone, Debug, Default)]
+struct Pending {
+  start: Option<StepSel>,
+  /// Part of an input composition after its first change: joins the step before
+  /// it even when that one holds a selection after it.
+  compose: bool,
+  /// Typed text that enters as one replacement with the delete before it.
+  fuse: bool,
+}
 /// A journal entry with the content states around it: undoing it returns the
 /// session to `before`, redoing it to `after`. Coalesced typing moves `after`.
+///
+/// `sel_start` is, on the undo stack, the selection held before the step's first
+/// change, and, on the redo stack, the one a redo installs. `sel_after` is the
+/// first selection held after the step's last change, set by `note_selection`: a
+/// step that has one takes no later change. `change` is the step's change of the
+/// text, of an `Edits` entry that records a selection.
 struct Step {
   entry: JournalEntry,
   before: u64,
   after: u64,
+  sel_start: Option<Held>,
+  sel_after: Option<StepSel>,
+  change: Option<ChangeMap>,
+}
+
+impl Step {
+  /// A step that records no selection.
+  fn plain(entry: JournalEntry, before: u64, after: u64) -> Self {
+    Step {
+      entry,
+      before,
+      after,
+      sel_start: None,
+      sel_after: None,
+      change: None,
+    }
+  }
 }
 /// A live editing session: the piece table over the file, the path it was opened
 /// from (updated on save-as), the file's fingerprint at open / last save, the
@@ -291,6 +346,11 @@ struct Session {
   /// True while a replace-all pass runs. The commands that read or change the
   /// session wait for it to clear (see `WindowedState::lock_idle`).
   busy: bool,
+  /// Set around a journaled command, for the step its change opens or joins.
+  pending: Option<Pending>,
+  /// The change a pass has built for the step its change opens or joins, in place
+  /// of the one made from the edits.
+  pending_change: Option<ChangeMap>,
   /// Change lists of replace-alls (done, undone or redone) whose offsets the
   /// frontend may still map, by token, with the direction of the change that
   /// produced the token. Holding the `Arc` keeps the list and its file alive
@@ -322,6 +382,8 @@ impl Session {
       next_state_id: 1,
       seal_group: false,
       busy: false,
+      pending: None,
+      pending_change: None,
       replace_tokens: HashMap::new(),
       next_token: 1,
     }
@@ -495,6 +557,47 @@ impl Drop for BusyGuard<'_> {
     self.state.idle.notify_all();
   }
 }
+/// What a journaled command tells the journal about the step its change opens or
+/// joins, until the command returns, however it ends.
+struct PendingGuard<'a> {
+  state: &'a WindowedState,
+  id: u64,
+}
+
+impl Drop for PendingGuard<'_> {
+  fn drop(&mut self) {
+    let mut map = self
+      .state
+      .sessions
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(session) = map.get_mut(&self.id) {
+      session.pending = None;
+    }
+  }
+}
+
+impl WindowedState {
+  /// Set `pending` on session `id` for the command that holds the guard.
+  fn hold_pending(&self, id: u64, pending: Pending) -> Result<PendingGuard<'_>, String> {
+    let mut map = self.lock_idle(id)?;
+    map
+      .get_mut(&id)
+      .ok_or_else(|| UNKNOWN_SESSION.to_string())?
+      .pending = Some(pending);
+    Ok(PendingGuard { state: self, id })
+  }
+  /// `hold_pending` for a command that only gives the selection before it.
+  fn hold_start(&self, id: u64, start: Option<StepSel>) -> Result<PendingGuard<'_>, String> {
+    self.hold_pending(
+      id,
+      Pending {
+        start,
+        ..Pending::default()
+      },
+    )
+  }
+}
 /// Result of opening a file for windowed editing.
 #[derive(Serialize)]
 pub struct OpenResult {
@@ -617,6 +720,10 @@ pub struct UndoResult {
   /// With a `track` argument: its two ends after this change.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub tracked: Option<[Pos; 2]>,
+  /// The selection the step put back, when it recorded one: what the editor
+  /// holds after the undo or redo.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub restored: Option<StepSel>,
 }
 /// Modification time in milliseconds since the Unix epoch, degrading to 0 when the
 /// filesystem does not expose one (mirrors the range-edit fingerprint semantics).
@@ -892,6 +999,18 @@ impl Session {
     if edits.is_empty() {
       return Ok(self.stats());
     }
+    let change = self.change_of(
+      || {
+        let mut spans: Vec<(u64, u64, u64)> = edits
+          .iter()
+          .map(|e| (e.start, e.end, e.text.len() as u64))
+          .collect();
+        spans.sort_by_key(|&(start, end, _)| (start, end));
+        spans
+      },
+      spill,
+    );
+    let join_at = self.fuse_at(&edits);
     // Build the inverse group in post-apply coordinates before any mutation.
     // `removed` is the text currently under each edit (valid UTF-8 by the
     // caller's boundary contract); `pstart` tracks where the replacement lands
@@ -938,16 +1057,64 @@ impl Session {
         }
       }
     }
-    Ok(self.record_group(inverses, new_group))
+    Ok(self.record_group(inverses, new_group, change, join_at, spill))
+  }
+  /// Whether the change of the step being recorded is to be kept: a command told
+  /// the journal the selection before it, or the step it may join keeps one.
+  fn tracks_change(&self) -> bool {
+    self.pending.as_ref().is_some_and(|p| p.start.is_some())
+      || self
+        .undo_stack
+        .last()
+        .is_some_and(|step| step.change.is_some())
+  }
+  /// The change a command's edits make of the text, `spans` being its replaces
+  /// `(start, end, inserted bytes)` in ascending order; the one a pass built when
+  /// there is one. None when the step keeps no change, or the change cannot be
+  /// made: the step then keeps no selection either.
+  fn change_of(
+    &mut self,
+    spans: impl FnOnce() -> Vec<(u64, u64, u64)>,
+    spill: Option<&SpillCtx>,
+  ) -> Option<ChangeMap> {
+    let built = self.pending_change.take();
+    if !self.tracks_change() {
+      return None;
+    }
+    built.or_else(|| ChangeMap::of_edits(&spans(), self.table.len(), spill).ok())
+  }
+  /// Where, in the text between a delete and the typing after it, the typing is
+  /// inserted, when `fuse` asks for it to join the delete.
+  fn fuse_at(&self, edits: &[Edit]) -> Option<u64> {
+    if !self.pending.as_ref().is_some_and(|p| p.fuse) {
+      return None;
+    }
+    edits
+      .iter()
+      .filter(|e| e.start == e.end && !e.text.is_empty())
+      .map(|e| e.start)
+      .min()
   }
   /// Journal the inverse group of a change just made: the generation moves, the
   /// content takes a fresh state id, the redo stack goes. `new_group` false (with
   /// a non-empty undo stack, an empty redo stack and no save since) coalesces the
-  /// group into the last one.
-  fn record_group(&mut self, inverses: EditGroup, new_group: bool) -> DocStats {
+  /// group into the last one, unless that step holds a selection after it and the
+  /// change does not compose.
+  fn record_group(
+    &mut self,
+    inverses: EditGroup,
+    new_group: bool,
+    change: Option<ChangeMap>,
+    join_at: Option<u64>,
+    spill: Option<&SpillCtx>,
+  ) -> DocStats {
     self.generation += 1;
     let before = self.state_id;
     let after = self.take_state_id();
+    let (start, compose) = match &self.pending {
+      Some(p) => (p.start.clone(), p.compose),
+      None => (None, false),
+    };
     // Only a group of typing edits can take more; a replace-all stays alone, and
     // so does a first edit after a save.
     let coalesce = !new_group
@@ -956,8 +1123,9 @@ impl Session {
         self.undo_stack.last(),
         Some(Step {
           entry: JournalEntry::Edits(_),
+          sel_after,
           ..
-        })
+        }) if compose || sel_after.is_none()
       )
       && self.redo_stack.is_empty();
     self.redo_stack.clear();
@@ -966,16 +1134,32 @@ impl Session {
       Some(Step {
         entry: JournalEntry::Edits(group),
         after: top_after,
+        sel_start,
+        sel_after,
+        change: top_change,
         ..
       }) if coalesce => {
         group.extend(inverses);
         *top_after = after;
+        *sel_after = None;
+        if let Some(prev) = top_change.take() {
+          match change.map(|next| prev.compose(&next, join_at, spill)) {
+            Some(Ok(joined)) => *top_change = Some(joined),
+            _ => *sel_start = None,
+          }
+        }
       }
-      _ => self.push_undo(Step {
-        entry: JournalEntry::Edits(inverses),
-        before,
-        after,
-      }),
+      _ => {
+        let (sel_start, change) = match (start, change) {
+          (Some(start), Some(change)) => (Some(Held::Sel(start)), Some(change)),
+          _ => (None, None),
+        };
+        self.push_undo(Step {
+          sel_start,
+          change,
+          ..Step::plain(JournalEntry::Edits(inverses), before, after)
+        });
+      }
     }
     self.state_id = after;
     self.stats()
@@ -1010,6 +1194,17 @@ impl Session {
       Some(removed) => removed,
       None => take_removed(&self.table, start, end, spill)?,
     };
+    let change = self.change_of(
+      || {
+        let mut spans = Vec::with_capacity(2);
+        if let Some(pre) = &pre {
+          spans.push((pre.start, pre.end, pre.text.len() as u64));
+        }
+        spans.push((start, end, inserted.len));
+        spans
+      },
+      spill,
+    );
     let mut inverses: EditGroup = Vec::with_capacity(3);
     let mut shift = 0u64;
     if let Some(pre) = &pre {
@@ -1035,7 +1230,7 @@ impl Session {
       self.table.restore(snapshot);
       return Err(e);
     }
-    Ok(self.record_group(inverses, new_group))
+    Ok(self.record_group(inverses, new_group, change, None, spill))
   }
   /// The table steps of `replace_with_spill`, which it undoes on failure.
   fn swap_spill(
@@ -1140,13 +1335,13 @@ impl Session {
     };
     if let JournalEntry::Edits(group) = &top.entry {
       let (before, after) = (top.before, top.after);
+      let change = top.change.clone();
       let (applied, opposite) = apply_group_atomic(&mut self.table, group, spill)?;
       let spilled = group.iter().chain(&opposite).any(|e| e.removed.is_spill());
       self.undo_stack.pop();
       self.redo_stack.push(Step {
-        entry: JournalEntry::Edits(opposite),
-        before,
-        after,
+        change,
+        ..Step::plain(JournalEntry::Edits(opposite), before, after)
       });
       self.generation += 1;
       self.state_id = before;
@@ -1164,14 +1359,14 @@ impl Session {
     self.state_id = before;
     let mut result = self.reload_outcome(&entry.list)?;
     result.token = Some(self.register_token(entry.list.clone(), Dir::Inverse));
-    self.redo_stack.push(Step {
-      entry: JournalEntry::Replace(ReplaceEntry {
+    self.redo_stack.push(Step::plain(
+      JournalEntry::Replace(ReplaceEntry {
         list: entry.list,
         layer_id: None,
       }),
       before,
       after,
-    });
+    ));
     Ok(result)
   }
   /// Apply the newest redo entry, moving its opposite back onto the undo stack,
@@ -1183,13 +1378,13 @@ impl Session {
     };
     if let JournalEntry::Edits(group) = &top.entry {
       let (before, after) = (top.before, top.after);
+      let change = top.change.clone();
       let (applied, opposite) = apply_group_atomic(&mut self.table, group, spill)?;
       let spilled = group.iter().chain(&opposite).any(|e| e.removed.is_spill());
       self.redo_stack.pop();
       self.undo_stack.push(Step {
-        entry: JournalEntry::Edits(opposite),
-        before,
-        after,
+        change,
+        ..Step::plain(JournalEntry::Edits(opposite), before, after)
       });
       self.generation += 1;
       self.state_id = after;
@@ -1207,14 +1402,14 @@ impl Session {
     self.state_id = after;
     let mut result = self.reload_outcome(&entry.list)?;
     result.token = Some(self.register_token(entry.list.clone(), Dir::Forward));
-    self.undo_stack.push(Step {
-      entry: JournalEntry::Replace(ReplaceEntry {
+    self.undo_stack.push(Step::plain(
+      JournalEntry::Replace(ReplaceEntry {
         list: entry.list,
         layer_id: Some(layer_id),
       }),
       before,
       after,
-    });
+    ));
     Ok(result)
   }
   /// Put a layer over the table, returning its id. Content changes, so the
@@ -1233,13 +1428,21 @@ impl Session {
     self.redo_stack.clear();
     let before = self.state_id;
     let after = self.take_state_id();
+    let sel_start = self
+      .pending
+      .as_ref()
+      .and_then(|p| p.start.clone())
+      .map(Held::Sel);
     self.push_undo(Step {
-      entry: JournalEntry::Replace(ReplaceEntry {
-        list,
-        layer_id: Some(layer_id),
-      }),
-      before,
-      after,
+      sel_start,
+      ..Step::plain(
+        JournalEntry::Replace(ReplaceEntry {
+          list,
+          layer_id: Some(layer_id),
+        }),
+        before,
+        after,
+      )
     });
     self.state_id = after;
     self.seal_group = false;
@@ -1282,6 +1485,7 @@ impl Session {
       generation: self.generation,
       token: None,
       tracked: None,
+      restored: None,
     })
   }
   /// Package applied edits into an `UndoResult`, resolving the jump-to-change
@@ -1308,6 +1512,7 @@ impl Session {
       generation: self.generation,
       token: None,
       tracked: None,
+      restored: None,
     }
   }
 }
@@ -2281,39 +2486,78 @@ fn redo_core(state: &WindowedState, session_id: u64) -> Result<UndoResult, Strin
 /// edit's coordinates valid. All bounds are validated before any mutation, so an
 /// out-of-range edit rejects the whole batch and leaves the session untouched.
 /// `new_group` controls undo coalescing (see `Session::apply`).
+///
+/// `sel_before` is the selection held before the edit, which an undo of its step
+/// puts back. `compose` marks an edit of an input composition after its first,
+/// which joins the step before it even when a selection was held after that one;
+/// `fuse` marks the first text typed after a delete of a selection too large for
+/// a window, which enters as one replacement with that delete.
 #[tauri::command(async)]
 pub fn windowed_apply(
   state: State<WindowedState>,
   session_id: u64,
   edits: Vec<Edit>,
   new_group: bool,
+  sel_before: Option<StepSel>,
+  compose: Option<bool>,
+  fuse: Option<bool>,
 ) -> Result<DocStats, String> {
+  let _pending = state.hold_pending(
+    session_id,
+    Pending {
+      start: sel_before,
+      compose: compose.unwrap_or(false),
+      fuse: fuse.unwrap_or(false),
+    },
+  )?;
   apply_core(&state, session_id, edits, new_group)
+}
+/// Core of `windowed_note_selection`: `sel` is the first selection held after the
+/// change of the newest undo step, when that step has none yet.
+fn note_selection_core(state: &WindowedState, session_id: u64, sel: StepSel) -> Result<(), String> {
+  let mut map = state.lock_idle(session_id)?;
+  let session = map
+    .get_mut(&session_id)
+    .ok_or_else(|| UNKNOWN_SESSION.to_string())?;
+  if let Some(top) = session.undo_stack.last_mut() {
+    if top.sel_after.is_none() {
+      top.sel_after = Some(sel);
+    }
+  }
+  Ok(())
+}
+/// Record the selection the user moved away from after the newest undo step's
+/// change: an undo of that step then redoes to it, and the step takes no later
+/// change.
+#[tauri::command(async)]
+pub fn windowed_note_selection(
+  state: State<WindowedState>,
+  session_id: u64,
+  sel: StepSel,
+) -> Result<(), String> {
+  note_selection_core(&state, session_id, sel)
 }
 /// Undo the newest edit group: apply its inverse into the piece table and move it
 /// to the redo stack. Returns the applied global-byte edits (for the frontend to
 /// mirror into its window) plus the jump-to-change line and fresh statistics. An
 /// empty undo stack returns the `NOTHING_TO_UNDO` protocol error for a silent skip.
-/// With `track` (a selection's two ends) the result carries them, mapped through
-/// the change.
+/// A step that recorded the selection before it returns it as `restored`. Without
+/// one, `track` (a selection's two ends) is returned mapped through the change.
 #[tauri::command(async)]
 pub fn windowed_undo(
   state: State<WindowedState>,
   session_id: u64,
   track: Option<[Pos; 2]>,
 ) -> Result<UndoResult, String> {
-  match track {
-    None => undo_core(&state, session_id),
-    Some(track) => history_tracked_core(
-      &state,
-      session_id,
-      false,
-      &track,
-      SCAN_CHUNK,
-      CHECKPOINT_INTERVAL,
-      &mut |_| {},
-    ),
-  }
+  history_core(
+    &state,
+    session_id,
+    false,
+    track.as_ref(),
+    SCAN_CHUNK,
+    CHECKPOINT_INTERVAL,
+    &mut |_| {},
+  )
 }
 /// Redo the newest undone group (inverse of `windowed_undo`). An empty redo stack
 /// returns the `NOTHING_TO_REDO` protocol error for a silent skip.
@@ -2323,18 +2567,15 @@ pub fn windowed_redo(
   session_id: u64,
   track: Option<[Pos; 2]>,
 ) -> Result<UndoResult, String> {
-  match track {
-    None => redo_core(&state, session_id),
-    Some(track) => history_tracked_core(
-      &state,
-      session_id,
-      true,
-      &track,
-      SCAN_CHUNK,
-      CHECKPOINT_INTERVAL,
-      &mut |_| {},
-    ),
-  }
+  history_core(
+    &state,
+    session_id,
+    true,
+    track.as_ref(),
+    SCAN_CHUNK,
+    CHECKPOINT_INTERVAL,
+    &mut |_| {},
+  )
 }
 /// A save of a session over a conversion file that has no path of its own to go
 /// to.
@@ -3635,6 +3876,7 @@ fn replace_all_tracked_core(
 /// step. Memory stays independent of the file size and the hit count: see
 /// `replace_layer`. With `track` (a selection's two ends) the result carries
 /// them, mapped through the replace.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn windowed_replace_all(
   state: State<WindowedState>,
@@ -3644,8 +3886,10 @@ pub fn windowed_replace_all(
   replacement: String,
   insert_sep: String,
   track: Option<[Pos; 2]>,
+  sel_before: Option<StepSel>,
 ) -> Result<ReplaceAllOutcome, String> {
   let tmp_dir = state.replace_tmp_dir()?;
+  let _pending = state.hold_start(session_id, sel_before)?;
   replace_all_tracked_core(
     &state,
     &tmp_dir,
@@ -4500,9 +4744,13 @@ struct Engine<'a> {
   /// Net growth of the edits before and after the window.
   before: Option<i64>,
   after: Option<i64>,
+  /// The change of the text the edits make, when the step keeps one; None once
+  /// it could not be built.
+  change: Option<ChangeBuilder<'a>>,
 }
 
 impl<'a> Engine<'a> {
+  #[allow(clippy::too_many_arguments)]
   fn new(
     outdent: bool,
     sep: &'a str,
@@ -4511,6 +4759,7 @@ impl<'a> Engine<'a> {
     region: (u64, u64),
     window: (u64, u64),
     targets: [u64; 2],
+    change: Option<ChangeBuilder<'a>>,
   ) -> Self {
     Engine {
       outdent,
@@ -4532,6 +4781,7 @@ impl<'a> Engine<'a> {
       in_window: Vec::new(),
       before: None,
       after: None,
+      change,
     }
   }
   fn begin_line(&mut self, start: u64) -> Result<(), String> {
@@ -4616,6 +4866,11 @@ impl<'a> Engine<'a> {
   }
   /// One edit of the pass: `[at, at + len)` becomes `ins` bytes.
   fn edit(&mut self, at: u64, len: u64, ins: u64, put: Put) {
+    if let Some(change) = &mut self.change {
+      if change.replace(at, len, ins).is_err() {
+        self.change = None;
+      }
+    }
     let delta = self.delta;
     for target in &mut self.targets {
       let p = target.0;
@@ -4751,6 +5006,7 @@ impl<'a> Engine<'a> {
     Parts {
       sink: self.sink,
       changed: self.changed,
+      change: self.change,
       edits,
       ends: [
         self.targets[0].1.unwrap_or(0),
@@ -4763,6 +5019,7 @@ impl<'a> Engine<'a> {
 struct Parts<'a> {
   sink: Sink<'a>,
   changed: bool,
+  change: Option<ChangeBuilder<'a>>,
   edits: Vec<AppliedEdit>,
   ends: [u64; 2],
 }
@@ -4786,7 +5043,11 @@ fn indent_range_core(
 ) -> Result<IndentResult, String> {
   check_sep(insert_sep)?;
   let ctx = state.pass_ctx(chunk, interval);
-  let (generation, _busy) = begin_pass(state, state.lock_idle(session_id)?, session_id)?;
+  let idle = state.lock_idle(session_id)?;
+  let tracked = idle
+    .get(&session_id)
+    .is_some_and(|session| session.tracks_change());
+  let (generation, _busy) = begin_pass(state, idle, session_id)?;
   let doc = Unlocked::new(state, session_id, generation, between);
   let (a, b) = (
     locate_pos(&doc, anchor, chunk)?,
@@ -4816,6 +5077,7 @@ fn indent_range_core(
     region,
     window,
     [a.offset, b.offset],
+    tracked.then(|| ChangeBuilder::new(region.0, ctx.as_ref())),
   );
   engine.begin_line(region.0)?;
   let mut at = region.0;
@@ -4828,6 +5090,7 @@ fn indent_range_core(
   let Parts {
     sink,
     changed,
+    change,
     mut edits,
     ends,
   } = engine.into_parts();
@@ -4850,8 +5113,19 @@ fn indent_range_core(
   }
   let made = sink.finish()?;
   let pre = rewrite.then(|| rewrite_edit(region.0, insert_sep));
+  // The change CodeMirror records: a section per line, where the one edit of the
+  // journal covers the whole region.
+  let change = match change {
+    Some(change) => change
+      .finish(rewrite.then_some(insert_sep.len() as u64), doc.size()?)
+      .ok(),
+    None => None,
+  };
   let stats = install(state, session_id, generation, |s| {
-    made.install(s, region.0, region.1, pre, removed, new_group, ctx.as_ref())
+    s.pending_change = change;
+    let done = made.install(s, region.0, region.1, pre, removed, new_group, ctx.as_ref());
+    s.pending_change = None;
+    done
   })?;
   indent_result(
     &doc,
@@ -4964,6 +5238,7 @@ fn reindent_result(
 /// directly before a `\n` is rewritten to `insert_sep` in the same step, as
 /// `windowed_apply` does for an edit. Without a temp folder a removal longer than
 /// the spill threshold is refused.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn windowed_replace_range(
   state: State<WindowedState>,
@@ -4973,7 +5248,9 @@ pub fn windowed_replace_range(
   text: String,
   insert_sep: String,
   new_group: bool,
+  sel_before: Option<StepSel>,
 ) -> Result<RangeResult, String> {
+  let _pending = state.hold_start(session_id, sel_before)?;
   replace_range_core(
     &state,
     session_id,
@@ -5193,7 +5470,9 @@ pub fn windowed_paste_clip(
   linewise: bool,
   insert_sep: String,
   new_group: bool,
+  sel_before: Option<StepSel>,
 ) -> Result<RangeResult, String> {
+  let _pending = state.hold_start(session_id, sel_before)?;
   paste_clip_core(
     &state,
     session_id,
@@ -5212,6 +5491,7 @@ pub fn windowed_paste_clip(
 /// `anchor` to `head`, as `windowed_paste_clip` does a clip. It is read behind the
 /// clipboard's read gate; `ours` when the clipboard turns out to hold our clip
 /// (paste that instead), and nothing changes when there is no text.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command(async)]
 pub fn windowed_paste_system(
   app: AppHandle,
@@ -5221,7 +5501,9 @@ pub fn windowed_paste_system(
   head: Pos,
   insert_sep: String,
   new_group: bool,
+  sel_before: Option<StepSel>,
 ) -> Result<RangeResult, String> {
+  let _pending = state.hold_start(session_id, sel_before)?;
   paste_system_core(
     &state,
     session_id,
@@ -5321,7 +5603,9 @@ pub fn windowed_enter(
   head: Pos,
   insert_sep: String,
   new_group: bool,
+  sel_before: Option<StepSel>,
 ) -> Result<RangeResult, String> {
+  let _pending = state.hold_start(session_id, sel_before)?;
   enter_core(
     &state,
     session_id,
@@ -5348,7 +5632,9 @@ pub fn windowed_indent_range(
   insert_sep: String,
   map_lines: (u64, u64),
   new_group: bool,
+  sel_before: Option<StepSel>,
 ) -> Result<IndentResult, String> {
+  let _pending = state.hold_start(session_id, sel_before)?;
   indent_range_core(
     &state,
     session_id,
@@ -5373,7 +5659,9 @@ pub fn windowed_reindent_first(
   anchor: Pos,
   head: Pos,
   new_group: bool,
+  sel_before: Option<StepSel>,
 ) -> Result<IndentResult, String> {
+  let _pending = state.hold_start(session_id, sel_before)?;
   reindent_first_core(
     &state,
     session_id,
@@ -5518,6 +5806,187 @@ fn tracked_pos<D: Doc + ?Sized>(doc: &D, ends: [u64; 2], chunk: usize) -> Result
     pos_chunked(doc, ends[0], chunk)?,
     pos_chunked(doc, ends[1], chunk)?,
   ])
+}
+/// Core of `windowed_undo` / `windowed_redo`: a step that recorded a selection is
+/// undone or redone by `history_mapped_core`; any other by `track`, when there is
+/// one (`history_tracked_core`), or on its own.
+fn history_core(
+  state: &WindowedState,
+  session_id: u64,
+  redo: bool,
+  track: Option<&[Pos; 2]>,
+  chunk: usize,
+  interval: u64,
+  between: &mut dyn FnMut(usize),
+) -> Result<UndoResult, String> {
+  let records = {
+    let map = state.lock_idle(session_id)?;
+    map
+      .get(&session_id)
+      .ok_or_else(|| UNKNOWN_SESSION.to_string())?
+      .peek_history(redo)
+      .is_some()
+  };
+  if records {
+    return history_mapped_core(state, session_id, redo, chunk, interval, between);
+  }
+  match track {
+    Some(track) => history_tracked_core(state, session_id, redo, track, chunk, interval, between),
+    None if redo => redo_core(state, session_id),
+    None => undo_core(state, session_id),
+  }
+}
+/// What `history_mapped_core` takes from the step it is about to undo or redo.
+struct Peek {
+  /// The selection of the step: before it on the undo stack, the one a redo
+  /// installs on the redo stack.
+  start: Held,
+  after: Option<StepSel>,
+  map: StepMap,
+}
+/// How a step moves a position.
+enum StepMap {
+  Change(ChangeMap),
+  List(Arc<ChangeList>),
+}
+
+impl StepMap {
+  /// `SelectionRange.map` of the two ends through the step, or back through it.
+  fn map_ends(&self, ends: (u64, u64), assoc: i8, back: bool) -> Result<(u64, u64), String> {
+    match self {
+      StepMap::Change(change) => change.map_selection(ends.0, ends.1, assoc, back),
+      StepMap::List(list) => {
+        let dir = if back { Dir::Inverse } else { Dir::Forward };
+        step_map::map_selection_with(ends.0, ends.1, assoc, |p, assoc| {
+          list.map_offset_assoc(dir, p, assoc)
+        })
+      }
+    }
+  }
+}
+
+impl Session {
+  /// What the newest step of the undo stack, or of the redo stack, records of
+  /// its selection; none for a step that records none.
+  fn peek_history(&self, redo: bool) -> Option<Peek> {
+    let top = if redo {
+      self.redo_stack.last()
+    } else {
+      self.undo_stack.last()
+    }?;
+    let map = match &top.entry {
+      JournalEntry::Edits(_) => StepMap::Change(top.change.clone()?),
+      JournalEntry::Replace(entry) => StepMap::List(entry.list.clone()),
+    };
+    Some(Peek {
+      start: top.sel_start.clone()?,
+      after: top.sel_after.clone(),
+      map,
+    })
+  }
+}
+/// The selection `held` as the editor takes it, its offsets located in the text
+/// as it is now.
+fn held_sel<D: Doc + ?Sized>(doc: &D, held: &Held, chunk: usize) -> Result<StepSel, String> {
+  Ok(match held {
+    Held::Sel(sel) => sel.clone(),
+    Held::Offs {
+      anchor,
+      head,
+      undirectional,
+    } => StepSel {
+      anchor: pos_chunked(doc, *anchor, chunk)?,
+      head: pos_chunked(doc, *head, chunk)?,
+      undirectional: *undirectional,
+    },
+  })
+}
+/// The two ends of `held` as byte offsets of the text as it is now, and whether
+/// the range is undirectional.
+fn held_offsets<D: Doc + ?Sized>(
+  doc: &D,
+  held: &Held,
+  chunk: usize,
+) -> Result<((u64, u64), bool), String> {
+  Ok(match held {
+    Held::Sel(sel) => (
+      (
+        pos_to_offset_chunked(doc, &sel.anchor, chunk)?,
+        pos_to_offset_chunked(doc, &sel.head, chunk)?,
+      ),
+      sel.undirectional,
+    ),
+    Held::Offs {
+      anchor,
+      head,
+      undirectional,
+    } => ((*anchor, *head), *undirectional),
+  })
+}
+/// Core of `windowed_undo` / `windowed_redo` for a step that recorded a selection,
+/// as CodeMirror's history puts it back: an undo returns the selection held before
+/// the step and fixes the one a redo will install (the first held after the step,
+/// else the one before it mapped forward through the step); a redo returns that
+/// one and rebuilds the selection before the step by mapping it back. The session
+/// is busy; the step is undone or redone under a short lock; the ends are located
+/// and mapped with the lock released.
+fn history_mapped_core(
+  state: &WindowedState,
+  session_id: u64,
+  redo: bool,
+  chunk: usize,
+  interval: u64,
+  between: &mut dyn FnMut(usize),
+) -> Result<UndoResult, String> {
+  let ctx = state.pass_ctx(chunk, interval);
+  let (generation, _busy) = begin_pass(state, state.lock_idle(session_id)?, session_id)?;
+  let doc = Unlocked::new(state, session_id, generation, between);
+  let (mut result, peek) = install(state, session_id, generation, |s| {
+    let peek = s
+      .peek_history(redo)
+      .ok_or_else(|| "the step records no selection".to_string())?;
+    let result = if redo {
+      s.redo(ctx.as_ref())
+    } else {
+      s.undo(ctx.as_ref())
+    }?;
+    Ok((result, peek))
+  })?;
+  doc.moved_to(result.generation);
+  let restored = held_sel(&doc, &peek.start, chunk)?;
+  let next = if redo {
+    let (ends, undirectional) = held_offsets(&doc, &peek.start, chunk)?;
+    let (anchor, head) = peek.map.map_ends(ends, 1, true)?;
+    Held::Offs {
+      anchor,
+      head,
+      undirectional,
+    }
+  } else if let Some(after) = peek.after {
+    Held::Sel(after)
+  } else {
+    let (ends, undirectional) = held_offsets(&doc, &peek.start, chunk)?;
+    let (anchor, head) = peek.map.map_ends(ends, 1, false)?;
+    Held::Offs {
+      anchor,
+      head,
+      undirectional,
+    }
+  };
+  install(state, session_id, result.generation, |s| {
+    let moved = if redo {
+      s.undo_stack.last_mut()
+    } else {
+      s.redo_stack.last_mut()
+    };
+    if let Some(step) = moved {
+      step.sel_start = Some(next);
+      step.sel_after = None;
+    }
+    Ok(())
+  })?;
+  result.restored = Some(restored);
+  Ok(result)
 }
 /// Core of `windowed_undo` / `windowed_redo` with a `track` selection: the
 /// session is busy; the selection is converted with the lock released; the step
@@ -11205,6 +11674,7 @@ mod heavy_io_command_threading_tests {
     "windowed_set_path",
     "windowed_read",
     "windowed_apply",
+    "windowed_note_selection",
     "windowed_undo",
     "windowed_redo",
     "windowed_close",
@@ -11285,6 +11755,9 @@ mod heavy_io_command_threading_tests {
       "fn indent_range_core",
       "fn reindent_first_core",
       "fn history_tracked_core",
+      "fn history_core",
+      "fn history_mapped_core",
+      "fn note_selection_core",
       "fn clip_copy_session_core",
       "fn paste_core",
       "fn set_encoding_core",
@@ -14720,6 +15193,813 @@ mod range_tests {
         "{name} must hold the release before it copies"
       );
       assert!(body.contains("reservation: Option<u64>"));
+    }
+  }
+  /// What the journal records of the selection around a step, and what an undo
+  /// and a redo put back, against CodeMirror's history (`cm-history.json`).
+  mod history_journal {
+    use super::*;
+
+    #[derive(serde::Deserialize, Clone)]
+    struct FixAt {
+      line: u64,
+      col: u64,
+    }
+    #[derive(serde::Deserialize, Clone)]
+    struct FixSel {
+      anchor: FixAt,
+      head: FixAt,
+    }
+    #[derive(serde::Deserialize)]
+    struct FixChange {
+      from: u64,
+      to: u64,
+      insert: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct FixTop {
+      start: FixSel,
+      after: Option<FixSel>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FixRow {
+      kind: String,
+      changes: Vec<FixChange>,
+      step_sections: Option<Vec<i64>>,
+      split: bool,
+      new_group: bool,
+      compose: bool,
+      joined: bool,
+      sel_after: FixSel,
+      lines: Vec<String>,
+      top: Option<FixTop>,
+    }
+    #[derive(serde::Deserialize)]
+    struct FixCase {
+      name: String,
+      input: String,
+      bytes: Option<String>,
+      sep: Option<String>,
+      anchor: FixAt,
+      head: FixAt,
+      rows: Vec<FixRow>,
+    }
+    fn cases() -> Vec<FixCase> {
+      serde_json::from_str(include_str!(
+        "../../src/lib/util/__fixtures__/cm-history.json"
+      ))
+      .unwrap()
+    }
+    fn sel_of(s: &FixSel) -> StepSel {
+      StepSel {
+        anchor: pos((s.anchor.line, s.anchor.col)),
+        head: pos((s.head.line, s.head.col)),
+        undirectional: false,
+      }
+    }
+    fn same(got: &StepSel, want: &FixSel) -> bool {
+      let want = sel_of(want);
+      got.anchor == want.anchor && got.head == want.head
+    }
+    fn caret(p: Pos) -> StepSel {
+      StepSel {
+        anchor: p,
+        head: p,
+        undirectional: false,
+      }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Mode {
+      /// Every change through `windowed_apply`, as the editor sends a typed one.
+      Apply,
+      /// A single change through `windowed_replace_range`, as a cut is.
+      Range,
+      /// A delete through `windowed_replace_range`, and the text typed over it
+      /// through `windowed_apply` joined to it.
+      Split,
+    }
+    /// `windowed_apply` of one replace from `from` to `to`, with the rewrite of a
+    /// lone `\r` it would join to a `\n`, as the editor adds it.
+    fn apply_text(
+      rig: &Rig,
+      pending: Pending,
+      new_group: bool,
+      from: Pos,
+      to: Pos,
+      insert: &str,
+      sep: &str,
+    ) {
+      let (start, end, next, rewrite) = rig.with(|s| {
+        let start = pos_to_offset(&s.table, from.line, from.col).unwrap();
+        let end = pos_to_offset(&s.table, to.line, to.col).unwrap();
+        let next = if end < s.table.len() {
+          s.table.read(end, end + 1).unwrap().first().copied()
+        } else {
+          None
+        };
+        let first = insert.as_bytes().first().copied().or(next);
+        let rewrite = needs_rewrite(&s.table, start, first).unwrap();
+        (start, end, next, rewrite)
+      });
+      let _ = next;
+      let mut edits = vec![Edit {
+        start,
+        end,
+        text: insert.to_string(),
+        keep_start: false,
+        cascade: false,
+      }];
+      if rewrite {
+        edits.push(rewrite_edit(start, sep));
+      }
+      let _held = rig.state.hold_pending(ID, pending).unwrap();
+      apply_core(&rig.state, ID, edits, new_group).unwrap();
+    }
+    fn pending(start: &StepSel, compose: bool, fuse: bool) -> Pending {
+      Pending {
+        start: Some(start.clone()),
+        compose,
+        fuse,
+      }
+    }
+    fn edit_row(
+      rig: &Rig,
+      row: &FixRow,
+      text: &str,
+      cur: &StepSel,
+      sep: &str,
+      mode: Mode,
+      chunk: usize,
+    ) {
+      assert_eq!(row.changes.len(), 1);
+      let c = &row.changes[0];
+      let units: Vec<u16> = text.encode_utf16().collect();
+      let at = |offset: u64| pos(where_is(&units, offset as usize));
+      let (from, to) = (at(c.from), at(c.to));
+      let insert = c.insert.replace('\n', sep);
+      let ranged = |new_group: bool, text: &str, start: &StepSel| {
+        let _held = rig.state.hold_start(ID, Some(start.clone())).unwrap();
+        replace_range_core(
+          &rig.state,
+          ID,
+          &from,
+          &to,
+          text,
+          sep,
+          new_group,
+          chunk,
+          INTERVAL,
+          &mut |_| {},
+        )
+        .unwrap();
+      };
+      match mode {
+        Mode::Range => ranged(true, &insert, cur),
+        Mode::Split if row.split => {
+          ranged(true, "", cur);
+          apply_text(
+            rig,
+            pending(&caret(from), false, true),
+            false,
+            from,
+            from,
+            &insert,
+            sep,
+          );
+        }
+        _ => apply_text(
+          rig,
+          pending(cur, row.compose, false),
+          row.new_group,
+          from,
+          to,
+          &insert,
+          sep,
+        ),
+      }
+    }
+    /// The newest undo step against what CodeMirror holds of its newest event.
+    fn check_top(rig: &Rig, row: &FixRow, what: &str) {
+      rig.with(|s| match (&row.top, s.undo_stack.last()) {
+        (None, None) => {}
+        (Some(top), Some(step)) => {
+          // A start a redo rebuilt is offsets of the text before the step, which
+          // the next undo converts: its `restored` is compared on that row.
+          match step.sel_start.as_ref().expect("a recorded start") {
+            Held::Sel(got) => assert!(same(got, &top.start), "{what}: start {got:?}"),
+            Held::Offs { .. } => {}
+          }
+          match (&top.after, &step.sel_after) {
+            (None, None) => {}
+            (Some(want), Some(got)) => assert!(same(got, want), "{what}: after {got:?}"),
+            (want, got) => panic!(
+              "{what}: after {got:?}, wanted a selection: {}",
+              want.is_some()
+            ),
+          }
+        }
+        (want, got) => panic!(
+          "{what}: a step wanted {}, the journal has one {}",
+          want.is_some(),
+          got.is_some()
+        ),
+      });
+    }
+    fn run(case: &FixCase, content: &[u8], sep: &str, mode: Mode, min: u64, chunk: usize) {
+      let what = format!("{} {sep:?} {mode:?} min {min} chunk {chunk}", case.name);
+      // The breaks of the bytes, which are CodeMirror's units only when they are `\n`.
+      let plain = !content.contains(&b'\r');
+      let rig = Rig::new(content, min);
+      let mut cur = StepSel {
+        anchor: pos((case.anchor.line, case.anchor.col)),
+        head: pos((case.head.line, case.head.col)),
+        undirectional: false,
+      };
+      let mut armed = false;
+      let mut text = case.input.clone();
+      let mut undone = false;
+      for (i, row) in case.rows.iter().enumerate() {
+        let what = format!("{what} row {i} {}", row.kind);
+        let steps = rig.with(|s| s.undo_stack.len());
+        match row.kind.as_str() {
+          "select" => {
+            let to = sel_of(&row.sel_after);
+            if armed && (cur.anchor != to.anchor || cur.head != to.head) {
+              note_selection_core(&rig.state, ID, cur.clone()).unwrap();
+              armed = false;
+            }
+            cur = to;
+          }
+          "edit" | "blank-line" => {
+            edit_row(&rig, row, &text, &cur, sep, mode, chunk);
+            cur = sel_of(&row.sel_after);
+            armed = true;
+          }
+          "indent" | "outdent" => {
+            let r = rig.try_indent_at(
+              (cur.anchor.line, cur.anchor.col),
+              (cur.head.line, cur.head.col),
+              row.kind == "outdent",
+              sep,
+              chunk,
+              &cur,
+            );
+            assert!(
+              same(
+                &StepSel {
+                  anchor: r.anchor,
+                  head: r.head,
+                  undirectional: false
+                },
+                &row.sel_after
+              ),
+              "{what}: the result"
+            );
+            cur = sel_of(&row.sel_after);
+            armed = true;
+          }
+          _ => {
+            let redo = row.kind == "redo";
+            let r =
+              history_mapped_core(&rig.state, ID, redo, chunk, INTERVAL, &mut |_| {}).unwrap();
+            let restored = r.restored.expect("a restored selection");
+            assert!(
+              same(&restored, &row.sel_after),
+              "{what}: restored {restored:?}"
+            );
+            cur = restored;
+            armed = true;
+            undone = true;
+          }
+        }
+        if matches!(
+          row.kind.as_str(),
+          "edit" | "blank-line" | "indent" | "outdent"
+        ) {
+          let now = rig.with(|s| s.undo_stack.len());
+          assert_eq!(now == steps, row.joined, "{what}: joined");
+          assert!(now == steps || now == steps + 1, "{what}: steps");
+        }
+        text = row.lines.join("\n");
+        assert_eq!(
+          String::from_utf16(&norm(&rig.whole())).unwrap(),
+          text,
+          "{what}: text"
+        );
+        check_top(&rig, row, &what);
+        // The change of the newest step, in bytes that are CodeMirror's units.
+        if let (false, true, Some(want)) = (undone, plain, &row.step_sections) {
+          let got = rig.with(|s| {
+            s.undo_stack
+              .last()
+              .and_then(|step| step.change.clone())
+              .map(|c| c.sections().unwrap())
+          });
+          let want: Vec<(u64, i64)> = want.chunks(2).map(|p| (p[0] as u64, p[1])).collect();
+          assert_eq!(got, Some(want), "{what}: sections");
+        }
+      }
+    }
+    impl Rig {
+      /// `indent_range_core` over the ends given, with the selection before it.
+      fn try_indent_at(
+        &self,
+        a: (u64, u64),
+        h: (u64, u64),
+        outdent: bool,
+        sep: &str,
+        chunk: usize,
+        before: &StepSel,
+      ) -> IndentResult {
+        let _held = self.state.hold_start(ID, Some(before.clone())).unwrap();
+        indent_range_core(
+          &self.state,
+          ID,
+          &pos(a),
+          &pos(h),
+          outdent,
+          sep,
+          (0, 100_000),
+          true,
+          chunk,
+          INTERVAL,
+          &mut |_| {},
+        )
+        .unwrap()
+      }
+    }
+
+    #[test]
+    fn undo_and_redo_restore_the_selections_codemirror_does() {
+      let all = cases();
+      assert!(all.len() >= 15);
+      for case in all.iter().filter(|c| c.bytes.is_none()) {
+        let joins = case.rows.iter().any(|r| r.joined);
+        let splits = case.rows.iter().any(|r| r.split);
+        let kinds = |k: &[&str]| case.rows.iter().all(|r| !k.contains(&r.kind.as_str()));
+        let mut modes = vec![Mode::Apply];
+        if !joins && kinds(&["indent", "outdent", "blank-line"]) && !kinds(&["edit"]) {
+          modes.push(Mode::Range);
+        }
+        if splits {
+          modes.push(Mode::Split);
+        }
+        for style in ["\n", "\r\n", "\r"] {
+          let content = case.input.replace('\n', style);
+          let sep = if style == "\r" { "\n" } else { style };
+          for mode in &modes {
+            for min in [1u64 << 20, 4] {
+              for chunk in [1usize << 20, 3] {
+                run(case, content.as_bytes(), sep, *mode, min, chunk);
+              }
+            }
+          }
+        }
+      }
+    }
+    #[test]
+    fn a_lone_cr_the_change_joins_to_a_lf_is_rewritten_and_the_selections_still_match() {
+      let case = cases()
+        .into_iter()
+        .find(|c| c.bytes.is_some())
+        .expect("the mixed case");
+      let bytes = case.bytes.clone().unwrap();
+      let sep = case.sep.clone().unwrap();
+      assert_eq!((bytes.as_str(), sep.as_str()), ("a\rx\nb", "\r\n"));
+      for mode in [Mode::Apply, Mode::Range] {
+        for min in [1u64 << 20, 4] {
+          for chunk in [1usize << 20, 3] {
+            // The text of the rows is CodeMirror's, whatever the breaks of the bytes.
+            run(&case, bytes.as_bytes(), &sep, mode, min, chunk);
+          }
+        }
+      }
+      // The delete made the one `\r` a `\r\n` that the text no longer has a break
+      // of its own to join, and the step's change holds that byte.
+      let rig = Rig::new(bytes.as_bytes(), 1 << 20);
+      let start = StepSel {
+        anchor: pos((1, 0)),
+        head: pos((1, 1)),
+        undirectional: false,
+      };
+      {
+        let _held = rig.state.hold_start(ID, Some(start)).unwrap();
+        replace_range_core(
+          &rig.state,
+          ID,
+          &pos((1, 0)),
+          &pos((1, 1)),
+          "",
+          &sep,
+          true,
+          CHUNK,
+          INTERVAL,
+          &mut |_| {},
+        )
+        .unwrap();
+      }
+      assert_eq!(rig.whole(), b"a\r\n\nb");
+      let sections = rig.with(|s| {
+        s.undo_stack
+          .last()
+          .unwrap()
+          .change
+          .clone()
+          .unwrap()
+          .sections()
+      });
+      assert_eq!(
+        sections.unwrap(),
+        vec![(1, -1), (1, 2), (1, 0), (2, -1)],
+        "the rewrite is a section of its own"
+      );
+    }
+    #[test]
+    fn the_fixture_holds_the_cases_the_slice_names() {
+      let names: Vec<String> = cases().into_iter().map(|c| c.name).collect();
+      for needle in [
+        "type at a caret",
+        "select and Delete",
+        "select a word and type",
+        "type, move, type",
+        "Select All then type",
+        "a cut at a caret",
+        "a composition joined after a selection move",
+        "Replace with a next match",
+        "Insert Blank Line",
+        "after an undo, a selection move, then redo",
+        "lone CR break",
+        "Select All then Tab",
+        "Shift+Tab on tab-indented lines",
+        "then Tab",
+        "Tab and Shift+Tab",
+        "a lone CR joined to a LF",
+      ] {
+        assert!(names.iter().any(|n| n.contains(needle)), "no case {needle}");
+      }
+    }
+    // --- the journal ---------------------------------------------------------------
+
+    fn sel(a: (u64, u64), h: (u64, u64)) -> StepSel {
+      StepSel {
+        anchor: pos(a),
+        head: pos(h),
+        undirectional: true,
+      }
+    }
+    fn edit(start: u64, end: u64, text: &str) -> Edit {
+      Edit {
+        start,
+        end,
+        text: text.to_string(),
+        keep_start: false,
+        cascade: false,
+      }
+    }
+    fn start_of(rig: &Rig) -> Option<Held> {
+      rig.with(|s| s.undo_stack.last().and_then(|step| step.sel_start.clone()))
+    }
+    #[test]
+    fn every_journaled_command_records_the_selection_before_it() {
+      let before = sel((0, 1), (0, 2));
+      let content = b"  abc\nde\nfg\n";
+      type Command = Box<dyn Fn(&Rig)>;
+      let commands: Vec<(&str, Command)> = vec![
+        (
+          "apply",
+          Box::new(|rig| {
+            apply_core(&rig.state, ID, vec![edit(3, 3, "x")], true).unwrap();
+          }),
+        ),
+        (
+          "replace range",
+          Box::new(|rig| {
+            rig.range((0, 3), (0, 4), "yy", "\n");
+          }),
+        ),
+        (
+          "enter",
+          Box::new(|rig| {
+            rig.enter((0, 3), (0, 3), "\n");
+          }),
+        ),
+        (
+          "indent",
+          Box::new(|rig| {
+            rig.indent((0, 0), (1, 1), false, "\n", (0, 100));
+          }),
+        ),
+        (
+          "outdent",
+          Box::new(|rig| {
+            rig.indent((0, 0), (1, 1), true, "\n", (0, 100));
+          }),
+        ),
+        (
+          "re-indent",
+          Box::new(|rig| {
+            rig.reindent((0, 3), (0, 3), CHUNK);
+          }),
+        ),
+        (
+          "paste",
+          Box::new(|rig| {
+            try_paste(rig, (0, 3), (0, 3), b"pasted", false, "\n").unwrap();
+          }),
+        ),
+        (
+          "replace all",
+          Box::new(|rig| {
+            let tmp = rig.dir.path().join("lists");
+            replace_all_tracked_core(
+              &rig.state,
+              &tmp,
+              ID,
+              "c",
+              true,
+              "CC",
+              "\n",
+              CHUNK,
+              INTERVAL,
+              &mut |_| {},
+              None,
+            )
+            .unwrap();
+          }),
+        ),
+      ];
+      for (name, run) in &commands {
+        let rig = Rig::new(content, 1 << 20);
+        {
+          let _held = rig.state.hold_start(ID, Some(before.clone())).unwrap();
+          run(&rig);
+        }
+        assert_eq!(rig.with(|s| s.undo_stack.len()), 1, "{name}: one step");
+        assert_eq!(start_of(&rig), Some(Held::Sel(before.clone())), "{name}");
+        assert!(rig.with(|s| s.pending.is_none()), "{name}: nothing pending");
+      }
+    }
+    #[test]
+    fn a_joined_call_leaves_the_start_as_it_is() {
+      let rig = Rig::new(b"abc", 1 << 20);
+      for (i, at) in [(0u64, 0u64), (0, 1)].into_iter().enumerate() {
+        let _held = rig.state.hold_start(ID, Some(sel(at, at))).unwrap();
+        apply_core(&rig.state, ID, vec![edit(i as u64, i as u64, "x")], false).unwrap();
+      }
+      assert_eq!(rig.with(|s| s.undo_stack.len()), 1);
+      assert_eq!(start_of(&rig), Some(Held::Sel(sel((0, 0), (0, 0)))));
+    }
+    #[test]
+    fn a_failed_call_leaves_nothing_pending() {
+      let rig = Rig::new(b"abc", 1 << 20);
+      {
+        let _held = rig.state.hold_start(ID, Some(sel((0, 0), (0, 1)))).unwrap();
+        assert!(rig.with(|s| s.pending.is_some()));
+        // A separator that is none fails before any change.
+        let failed = replace_range_core(
+          &rig.state,
+          ID,
+          &pos((0, 0)),
+          &pos((0, 1)),
+          "x",
+          "x",
+          true,
+          CHUNK,
+          INTERVAL,
+          &mut |_| {},
+        );
+        assert!(failed.is_err());
+      }
+      assert!(rig.with(|s| s.pending.is_none()));
+      assert_eq!(rig.with(|s| s.undo_stack.len()), 0);
+      // The command waits for an idle session, so an unknown one is refused.
+      assert!(rig.state.hold_start(OTHER, None).is_err());
+    }
+    #[test]
+    fn typing_a_selection_change_and_typing_is_two_steps() {
+      let rig = Rig::new(b"abc", 1 << 20);
+      let at = |n: u64| sel((0, n), (0, n));
+      let typed = |n: u64, new_group: bool| {
+        let _held = rig.state.hold_start(ID, Some(at(n))).unwrap();
+        apply_core(&rig.state, ID, vec![edit(n, n, "x")], new_group).unwrap();
+      };
+      typed(0, true);
+      typed(1, false);
+      assert_eq!(rig.with(|s| s.undo_stack.len()), 1, "typing joins");
+      note_selection_core(&rig.state, ID, at(2)).unwrap();
+      note_selection_core(&rig.state, ID, at(3)).unwrap();
+      assert_eq!(
+        rig.with(|s| s.undo_stack.last().unwrap().sel_after.clone()),
+        Some(at(2)),
+        "only the first is kept"
+      );
+      typed(2, false);
+      assert_eq!(rig.with(|s| s.undo_stack.len()), 2, "the step is sealed");
+      // An empty stack takes no note.
+      let empty = Rig::new(b"abc", 1 << 20);
+      note_selection_core(&empty.state, ID, at(1)).unwrap();
+      assert!(empty.with(|s| s.undo_stack.is_empty()));
+    }
+    #[test]
+    fn a_composition_joins_through_a_selection_and_clears_it() {
+      let rig = Rig::new(b"abc", 1 << 20);
+      let at = |n: u64| sel((0, n), (0, n));
+      let typed = |n: u64, new_group: bool, compose: bool| {
+        let _held = rig
+          .state
+          .hold_pending(ID, pending(&at(n), compose, false))
+          .unwrap();
+        apply_core(&rig.state, ID, vec![edit(n, n, "x")], new_group).unwrap();
+      };
+      typed(0, true, false);
+      note_selection_core(&rig.state, ID, at(1)).unwrap();
+      typed(1, false, true);
+      assert_eq!(rig.with(|s| s.undo_stack.len()), 1);
+      assert_eq!(
+        rig.with(|s| s.undo_stack.last().unwrap().sel_after.clone()),
+        None
+      );
+      assert_eq!(start_of(&rig), Some(Held::Sel(at(0))));
+    }
+    #[test]
+    fn a_composition_after_a_save_opens_a_step() {
+      let rig = Rig::new(b"abc", 1 << 20);
+      let at = sel((0, 0), (0, 0));
+      {
+        let _held = rig.state.hold_start(ID, Some(at.clone())).unwrap();
+        apply_core(&rig.state, ID, vec![edit(0, 0, "x")], true).unwrap();
+      }
+      rig.save();
+      {
+        let _held = rig
+          .state
+          .hold_pending(ID, pending(&at, true, false))
+          .unwrap();
+        apply_core(&rig.state, ID, vec![edit(1, 1, "y")], false).unwrap();
+      }
+      assert_eq!(rig.with(|s| s.undo_stack.len()), 2);
+    }
+    #[test]
+    fn a_cut_at_a_caret_undoes_to_the_caret() {
+      let rig = Rig::new(b"one\ntwo\nthree", 1 << 20);
+      let caret_at = sel((1, 1), (1, 1));
+      {
+        let _held = rig.state.hold_start(ID, Some(caret_at.clone())).unwrap();
+        // The line the cut takes, not the caret.
+        rig.range((1, 0), (2, 0), "", "\n");
+      }
+      let undone =
+        history_mapped_core(&rig.state, ID, false, CHUNK, INTERVAL, &mut |_| {}).unwrap();
+      assert_eq!(undone.restored, Some(caret_at));
+      assert_eq!(rig.whole(), b"one\ntwo\nthree");
+    }
+    #[test]
+    fn a_replace_all_step_restores_and_maps_the_selection_both_ways() {
+      let rig = Rig::new(b"ab ab ab", 1 << 20);
+      let before = sel((0, 1), (0, 4));
+      {
+        let _held = rig.state.hold_start(ID, Some(before.clone())).unwrap();
+        let tmp = rig.dir.path().join("lists");
+        replace_all_tracked_core(
+          &rig.state,
+          &tmp,
+          ID,
+          "b",
+          true,
+          "ZZ",
+          "\n",
+          CHUNK,
+          INTERVAL,
+          &mut |_| {},
+          None,
+        )
+        .unwrap();
+      }
+      assert_eq!(rig.whole(), b"aZZ aZZ aZZ");
+      let run = |redo: bool| {
+        history_mapped_core(&rig.state, ID, redo, CHUNK, INTERVAL, &mut |_| {})
+          .unwrap()
+          .restored
+          .unwrap()
+      };
+      assert_eq!(run(false), before);
+      assert_eq!(rig.whole(), b"ab ab ab");
+      // The range maps forward as `SelectionRange.map` does: the lower end
+      // before the first hit stays, the upper at the start of the second hit
+      // goes past the first one's growth.
+      assert_eq!(run(true), sel((0, 1), (0, 5)));
+      assert_eq!(rig.whole(), b"aZZ aZZ aZZ");
+      assert_eq!(run(false), sel((0, 1), (0, 4)));
+    }
+    #[test]
+    fn a_step_without_a_start_keeps_the_tracked_result() {
+      let content = b"hello\nworld\n";
+      let tracked = |with_start: bool| {
+        let rig = Rig::new(content, 1 << 20);
+        {
+          let start = with_start.then(|| sel((0, 0), (0, 0)));
+          let _held = rig.state.hold_start(ID, start).unwrap();
+          apply_core(&rig.state, ID, vec![edit(0, 0, "xy")], true).unwrap();
+        }
+        let track = [pos((0, 3)), pos((1, 2))];
+        history_core(
+          &rig.state,
+          ID,
+          false,
+          Some(&track),
+          CHUNK,
+          INTERVAL,
+          &mut |_| {},
+        )
+        .unwrap()
+      };
+      let without = tracked(false);
+      assert_eq!(without.restored, None);
+      assert_eq!(without.tracked, Some([pos((0, 1)), pos((1, 2))]));
+      // With a start the step answers with it, and has no tracked pair.
+      let with = tracked(true);
+      assert_eq!(with.restored, Some(sel((0, 0), (0, 0))));
+      assert_eq!(with.tracked, None);
+    }
+    #[test]
+    fn the_selection_a_redo_installs_is_the_first_one_held_after_the_step() {
+      let rig = Rig::new(b"hello world", 1 << 20);
+      let before = sel((0, 6), (0, 11));
+      let after = sel((0, 0), (0, 3));
+      {
+        let _held = rig.state.hold_start(ID, Some(before.clone())).unwrap();
+        apply_core(&rig.state, ID, vec![edit(6, 11, "x")], true).unwrap();
+      }
+      note_selection_core(&rig.state, ID, after.clone()).unwrap();
+      let run = |redo: bool| {
+        history_mapped_core(&rig.state, ID, redo, 3, INTERVAL, &mut |_| {})
+          .unwrap()
+          .restored
+          .unwrap()
+      };
+      assert_eq!(run(false), before);
+      assert_eq!(run(true), after);
+      // The start rebuilt by the redo is what the next undo returns.
+      let rebuilt = run(false);
+      assert_eq!(
+        (rebuilt.anchor, rebuilt.head),
+        (pos((0, 0)), pos((0, 3))),
+        "the after selection mapped back through the step"
+      );
+      assert!(rebuilt.undirectional);
+    }
+    #[test]
+    fn a_selection_noted_after_an_undo_lands_on_the_step_below() {
+      let rig = Rig::new(b"abc", 1 << 20);
+      let at = |n: u64| sel((0, n), (0, n));
+      for n in 0..2 {
+        let _held = rig.state.hold_start(ID, Some(at(n))).unwrap();
+        apply_core(&rig.state, ID, vec![edit(n, n, "x")], true).unwrap();
+      }
+      history_mapped_core(&rig.state, ID, false, CHUNK, INTERVAL, &mut |_| {}).unwrap();
+      note_selection_core(&rig.state, ID, at(3)).unwrap();
+      assert_eq!(
+        rig.with(|s| s.undo_stack.last().unwrap().sel_after.clone()),
+        Some(at(3))
+      );
+      // The redo still installs the selection fixed at the undo.
+      let redone = history_mapped_core(&rig.state, ID, true, CHUNK, INTERVAL, &mut |_| {})
+        .unwrap()
+        .restored
+        .unwrap();
+      assert_eq!((redone.anchor, redone.head), (pos((0, 2)), pos((0, 2))));
+    }
+    #[test]
+    fn an_indent_over_many_lines_keeps_a_change_that_spills_and_maps_like_the_fixture() {
+      let lines = 400;
+      let content = "ab\n".repeat(lines);
+      let rig = Rig::new(content.as_bytes(), 64);
+      let before = sel((0, 1), (lines as u64 - 1, 1));
+      let _ = rig.try_indent_at((0, 1), (lines as u64 - 1, 1), false, "\n", CHUNK, &before);
+      let spilled = rig.with(|s| {
+        s.undo_stack
+          .last()
+          .unwrap()
+          .change
+          .clone()
+          .unwrap()
+          .spilled()
+      });
+      assert!(
+        spilled,
+        "past the in-memory limit the sections go to a file"
+      );
+      let undone =
+        history_mapped_core(&rig.state, ID, false, CHUNK, INTERVAL, &mut |_| {}).unwrap();
+      assert_eq!(undone.restored, Some(before));
+      let redone = history_mapped_core(&rig.state, ID, true, CHUNK, INTERVAL, &mut |_| {}).unwrap();
+      // Every ends maps to the byte it was: after the two spaces of its line.
+      assert_eq!(
+        redone.restored.map(|r| (r.anchor, r.head)),
+        Some((pos((0, 3)), pos((lines as u64 - 1, 3))))
+      );
     }
   }
   /// Windows that cut a long line: which line gets what, where the cuts fall,
