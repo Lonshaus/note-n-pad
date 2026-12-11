@@ -940,7 +940,9 @@ impl<'a> Builder<'a> {
       .create_new(true)
       .open(&path)
       .map_err(|e| e.to_string())?;
-    let reader = match file.try_clone() {
+    // Its own handle: a clone shares the writer's file position, which a
+    // Windows positioned read moves.
+    let reader = match File::open(&path) {
       Ok(reader) => reader,
       Err(e) => {
         drop(file);
