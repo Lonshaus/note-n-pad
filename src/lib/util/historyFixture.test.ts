@@ -527,6 +527,370 @@ const CASES: Case[] = BASE.map((c) => ({
   ...c,
   steps: [...c.steps, ...TAIL],
 }));
+// --- several ranges ---------------------------------------------------------
+// The same, for a selection of several ranges: what the core's selection set
+// holds after every row, as the session sets it with `windowed_sel_replace`, and
+// what an undo and a redo install. The text is plain `\n`, ASCII, so that an
+// offset is a byte.
+interface Pair {
+  anchor: number;
+  head: number;
+}
+interface SetOut {
+  ranges: Pair[];
+  main: number;
+}
+type MultiStep =
+  | {
+      kind: 'edit';
+      changes: Change[];
+      userEvent: string;
+      t: number;
+      // The selection the transaction sets.
+      select: SetOut;
+    }
+  | { kind: 'select'; select: SetOut; t: number }
+  | { kind: 'undo' | 'redo'; t: number };
+interface MultiCase {
+  name: string;
+  input: string;
+  start: SetOut;
+  steps: MultiStep[];
+}
+interface MultiRow {
+  kind: MultiStep['kind'];
+  t: number;
+  userEvent: string;
+  changes: Change[];
+  newGroup: boolean;
+  joined: boolean;
+  selBefore: SetOut;
+  selAfter: SetOut;
+  lines: string[];
+}
+interface MultiFixture {
+  name: string;
+  input: string;
+  start: SetOut;
+  rows: MultiRow[];
+}
+const MULTI_FIXTURE = new URL(
+  './__fixtures__/cm-history-multi.json',
+  import.meta.url,
+);
+function selectionOf(set: SetOut): EditorSelection {
+  return EditorSelection.create(
+    set.ranges.map((r) => EditorSelection.range(r.anchor, r.head)),
+    set.main,
+  );
+}
+function setOf(selection: EditorSelection): SetOut {
+  return {
+    ranges: selection.ranges.map((r) => ({ anchor: r.anchor, head: r.head })),
+    main: selection.mainIndex,
+  };
+}
+function recordMulti(c: MultiCase): MultiFixture {
+  let state = EditorState.create({
+    doc: c.input,
+    selection: selectionOf(c.start),
+    extensions: [
+      EditorState.allowMultipleSelections.of(true),
+      history({ newGroupDelay: COALESCE_MS }),
+    ],
+  });
+  const rows: MultiRow[] = [];
+  let prev: { time: number; kind: string | null; composing: boolean } = {
+    time: 0,
+    kind: null,
+    composing: false,
+  };
+  for (const step of c.steps) {
+    const before = state;
+    const doneBefore = doneOf(before);
+    let tx: Transaction | null = null;
+    let userEvent = '';
+    if (step.kind === 'edit') {
+      userEvent = step.userEvent;
+      tx = before.update({
+        changes: step.changes,
+        selection: selectionOf(step.select),
+        userEvent,
+        annotations: Transaction.time.of(step.t),
+      });
+    } else if (step.kind === 'select') {
+      userEvent = 'select';
+      tx = before.update({
+        selection: selectionOf(step.select),
+        userEvent,
+        annotations: Transaction.time.of(step.t),
+      });
+    } else {
+      const run = step.kind === 'undo' ? undo : redo;
+      expect(
+        run({
+          state: before,
+          dispatch: (made) => {
+            tx = made;
+          },
+        }),
+      ).toBe(true);
+    }
+    const done = tx as Transaction | null;
+    if (done === null) {
+      throw new Error(`${step.kind} made no transaction`);
+    }
+    state = done.state;
+    const changes: Change[] = [];
+    done.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+      changes.push({ from: fromA, to: toA, insert: inserted.toString() });
+    });
+    const typed = step.kind === 'edit';
+    const newGroup = typed
+      ? decideNewGroup(prev, {
+          time: step.t,
+          kind: kindOf(userEvent),
+          composing: false,
+          compositionStart: false,
+        })
+      : true;
+    if (typed) {
+      prev = { time: step.t, kind: kindOf(userEvent), composing: false };
+    }
+    const doneAfter = doneOf(state);
+    const topBefore = doneBefore[doneBefore.length - 1];
+    const top = doneAfter[doneAfter.length - 1];
+    rows.push({
+      kind: step.kind,
+      t: step.t,
+      userEvent,
+      changes,
+      newGroup,
+      joined:
+        typed &&
+        doneAfter.length === doneBefore.length &&
+        topBefore?.changes !== undefined &&
+        top !== topBefore,
+      selBefore: setOf(before.selection),
+      selAfter: setOf(state.selection),
+      lines: state.doc.toJSON(),
+    });
+  }
+  return { name: c.name, input: c.input, start: c.start, rows };
+}
+const caretsAt = (...at: number[]): Pair[] =>
+  at.map((anchor) => ({ anchor, head: anchor }));
+const putIn = (at: number, insert: string): Change => ({
+  from: at,
+  to: at,
+  insert,
+});
+const takeOut = (from: number, to: number): Change => ({
+  from,
+  to,
+  insert: '',
+});
+const MULTI_TEXT = 'hello world\nsecond line\nthird line here\nfourth';
+const MULTI_BASE: MultiCase[] = [
+  {
+    name: 'two carets typing, then more typing and a pause',
+    input: MULTI_TEXT,
+    start: { ranges: caretsAt(5, 14), main: 1 },
+    steps: [
+      {
+        kind: 'edit',
+        changes: [putIn(5, 'x'), putIn(14, 'x')],
+        userEvent: 'input.type',
+        t: 1000,
+        select: { ranges: caretsAt(6, 16), main: 1 },
+      },
+      {
+        kind: 'edit',
+        changes: [putIn(6, 'y'), putIn(16, 'y')],
+        userEvent: 'input.type',
+        t: 1100,
+        select: { ranges: caretsAt(7, 18), main: 1 },
+      },
+      {
+        kind: 'edit',
+        changes: [putIn(7, 'z'), putIn(18, 'z')],
+        userEvent: 'input.type',
+        t: 5000,
+        select: { ranges: caretsAt(8, 20), main: 1 },
+      },
+    ],
+  },
+  {
+    name: 'three carets typing',
+    input: MULTI_TEXT,
+    start: { ranges: caretsAt(0, 12, 30), main: 0 },
+    steps: [
+      {
+        kind: 'edit',
+        changes: [putIn(0, 'ab'), putIn(12, 'ab'), putIn(30, 'ab')],
+        userEvent: 'input.type',
+        t: 1000,
+        select: { ranges: caretsAt(2, 16, 36), main: 0 },
+      },
+    ],
+  },
+  {
+    name: 'a selection over several ranges deleted',
+    input: MULTI_TEXT,
+    start: {
+      ranges: [
+        { anchor: 3, head: 5 },
+        { anchor: 10, head: 8 },
+        { anchor: 14, head: 17 },
+      ],
+      main: 1,
+    },
+    steps: [
+      {
+        kind: 'edit',
+        changes: [takeOut(3, 5), takeOut(8, 10), takeOut(14, 17)],
+        userEvent: 'delete.selection',
+        t: 1000,
+        select: { ranges: caretsAt(3, 6, 10), main: 1 },
+      },
+    ],
+  },
+  {
+    name: 'several ranges typed over',
+    input: MULTI_TEXT,
+    start: {
+      ranges: [
+        { anchor: 0, head: 5 },
+        { anchor: 6, head: 11 },
+      ],
+      main: 0,
+    },
+    steps: [
+      {
+        kind: 'edit',
+        changes: [
+          { from: 0, to: 5, insert: 'bye' },
+          { from: 6, to: 11, insert: 'all' },
+        ],
+        userEvent: 'input.type',
+        t: 1000,
+        select: { ranges: caretsAt(3, 7), main: 0 },
+      },
+    ],
+  },
+  {
+    name: 'a selection change of several ranges after a step, then typing',
+    input: MULTI_TEXT,
+    start: { ranges: caretsAt(5, 14), main: 1 },
+    steps: [
+      {
+        kind: 'edit',
+        changes: [putIn(5, 'a'), putIn(14, 'a')],
+        userEvent: 'input.type',
+        t: 1000,
+        select: { ranges: caretsAt(6, 16), main: 1 },
+      },
+      {
+        kind: 'select',
+        select: {
+          ranges: [
+            { anchor: 0, head: 3 },
+            { anchor: 20, head: 22 },
+            { anchor: 30, head: 30 },
+          ],
+          main: 2,
+        },
+        t: 1200,
+      },
+      {
+        kind: 'edit',
+        changes: [putIn(3, 'b'), putIn(22, 'b'), putIn(30, 'b')],
+        userEvent: 'input.type',
+        t: 1300,
+        select: { ranges: caretsAt(4, 24, 33), main: 2 },
+      },
+    ],
+  },
+  {
+    name: 'ranges that merge on the redo mapping',
+    input: MULTI_TEXT,
+    start: { ranges: caretsAt(5, 6), main: 1 },
+    steps: [
+      {
+        kind: 'edit',
+        changes: [takeOut(5, 6)],
+        userEvent: 'delete.backward',
+        t: 1000,
+        select: { ranges: caretsAt(5), main: 0 },
+      },
+    ],
+  },
+  {
+    name: 'a merge on the redo mapping keeps the main range',
+    input: MULTI_TEXT,
+    start: { ranges: caretsAt(4, 5, 9), main: 2 },
+    steps: [
+      {
+        kind: 'edit',
+        changes: [takeOut(4, 5)],
+        userEvent: 'delete.backward',
+        t: 1000,
+        select: { ranges: caretsAt(4, 8), main: 1 },
+      },
+    ],
+  },
+  {
+    name: 'ranges that touch after the mapping stay apart',
+    input: MULTI_TEXT,
+    start: {
+      ranges: [
+        { anchor: 2, head: 5 },
+        { anchor: 6, head: 9 },
+        { anchor: 14, head: 14 },
+      ],
+      main: 0,
+    },
+    steps: [
+      {
+        kind: 'edit',
+        changes: [takeOut(5, 6)],
+        userEvent: 'delete.backward',
+        t: 1000,
+        select: { ranges: caretsAt(5), main: 0 },
+      },
+    ],
+  },
+  {
+    name: 'after an undo, a selection move of several ranges, then redo',
+    input: MULTI_TEXT,
+    start: { ranges: caretsAt(5, 14), main: 0 },
+    steps: [
+      {
+        kind: 'edit',
+        changes: [putIn(5, 'x'), putIn(14, 'x')],
+        userEvent: 'input.type',
+        t: 1000,
+        select: { ranges: caretsAt(6, 16), main: 0 },
+      },
+      { kind: 'undo', t: 2000 },
+      {
+        kind: 'select',
+        select: { ranges: caretsAt(1, 20, 25), main: 1 },
+        t: 2500,
+      },
+      { kind: 'redo', t: 3000 },
+    ],
+  },
+];
+const MULTI_TAIL: MultiStep[] = [
+  { kind: 'undo', t: 9000 },
+  { kind: 'redo', t: 9100 },
+  { kind: 'undo', t: 9200 },
+];
+const MULTI_CASES: MultiCase[] = MULTI_BASE.map((c) => ({
+  ...c,
+  steps: [...c.steps, ...MULTI_TAIL],
+}));
 
 describe('cm-history fixture', () => {
   it('has a row for every case, with names that are unique', () => {
@@ -540,6 +904,36 @@ describe('cm-history fixture', () => {
     // Parsed values are compared, never the formatting.
     const stored: unknown = JSON.parse(readFileSync(FIXTURE, 'utf8'));
     expect(stored).toEqual(rows);
+  });
+  it('holds what CodeMirror does for the cases of several ranges', () => {
+    const rows = MULTI_CASES.map(recordMulti);
+    if (process.env['UPDATE_FIXTURE'] === '1') {
+      writeFileSync(MULTI_FIXTURE, `${JSON.stringify(rows, null, 2)}\n`);
+    }
+    const stored: unknown = JSON.parse(readFileSync(MULTI_FIXTURE, 'utf8'));
+    expect(stored).toEqual(rows);
+  });
+  it('ends every case of several ranges with the undo, redo and undo of its last step', () => {
+    expect(new Set(MULTI_CASES.map((c) => c.name)).size).toBe(
+      MULTI_CASES.length,
+    );
+    for (const fixture of MULTI_CASES.map(recordMulti)) {
+      const kinds = fixture.rows.map((r) => r.kind).slice(-3);
+      expect(kinds, fixture.name).toEqual(['undo', 'redo', 'undo']);
+      expect(
+        fixture.rows.some((r) => r.selBefore.ranges.length > 1),
+        fixture.name,
+      ).toBe(true);
+    }
+  });
+  it('merges the carets a redo maps onto one place', () => {
+    const merged = MULTI_CASES.map(recordMulti).find((f) =>
+      f.name.startsWith('ranges that merge on the redo mapping'),
+    );
+    const rows = merged?.rows ?? [];
+    // The undo restores two carets; the redo installs one.
+    expect(rows[rows.length - 3]?.selAfter.ranges.length).toBe(2);
+    expect(rows[rows.length - 2]?.selAfter.ranges.length).toBe(1);
   });
   it('ends every case with the undo, redo and undo of its last step', () => {
     for (const fixture of CASES.map(record)) {

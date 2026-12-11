@@ -12,14 +12,16 @@
 
 use crate::clipboard_store::{self, ClipOutcome, ClipWriter, PinReader, SystemText, Written};
 use crate::convert::{self, ConvertStore, EncodeWriter, Encoder, TmpFile};
+use crate::edit_list::{self, Builder as ListBuilder, Built, Ck as EditCk, EditList, Tape, Watch};
 use crate::large_file::preview_at;
 use crate::line_rule::BreakCounter;
 use crate::note_store::{CheckpointIndex, LINE_RULE};
 use crate::piece_table::{OriginalIndex, OriginalSource, PieceTable};
 use crate::range_edit::{Fingerprint, FINGERPRINT_MISMATCH};
 use crate::replace_layer::{self, Builder, ChangeList, Dir, Src, Table};
-use crate::spill::{self, SpillBuilder, SpillCtx, SpillRef};
-use crate::step_map::{self, ChangeBuilder, ChangeMap};
+use crate::sel_set::{self, Found, Layout, SelRange, SelSet};
+use crate::spill::{self, SpillBuilder, SpillCtx, SpillFile, SpillRef};
+use crate::step_map::{ChangeBuilder, ChangeMap};
 use crate::windowed_scan::{scan_backward, scan_forward, Event, Flow, ScanStop};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
@@ -161,6 +163,9 @@ fn sample_digest(path: &Path, total_bytes: u64, checkpoints: &[(u64, u64)]) -> R
 // `SPILL_MIN` sits in a spill file on disk, so a group costs memory only for what
 // is below it; switch to a byte budget on disk if the files ever pile up.
 const UNDO_LIMIT: usize = 512;
+/// Layers a table may be stacked on. Whatever would put another over them first
+/// streams the text into one file, so a read never walks more of them.
+pub(crate) const LAYER_LIMIT: usize = 8;
 /// Bytes read per step when a cascade looks backwards for the start of a run of
 /// `\r`.
 const CASCADE_READ: u64 = 64 * 1024;
@@ -237,12 +242,24 @@ type EditGroup = Vec<InverseEdit>;
 struct ReplaceEntry {
   list: Arc<ChangeList>,
   layer_id: Option<u64>,
+  /// Where the first hit starts, taken while the pass found it.
+  first_offset: u64,
+}
+/// A change at many ranges in the journal: only its edit list. `layer_id` names
+/// the forward layer of the list while it may still be the table's top, unedited
+/// layer, as for a replace-all.
+struct RunEntry {
+  list: Arc<EditList>,
+  layer_id: Option<u64>,
+  /// Where the first change starts, taken while the pass built the list.
+  first_offset: u64,
 }
 /// One undo step: a coalesced group of typing edits, or a replace-all. A typing
 /// edit never coalesces into a replace-all.
 enum JournalEntry {
   Edits(EditGroup),
   Replace(ReplaceEntry),
+  Run(RunEntry),
 }
 /// A selection of the editor, as the journal records it: the two ends and
 /// whether the range is undirectional.
@@ -253,16 +270,14 @@ pub struct StepSel {
   #[serde(default)]
   pub undirectional: bool,
 }
-/// A selection the journal holds: as the editor gave it, or, once mapped through
-/// a step, as byte offsets of the text it is valid in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Held {
-  Sel(StepSel),
-  Offs {
-    anchor: u64,
-    head: u64,
-    undirectional: bool,
-  },
+/// A selection the journal holds: the set the session had, in byte offsets of
+/// the text it is valid in, and the main range as the editor gave it, which
+/// stands in for the main range of the set once the set is used. A set mapped
+/// through a step holds no such range.
+#[derive(Clone, Debug)]
+struct HeldSet {
+  set: SelSet,
+  main_sel: Option<StepSel>,
 }
 /// What the command being run tells the journal about the step it opens or joins:
 /// the selection held before it, and how it joins the step before it.
@@ -281,14 +296,14 @@ struct Pending {
 /// `sel_start` is, on the undo stack, the selection held before the step's first
 /// change, and, on the redo stack, the one a redo installs. `sel_after` is the
 /// first selection held after the step's last change, set by `note_selection`: a
-/// step that has one takes no later change. `change` is the step's change of the
-/// text, of an `Edits` entry that records a selection.
+/// step that has one takes no later change. Both are sets. `change` is the
+/// step's change of the text, of an `Edits` entry that records a selection.
 struct Step {
   entry: JournalEntry,
   before: u64,
   after: u64,
-  sel_start: Option<Held>,
-  sel_after: Option<StepSel>,
+  sel_start: Option<HeldSet>,
+  sel_after: Option<HeldSet>,
   change: Option<ChangeMap>,
 }
 
@@ -351,6 +366,14 @@ struct Session {
   /// The change a pass has built for the step its change opens or joins, in place
   /// of the one made from the edits.
   pending_change: Option<ChangeMap>,
+  /// The selection: valid for the current text at every moment the lock is free.
+  sel: SelSet,
+  /// Bumped by every write of `sel`; a pass that read it checks it before it
+  /// installs.
+  sel_generation: u64,
+  /// The mapping of `sel` through the last change of the text, when the command
+  /// that made it has to finish it with the lock released.
+  remap: Option<Remap>,
   /// Change lists of replace-alls (done, undone or redone) whose offsets the
   /// frontend may still map, by token, with the direction of the change that
   /// produced the token. Holding the `Arc` keeps the list and its file alive
@@ -384,6 +407,9 @@ impl Session {
       busy: false,
       pending: None,
       pending_change: None,
+      sel: SelSet::caret(Layout::STANDARD),
+      sel_generation: 0,
+      remap: None,
       replace_tokens: HashMap::new(),
       next_token: 1,
     }
@@ -407,6 +433,108 @@ impl Session {
   fn clean(&self) -> bool {
     self.state_id == self.saved_state_id
   }
+  /// Take the selection out for its own mapping, leaving one caret at 0, which is
+  /// valid in any text. Done under the lock before the first write to the text.
+  fn take_sel(&mut self) -> SelSet {
+    take_sel_fields(&mut self.sel, &mut self.remap, &mut self.sel_generation)
+  }
+  fn set_sel(&mut self, set: SelSet) {
+    self.sel = set;
+    self.sel_generation += 1;
+  }
+  /// Give back the selection `taken` out before a change of the text that `how`
+  /// describes. A set in memory and a change in memory are mapped here, which
+  /// reads nothing; any other is left to the command's pass (`finish_sel`); with
+  /// no change built the caret at 0 stays.
+  fn settle_sel(&mut self, mut taken: SelSet, how: Option<How>) {
+    match how {
+      Some(How::Change(change, inverted)) if taken.is_inline() && !change.spilled() => {
+        let mut mapper = change.mapper(inverted);
+        if let Ok(mapped) = taken.mapped(-1, &mut |p, a| mapper.map(p, a), None, &mut || {}) {
+          self.set_sel(mapped);
+        }
+      }
+      Some(how) => {
+        self.remap = Some(Remap {
+          set: taken,
+          how,
+          generation: self.generation,
+          sel_generation: self.sel_generation,
+        });
+      }
+      None => {}
+    }
+  }
+  /// The selection before a step, when the command gave the editor's main range.
+  fn held_start(&self, before: &SelSet) -> Option<HeldSet> {
+    let main_sel = self.pending.as_ref()?.start.clone()?;
+    Some(HeldSet {
+      set: before.clone(),
+      main_sel: Some(main_sel),
+    })
+  }
+}
+/// What a pass made ready for an undo or a redo that puts a layer on the table,
+/// so that the install only swaps handles.
+#[derive(Default)]
+struct Prep {
+  /// The text in one file, when the layer would make the table too deep.
+  flat: Option<Arc<SpillFile>>,
+  /// The checkpoints of an edit list a layer of it needs.
+  cks: Option<Arc<Vec<EditCk>>>,
+}
+#[cfg(test)]
+thread_local! {
+  /// Makes the next undo or redo of a replace-all fail just before its layer is
+  /// taken off or put on, which is before the first write to the text.
+  static FAIL_BEFORE_LAYER: Cell<bool> = const { Cell::new(false) };
+  /// Makes the next undo of a replace-all fail right after its layer was taken
+  /// off or put on.
+  static FAIL_AFTER_TAKE_BACK: Cell<bool> = const { Cell::new(false) };
+}
+/// Arm the failure after the layer of the next replace-all undo. For tests.
+#[cfg(test)]
+fn arm_failure_after_take_back() {
+  FAIL_AFTER_TAKE_BACK.with(|f| f.set(true));
+}
+/// The failure `FAIL_AFTER_TAKE_BACK` asks for, once.
+#[cfg(test)]
+fn injected_failure_after_take_back() -> Result<(), String> {
+  if FAIL_AFTER_TAKE_BACK.with(|f| f.replace(false)) {
+    return Err("injected failure after the layer".to_string());
+  }
+  Ok(())
+}
+/// The failure `FAIL_BEFORE_LAYER` asks for, once.
+#[cfg(test)]
+fn injected_layer_failure() -> Result<(), String> {
+  if FAIL_BEFORE_LAYER.with(|f| f.replace(false)) {
+    return Err("injected failure before the layer".to_string());
+  }
+  Ok(())
+}
+/// `Session::take_sel` over the fields it touches, for a caller that holds others.
+fn take_sel_fields(sel: &mut SelSet, remap: &mut Option<Remap>, generation: &mut u64) -> SelSet {
+  let caret = SelSet::caret(sel.layout());
+  // A mapping left over from an earlier change is for text that is gone.
+  *remap = None;
+  *generation += 1;
+  std::mem::replace(sel, caret)
+}
+/// How a change of the text moves the positions of a selection.
+enum How {
+  /// A change of one step, or its inverse.
+  Change(ChangeMap, bool),
+  /// The change list of a replace-all, in a direction.
+  List(Arc<ChangeList>, Dir),
+}
+/// The selection a change of the text took out, to be mapped through it and put
+/// back, if the session still holds the content and the selection it left.
+struct Remap {
+  set: SelSet,
+  how: How,
+  generation: u64,
+  sel_generation: u64,
 }
 /// A session over a conversion file (a paste that made a document too big to hold
 /// as one, or a file restored from one): the table reads the UTF-8 file `tmp`, and
@@ -724,6 +852,10 @@ pub struct UndoResult {
   /// holds after the undo or redo.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub restored: Option<StepSel>,
+  /// For a result that only reloads: where the first change starts, whose line
+  /// the caller finds with the lock released.
+  #[serde(skip)]
+  pub first_offset: Option<u64>,
 }
 /// Modification time in milliseconds since the Unix epoch, degrading to 0 when the
 /// filesystem does not expose one (mirrors the range-edit fingerprint semantics).
@@ -1041,6 +1173,8 @@ impl Session {
       });
       cumshift += text_len as i64 - (edit.end - edit.start) as i64;
     }
+    // The selection leaves before the first write; a failure after it leaves a caret at 0.
+    let taken = self.take_sel();
     // Apply back-to-front so a lower-offset edit's coordinates stay valid.
     let mut ordered: Vec<&Edit> = edits.iter().collect();
     ordered.sort_by_key(|b| std::cmp::Reverse((b.start, b.end)));
@@ -1057,7 +1191,10 @@ impl Session {
         }
       }
     }
-    Ok(self.record_group(inverses, new_group, change, join_at, spill))
+    let how = change.clone().map(|change| How::Change(change, false));
+    let stats = self.record_group(inverses, new_group, change, join_at, spill, &taken);
+    self.settle_sel(taken, how);
+    Ok(stats)
   }
   /// Whether the change of the step being recorded is to be kept: a command told
   /// the journal the selection before it, or the step it may join keeps one.
@@ -1107,14 +1244,13 @@ impl Session {
     change: Option<ChangeMap>,
     join_at: Option<u64>,
     spill: Option<&SpillCtx>,
+    sel_before: &SelSet,
   ) -> DocStats {
     self.generation += 1;
     let before = self.state_id;
     let after = self.take_state_id();
-    let (start, compose) = match &self.pending {
-      Some(p) => (p.start.clone(), p.compose),
-      None => (None, false),
-    };
+    let compose = self.pending.as_ref().is_some_and(|p| p.compose);
+    let start = self.held_start(sel_before);
     // Only a group of typing edits can take more; a replace-all stays alone, and
     // so does a first edit after a save.
     let coalesce = !new_group
@@ -1151,7 +1287,7 @@ impl Session {
       }
       _ => {
         let (sel_start, change) = match (start, change) {
-          (Some(start), Some(change)) => (Some(Held::Sel(start)), Some(change)),
+          (Some(start), Some(change)) => (Some(start), Some(change)),
           _ => (None, None),
         };
         self.push_undo(Step {
@@ -1225,12 +1361,16 @@ impl Session {
       fill: None,
     });
     let snapshot = self.table.snapshot()?;
+    let taken = self.take_sel();
     let done = self.swap_spill(start, end, &inserted, pre.as_ref(), &mut inverses);
     if let Err(e) = done {
       self.table.restore(snapshot);
       return Err(e);
     }
-    Ok(self.record_group(inverses, new_group, change, None, spill))
+    let how = change.clone().map(|change| How::Change(change, false));
+    let stats = self.record_group(inverses, new_group, change, None, spill, &taken);
+    self.settle_sel(taken, how);
+    Ok(stats)
   }
   /// The table steps of `replace_with_spill`, which it undoes on failure.
   fn swap_spill(
@@ -1330,22 +1470,80 @@ impl Session {
   /// typing group leaves the stacks, the generation and the state id untouched
   /// when it fails. Errors with `NOTHING_TO_UNDO` when the stack is empty.
   fn undo(&mut self, spill: Option<&SpillCtx>) -> Result<UndoResult, String> {
+    self.undo_with(spill, &mut Prep::default())
+  }
+  /// `undo`, with what a pass made ready for a layer it puts on the table.
+  fn undo_with(&mut self, spill: Option<&SpillCtx>, prep: &mut Prep) -> Result<UndoResult, String> {
     let Some(top) = self.undo_stack.last() else {
       return Err(NOTHING_TO_UNDO.to_string());
     };
     if let JournalEntry::Edits(group) = &top.entry {
       let (before, after) = (top.before, top.after);
       let change = top.change.clone();
-      let (applied, opposite) = apply_group_atomic(&mut self.table, group, spill)?;
+      // The selection leaves just before the first write to the text.
+      let mut held = None;
+      let (applied, opposite) = apply_group_atomic(&mut self.table, group, spill, &mut || {
+        if held.is_none() {
+          held = Some(take_sel_fields(
+            &mut self.sel,
+            &mut self.remap,
+            &mut self.sel_generation,
+          ));
+        }
+      })?;
       let spilled = group.iter().chain(&opposite).any(|e| e.removed.is_spill());
+      let taken = held.unwrap_or_else(|| self.take_sel());
       self.undo_stack.pop();
       self.redo_stack.push(Step {
-        change,
+        change: change.clone(),
         ..Step::plain(JournalEntry::Edits(opposite), before, after)
       });
       self.generation += 1;
       self.state_id = before;
+      self.settle_sel(taken, change.map(|change| How::Change(change, true)));
       return Ok(self.outcome(applied, spilled));
+    }
+    if let JournalEntry::Run(entry) = &top.entry {
+      let (list, first_offset) = (entry.list.clone(), entry.first_offset);
+      let removable = self.removable(entry.layer_id);
+      let cks = if removable {
+        None
+      } else {
+        Some(Self::cks_of(&list, prep)?)
+      };
+      #[cfg(test)]
+      injected_layer_failure()?;
+      let Some(step) = self.undo_stack.pop() else {
+        return Err(NOTHING_TO_UNDO.to_string());
+      };
+      let (before, after, change) = (step.before, step.after, step.change.clone());
+      let taken = self.take_sel();
+      match cks {
+        None => self.take_off_layer()?,
+        Some(cks) => {
+          self.apply_flat(prep);
+          self.stack_edit_layer(Dir::Inverse, list.clone(), cks);
+        }
+      }
+      self.state_id = before;
+      let result = self.run_outcome(first_offset);
+      self.settle_sel(
+        taken,
+        change.clone().map(|change| How::Change(change, true)),
+      );
+      self.redo_stack.push(Step {
+        change,
+        ..Step::plain(
+          JournalEntry::Run(RunEntry {
+            list,
+            layer_id: None,
+            first_offset,
+          }),
+          before,
+          after,
+        )
+      });
+      return Ok(result);
     }
     let step = self
       .undo_stack
@@ -1355,14 +1553,18 @@ impl Session {
     let JournalEntry::Replace(entry) = step.entry else {
       return Err("journal entry is not a replace-all".to_string());
     };
-    self.take_back_replace(&entry)?;
+    let taken = self.take_back_replace(&entry, prep)?;
+    #[cfg(test)]
+    injected_failure_after_take_back()?;
     self.state_id = before;
-    let mut result = self.reload_outcome(&entry.list)?;
+    let mut result = self.reload_outcome(entry.first_offset);
     result.token = Some(self.register_token(entry.list.clone(), Dir::Inverse));
+    self.settle_sel(taken, Some(How::List(entry.list.clone(), Dir::Inverse)));
     self.redo_stack.push(Step::plain(
       JournalEntry::Replace(ReplaceEntry {
         list: entry.list,
         layer_id: None,
+        first_offset: entry.first_offset,
       }),
       before,
       after,
@@ -1373,22 +1575,69 @@ impl Session {
   /// with the same failure rule as `undo`. Errors with `NOTHING_TO_REDO` when
   /// the stack is empty.
   fn redo(&mut self, spill: Option<&SpillCtx>) -> Result<UndoResult, String> {
+    self.redo_with(spill, &mut Prep::default())
+  }
+  /// `redo`, with what a pass made ready for a layer it puts on the table.
+  fn redo_with(&mut self, spill: Option<&SpillCtx>, prep: &mut Prep) -> Result<UndoResult, String> {
     let Some(top) = self.redo_stack.last() else {
       return Err(NOTHING_TO_REDO.to_string());
     };
     if let JournalEntry::Edits(group) = &top.entry {
       let (before, after) = (top.before, top.after);
       let change = top.change.clone();
-      let (applied, opposite) = apply_group_atomic(&mut self.table, group, spill)?;
+      let mut held = None;
+      let (applied, opposite) = apply_group_atomic(&mut self.table, group, spill, &mut || {
+        if held.is_none() {
+          held = Some(take_sel_fields(
+            &mut self.sel,
+            &mut self.remap,
+            &mut self.sel_generation,
+          ));
+        }
+      })?;
       let spilled = group.iter().chain(&opposite).any(|e| e.removed.is_spill());
+      let taken = held.unwrap_or_else(|| self.take_sel());
       self.redo_stack.pop();
       self.undo_stack.push(Step {
-        change,
+        change: change.clone(),
         ..Step::plain(JournalEntry::Edits(opposite), before, after)
       });
       self.generation += 1;
       self.state_id = after;
+      self.settle_sel(taken, change.map(|change| How::Change(change, false)));
       return Ok(self.outcome(applied, spilled));
+    }
+    if let JournalEntry::Run(entry) = &top.entry {
+      let (list, first_offset) = (entry.list.clone(), entry.first_offset);
+      let cks = Self::cks_of(&list, prep)?;
+      #[cfg(test)]
+      injected_layer_failure()?;
+      let Some(step) = self.redo_stack.pop() else {
+        return Err(NOTHING_TO_REDO.to_string());
+      };
+      let (before, after, change) = (step.before, step.after, step.change.clone());
+      let taken = self.take_sel();
+      self.apply_flat(prep);
+      let layer_id = self.stack_edit_layer(Dir::Forward, list.clone(), cks);
+      self.state_id = after;
+      let result = self.run_outcome(first_offset);
+      self.settle_sel(
+        taken,
+        change.clone().map(|change| How::Change(change, false)),
+      );
+      self.undo_stack.push(Step {
+        change,
+        ..Step::plain(
+          JournalEntry::Run(RunEntry {
+            list,
+            layer_id: Some(layer_id),
+            first_offset,
+          }),
+          before,
+          after,
+        )
+      });
+      return Ok(result);
     }
     let step = self
       .redo_stack
@@ -1398,19 +1647,61 @@ impl Session {
     let JournalEntry::Replace(entry) = step.entry else {
       return Err("journal entry is not a replace-all".to_string());
     };
+    #[cfg(test)]
+    injected_layer_failure()?;
+    let taken = self.take_sel();
+    self.apply_flat(prep);
     let layer_id = self.stack_layer(Dir::Forward, entry.list.clone());
     self.state_id = after;
-    let mut result = self.reload_outcome(&entry.list)?;
+    let mut result = self.reload_outcome(entry.first_offset);
     result.token = Some(self.register_token(entry.list.clone(), Dir::Forward));
+    self.settle_sel(taken, Some(How::List(entry.list.clone(), Dir::Forward)));
     self.undo_stack.push(Step::plain(
       JournalEntry::Replace(ReplaceEntry {
         list: entry.list,
         layer_id: Some(layer_id),
+        first_offset: entry.first_offset,
       }),
       before,
       after,
     ));
     Ok(result)
+  }
+  /// Whether the layer `layer_id` names is the table's top, unedited layer, so
+  /// that undoing its step can take it off.
+  fn removable(&self, layer_id: Option<u64>) -> bool {
+    layer_id.is_some_and(|id| replace_layer::top_forward_layer(&self.table) == Some(id))
+  }
+  /// The checkpoints of `list` a layer of it needs: what the pass loaded, or, for
+  /// a call that came without a pass, read now.
+  fn cks_of(list: &EditList, prep: &mut Prep) -> Result<Arc<Vec<EditCk>>, String> {
+    match prep.cks.take() {
+      Some(cks) => Ok(cks),
+      None => list.load_cks(),
+    }
+  }
+  /// Put the text a pass streamed into one file in place of the table, which
+  /// holds the same text: a layer then goes over a table of one piece.
+  fn apply_flat(&mut self, prep: &mut Prep) {
+    if let Some(flat) = prep.flat.take() {
+      self.table = replace_layer::flat_table(flat);
+    }
+  }
+  /// Take the top layer off the table.
+  fn take_off_layer(&mut self) -> Result<(), String> {
+    let table = std::mem::replace(&mut self.table, replace_layer::placeholder());
+    self.table = replace_layer::unstack(table)?;
+    self.generation += 1;
+    Ok(())
+  }
+  /// Put the layer of an edit list over the table, returning its id. Content
+  /// changes, so the generation moves.
+  fn stack_edit_layer(&mut self, dir: Dir, list: Arc<EditList>, cks: Arc<Vec<EditCk>>) -> u64 {
+    let id = replace_layer::next_layer_id();
+    let under = std::mem::replace(&mut self.table, replace_layer::placeholder());
+    self.table = replace_layer::stack_edits(id, dir, under, list, cks);
+    self.generation += 1;
+    id
   }
   /// Put a layer over the table, returning its id. Content changes, so the
   /// generation moves.
@@ -1422,23 +1713,24 @@ impl Session {
     id
   }
   /// Install a finished replace-all: a forward layer over the current content,
-  /// one undo entry, redo cleared.
-  fn install_replace(&mut self, list: Arc<ChangeList>) {
+  /// one undo entry, redo cleared. `flat` is the text in one file when the layer
+  /// would be too deep.
+  fn install_replace(&mut self, list: Arc<ChangeList>, flat: Option<Arc<SpillFile>>) {
+    let taken = self.take_sel();
+    self.apply_flat(&mut Prep { flat, cks: None });
+    let first_offset = list.first_hit_offset();
     let layer_id = self.stack_layer(Dir::Forward, list.clone());
     self.redo_stack.clear();
     let before = self.state_id;
     let after = self.take_state_id();
-    let sel_start = self
-      .pending
-      .as_ref()
-      .and_then(|p| p.start.clone())
-      .map(Held::Sel);
+    let sel_start = self.held_start(&taken);
     self.push_undo(Step {
       sel_start,
       ..Step::plain(
         JournalEntry::Replace(ReplaceEntry {
-          list,
+          list: list.clone(),
           layer_id: Some(layer_id),
+          first_offset,
         }),
         before,
         after,
@@ -1446,6 +1738,7 @@ impl Session {
     });
     self.state_id = after;
     self.seal_group = false;
+    self.settle_sel(taken, Some(How::List(list, Dir::Forward)));
   }
   /// Revert the replace-all `entry` records. Undo is last-in-first-out: every
   /// later edit is already undone, so the content is exactly what the replace
@@ -1453,31 +1746,26 @@ impl Session {
   /// since (no edit, no save) the layer it installed is still the unedited top
   /// of the table and is simply taken off; otherwise the inverse layer puts the
   /// original text back over whatever the table is now.
-  fn take_back_replace(&mut self, entry: &ReplaceEntry) -> Result<(), String> {
-    let removable = match entry.layer_id {
-      Some(id) => replace_layer::top_forward_layer(&self.table) == Some(id),
-      None => false,
-    };
+  fn take_back_replace(&mut self, entry: &ReplaceEntry, prep: &mut Prep) -> Result<SelSet, String> {
+    let removable = self.removable(entry.layer_id);
+    #[cfg(test)]
+    injected_layer_failure()?;
+    let taken = self.take_sel();
     if removable {
-      let table = std::mem::replace(&mut self.table, replace_layer::placeholder());
-      self.table = replace_layer::unstack(table)?;
-      self.generation += 1;
+      self.take_off_layer()?;
     } else {
+      self.apply_flat(prep);
       self.stack_layer(Dir::Inverse, entry.list.clone());
     }
-    Ok(())
+    Ok(taken)
   }
   /// The result of a replace-all undone or redone: nothing to mirror, the
-  /// window is reloaded at the first hit.
-  fn reload_outcome(&self, list: &ChangeList) -> Result<UndoResult, String> {
-    let first = list.first_hit_offset()?;
-    let first_line = self
-      .table
-      .offset_to_line(first.min(self.table.len()))
-      .unwrap_or(0);
-    Ok(UndoResult {
+  /// window is reloaded at the first hit, whose line the caller finds with the
+  /// lock released.
+  fn reload_outcome(&self, first_offset: u64) -> UndoResult {
+    UndoResult {
       edits: Vec::new(),
-      first_line,
+      first_line: 0,
       total_bytes: self.table.len(),
       total_lines: self.table.line_count(),
       reload_only: true,
@@ -1486,7 +1774,12 @@ impl Session {
       token: None,
       tracked: None,
       restored: None,
-    })
+      first_offset: Some(first_offset),
+    }
+  }
+  /// The result of a run undone or redone: the same as a replace-all's.
+  fn run_outcome(&self, first_offset: u64) -> UndoResult {
+    self.reload_outcome(first_offset)
   }
   /// Package applied edits into an `UndoResult`, resolving the jump-to-change
   /// line against the post-operation table: from the first applied edit's start,
@@ -1513,6 +1806,7 @@ impl Session {
       token: None,
       tracked: None,
       restored: None,
+      first_offset: None,
     }
   }
 }
@@ -1525,6 +1819,7 @@ fn apply_inverse_group(
   table: &mut Table,
   group: &EditGroup,
   spill: Option<&SpillCtx>,
+  before_write: &mut dyn FnMut(),
 ) -> Result<(Vec<AppliedEdit>, EditGroup), String> {
   let mut applied: Vec<AppliedEdit> = Vec::with_capacity(group.len());
   let mut opposite: EditGroup = Vec::with_capacity(group.len());
@@ -1533,6 +1828,7 @@ fn apply_inverse_group(
       // A run of break bytes rewritten to the other break byte: the range
       // keeps its length and is never read or copied.
       let other = if byte == b'\r' { b'\n' } else { b'\r' };
+      before_write();
       table.delete(inv.start, inv.end)?;
       table.insert_fill(inv.start, byte, inv.end - inv.start)?;
       opposite.push(InverseEdit {
@@ -1560,6 +1856,7 @@ fn apply_inverse_group(
       keep_start: inv.keep_start,
       fill: None,
     });
+    before_write();
     table.delete(inv.start, inv.end)?;
     let (text, len) = match &inv.removed {
       Removed::Inline(text) => {
@@ -1583,14 +1880,15 @@ fn apply_inverse_group(
   Ok((applied, opposite))
 }
 /// `apply_inverse_group`, all or nothing: a failure part-way puts the table back
-/// as it was before the first step.
+/// as it was before the first step. `before_write` runs before each write.
 fn apply_group_atomic(
   table: &mut Table,
   group: &EditGroup,
   spill: Option<&SpillCtx>,
+  before_write: &mut dyn FnMut(),
 ) -> Result<(Vec<AppliedEdit>, EditGroup), String> {
   let snapshot = table.snapshot()?;
-  apply_inverse_group(table, group, spill).inspect_err(|_| table.restore(snapshot))
+  apply_inverse_group(table, group, spill, before_write).inspect_err(|_| table.restore(snapshot))
 }
 /// Core of `windowed_open`, kept free of the `tauri::State` type so it is
 /// directly unit-testable: stat + ceiling check, scan, and package a fresh
@@ -2462,7 +2760,9 @@ fn apply_core(
   let session = map
     .get_mut(&session_id)
     .ok_or_else(|| UNKNOWN_SESSION.to_string())?;
-  session.apply(edits, new_group, state.spill_ctx().as_ref())
+  let stats = session.apply(edits, new_group, state.spill_ctx().as_ref())?;
+  settle_after(state, map, session_id, &mut || {});
+  Ok(stats)
 }
 /// Core of `windowed_undo`: waits for a running replace-all, then undoes.
 fn undo_core(state: &WindowedState, session_id: u64) -> Result<UndoResult, String> {
@@ -2470,7 +2770,20 @@ fn undo_core(state: &WindowedState, session_id: u64) -> Result<UndoResult, Strin
   let session = map
     .get_mut(&session_id)
     .ok_or_else(|| UNKNOWN_SESSION.to_string())?;
-  session.undo(state.spill_ctx().as_ref())
+  if session.history_plan(false).is_some() {
+    drop(map);
+    return history_pass(
+      state,
+      session_id,
+      false,
+      SCAN_CHUNK,
+      CHECKPOINT_INTERVAL,
+      &mut |_| {},
+    );
+  }
+  let result = session.undo(state.spill_ctx().as_ref())?;
+  settle_after(state, map, session_id, &mut || {});
+  Ok(result)
 }
 /// Core of `windowed_redo`: waits for a running replace-all, then redoes.
 fn redo_core(state: &WindowedState, session_id: u64) -> Result<UndoResult, String> {
@@ -2478,7 +2791,20 @@ fn redo_core(state: &WindowedState, session_id: u64) -> Result<UndoResult, Strin
   let session = map
     .get_mut(&session_id)
     .ok_or_else(|| UNKNOWN_SESSION.to_string())?;
-  session.redo(state.spill_ctx().as_ref())
+  if session.history_plan(true).is_some() {
+    drop(map);
+    return history_pass(
+      state,
+      session_id,
+      true,
+      SCAN_CHUNK,
+      CHECKPOINT_INTERVAL,
+      &mut |_| {},
+    );
+  }
+  let result = session.redo(state.spill_ctx().as_ref())?;
+  settle_after(state, map, session_id, &mut || {});
+  Ok(result)
 }
 /// Apply a batch of global-coordinate replaces to a session. The caller guarantees
 /// the edits are mutually non-overlapping and all expressed in the same pre-apply
@@ -2519,9 +2845,13 @@ fn note_selection_core(state: &WindowedState, session_id: u64, sel: StepSel) -> 
   let session = map
     .get_mut(&session_id)
     .ok_or_else(|| UNKNOWN_SESSION.to_string())?;
+  let current = session.sel.clone();
   if let Some(top) = session.undo_stack.last_mut() {
     if top.sel_after.is_none() {
-      top.sel_after = Some(sel);
+      top.sel_after = Some(HeldSet {
+        set: current,
+        main_sel: Some(sel),
+      });
     }
   }
   Ok(())
@@ -2536,6 +2866,283 @@ pub fn windowed_note_selection(
   sel: StepSel,
 ) -> Result<(), String> {
   note_selection_core(&state, session_id, sel)
+}
+/// `windowed_sel_replace` with a `sel_generation` other than the session's: the
+/// selection moved since it was read, and nothing is changed.
+pub(crate) const SEL_CHANGED: &str = "sel-changed";
+/// A range of the selection as the core holds it: `from` and `to` as
+/// CodeMirror's `SelectionRange` has them (`from` can lie after `to` in a range
+/// that lay inside a replaced text), whether the anchor is the upper one, and the
+/// flags and goal column. Never derived from an anchor and a head, so any range
+/// the core can hold comes back as it went.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct WireRange {
+  pub from: Pos,
+  pub to: Pos,
+  #[serde(default)]
+  pub inverted: bool,
+  #[serde(default)]
+  pub assoc: i8,
+  #[serde(default)]
+  pub bidi: Option<u8>,
+  #[serde(default)]
+  pub undirectional: bool,
+  #[serde(default)]
+  pub goal: Option<f64>,
+  /// In an answer: `from`, or `to`, lies outside the lines asked for.
+  #[serde(default)]
+  pub from_outside: bool,
+  #[serde(default)]
+  pub to_outside: bool,
+}
+/// What `windowed_sel_in` answers.
+#[derive(Serialize, Debug)]
+pub struct SelIn {
+  pub ranges: Vec<WireRange>,
+  /// Ranges in the whole set.
+  pub count: u64,
+  /// Index of the main range in the whole set.
+  pub main: u64,
+  /// Index in `ranges` of the main range, when it is among them.
+  pub main_in: Option<u64>,
+  pub sel_generation: u64,
+}
+/// What the commands that write the selection answer.
+#[derive(Serialize, Debug)]
+pub struct SelState {
+  pub count: u64,
+  pub main: u64,
+  pub sel_generation: u64,
+}
+/// The byte offsets `[lo, hi]` of lines `start_line..=end_line`: the first byte of
+/// the first, and the end of the last before its break.
+fn lines_span<D: Doc + ?Sized>(
+  doc: &D,
+  start_line: u64,
+  end_line: u64,
+) -> Result<(u64, u64), String> {
+  if start_line > end_line {
+    return Err("bad line range".to_string());
+  }
+  let lo = doc_line_offset(doc, start_line)?;
+  let hi = if end_line + 1 >= doc.lines()? {
+    doc.size()?
+  } else {
+    let next = doc.line_start(end_line + 1)?;
+    let back = if next >= 2 && doc.read(next - 2, next)? == b"\r\n" {
+      2
+    } else {
+      1
+    };
+    next - back
+  };
+  Ok((lo, hi.max(lo)))
+}
+/// Core of `windowed_sel_in`: the session is busy; the lines are found and the
+/// set is searched with the lock released.
+fn sel_in_core(
+  state: &WindowedState,
+  session_id: u64,
+  start_line: u64,
+  end_line: u64,
+  chunk: usize,
+  between: &mut dyn FnMut(usize),
+) -> Result<SelIn, String> {
+  let (generation, _busy) = begin_pass(state, state.lock_idle(session_id)?, session_id)?;
+  let (mut set, sel_generation) = {
+    let mut map = state.sessions.lock().unwrap();
+    let session = map
+      .get_mut(&session_id)
+      .ok_or_else(|| UNKNOWN_SESSION.to_string())?;
+    let cache = session.sel.take_cache();
+    let mut set = session.sel.clone();
+    set.put_cache(cache);
+    (set, session.sel_generation)
+  };
+  let doc = Unlocked::new(state, session_id, generation, between);
+  let mut pause = || doc.pause();
+  let (lo, hi) = lines_span(&doc, start_line, end_line)?;
+  let located = set.touching(lo, hi, &mut pause)?;
+  let found = set.found_ranges(&located, &mut pause)?;
+  let mut ranges = Vec::with_capacity(found.len());
+  for range in &found {
+    ranges.push(WireRange {
+      from: pos_chunked(&doc, range.from, chunk)?,
+      to: pos_chunked(&doc, range.to, chunk)?,
+      inverted: range.inverted,
+      assoc: range.assoc,
+      bidi: range.bidi,
+      undirectional: range.undirectional,
+      goal: range.goal,
+      from_outside: range.from < lo || range.from > hi,
+      to_outside: range.to < lo || range.to > hi,
+    });
+  }
+  let main = set.main();
+  let answer = SelIn {
+    ranges,
+    count: set.len(),
+    main,
+    main_in: located.position(main),
+    sel_generation,
+  };
+  let mut map = state.sessions.lock().unwrap();
+  if let Some(session) = map.get_mut(&session_id) {
+    if session.sel_generation == sel_generation {
+      session.sel.put_cache(set.take_cache());
+    }
+  }
+  Ok(answer)
+}
+/// The ranges the lines `start_line..=end_line` of `session_id` hold: those that
+/// touch them, with the flags of the ends that lie outside, the count of the whole
+/// set, and the main index. Async, as it reads the set a block at a time.
+#[tauri::command(async)]
+pub fn windowed_sel_in(
+  state: State<WindowedState>,
+  session_id: u64,
+  start_line: u64,
+  end_line: u64,
+) -> Result<SelIn, String> {
+  sel_in_core(
+    &state,
+    session_id,
+    start_line,
+    end_line,
+    SCAN_CHUNK,
+    &mut |_| {},
+  )
+}
+/// Core of `windowed_sel_replace`: the session is busy; the ends are located and
+/// the set rewritten with the lock released, and installed if the selection is the
+/// one `sel_generation` names.
+#[allow(clippy::too_many_arguments)]
+fn sel_replace_core(
+  state: &WindowedState,
+  session_id: u64,
+  start_line: u64,
+  end_line: u64,
+  ranges: &[WireRange],
+  main_in: Option<u64>,
+  sel_generation: u64,
+  chunk: usize,
+  between: &mut dyn FnMut(usize),
+) -> Result<SelState, String> {
+  let (generation, _busy) = begin_pass(state, state.lock_idle(session_id)?, session_id)?;
+  let mut set = {
+    let map = state.sessions.lock().unwrap();
+    let session = map
+      .get(&session_id)
+      .ok_or_else(|| UNKNOWN_SESSION.to_string())?;
+    if session.sel_generation != sel_generation {
+      return Err(SEL_CHANGED.to_string());
+    }
+    session.sel.clone()
+  };
+  let doc = Unlocked::new(state, session_id, generation, between);
+  let mut pause = || doc.pause();
+  let (lo, hi) = lines_span(&doc, start_line, end_line)?;
+  let mut new = Vec::with_capacity(ranges.len());
+  for wire in ranges {
+    let range = SelRange {
+      from: pos_to_offset_chunked(&doc, &wire.from, chunk)?,
+      to: pos_to_offset_chunked(&doc, &wire.to, chunk)?,
+      inverted: wire.inverted,
+      assoc: wire.assoc,
+      bidi: wire.bidi,
+      undirectional: wire.undirectional,
+      goal: wire.goal,
+    };
+    if range.from.min(range.to) > hi || range.from.max(range.to) < lo {
+      return Err("a range outside the lines".to_string());
+    }
+    new.push(range);
+  }
+  let found = set.touching(lo, hi, &mut pause)?;
+  let ctx = state.spill_ctx();
+  let next = set.replaced(
+    &found,
+    &new,
+    main_in.map(|at| at as usize),
+    ctx.as_ref(),
+    &mut pause,
+  )?;
+  let (count, main) = (next.len(), next.main());
+  install(state, session_id, generation, |s| {
+    if s.sel_generation != sel_generation {
+      return Err(SEL_CHANGED.to_string());
+    }
+    s.set_sel(next);
+    Ok(SelState {
+      count,
+      main,
+      sel_generation: s.sel_generation,
+    })
+  })
+}
+/// Replace the ranges that touch lines `start_line..=end_line` by `ranges` (each
+/// must touch them; an end may lie outside), merge as CodeMirror does, and make
+/// the range `main_in` of `ranges` the main one; without it the main range stays,
+/// and one that is replaced is an error. `SEL_CHANGED` when `sel_generation` is not
+/// the session's: nothing is changed then.
+#[tauri::command(async)]
+pub fn windowed_sel_replace(
+  state: State<WindowedState>,
+  session_id: u64,
+  start_line: u64,
+  end_line: u64,
+  ranges: Vec<WireRange>,
+  main_in: Option<u64>,
+  sel_generation: u64,
+) -> Result<SelState, String> {
+  sel_replace_core(
+    &state,
+    session_id,
+    start_line,
+    end_line,
+    &ranges,
+    main_in,
+    sel_generation,
+    SCAN_CHUNK,
+    &mut |_| {},
+  )
+}
+/// Core of `windowed_sel_set_one`.
+fn sel_set_one_core(
+  state: &WindowedState,
+  session_id: u64,
+  range: &WireRange,
+  chunk: usize,
+) -> Result<SelState, String> {
+  let mut map = state.lock_idle(session_id)?;
+  let session = map
+    .get_mut(&session_id)
+    .ok_or_else(|| UNKNOWN_SESSION.to_string())?;
+  let one = SelRange {
+    from: pos_to_offset_chunked(&session.table, &range.from, chunk)?,
+    to: pos_to_offset_chunked(&session.table, &range.to, chunk)?,
+    inverted: range.inverted,
+    assoc: range.assoc,
+    bidi: range.bidi,
+    undirectional: range.undirectional,
+    goal: range.goal,
+  };
+  let set = SelSet::from_ranges(session.sel.layout(), state.spill_ctx().as_ref(), &[one], 0)?;
+  session.set_sel(set);
+  Ok(SelState {
+    count: 1,
+    main: 0,
+    sel_generation: session.sel_generation,
+  })
+}
+/// Make `range` the whole selection.
+#[tauri::command(async)]
+pub fn windowed_sel_set_one(
+  state: State<WindowedState>,
+  session_id: u64,
+  range: WireRange,
+) -> Result<SelState, String> {
+  sel_set_one_core(&state, session_id, &range, SCAN_CHUNK)
 }
 /// Undo the newest edit group: apply its inverse into the piece table and move it
 /// to the redo stack. Returns the applied global-byte edits (for the frontend to
@@ -3833,6 +4440,28 @@ fn replace_all_tracked_core(
   })?;
   let list = builder.finish(len)?;
   let count = list.hits();
+  // A table that would get too deep is streamed into one file first, with the
+  // lock released; the change list and the partial file go if that fails.
+  let flat = if count > 0 {
+    let deep = {
+      let map = state.sessions.lock().unwrap();
+      map
+        .get(&session_id)
+        .ok_or_else(|| UNKNOWN_SESSION.to_string())?
+        .table_depth()
+        >= LAYER_LIMIT
+    };
+    if deep {
+      let doc = Unlocked::new(state, session_id, generation, &mut *between);
+      let flat = flatten(&doc, state.pass_ctx(chunk, interval).as_ref())?;
+      doc.pause();
+      Some(flat)
+    } else {
+      None
+    }
+  } else {
+    None
+  };
   let (mut outcome, mapped) = {
     let mut map = state.sessions.lock().unwrap();
     let session = map
@@ -3845,7 +4474,7 @@ fn replace_all_tracked_core(
         return Err("replace-all aborted: the content changed during the pass".to_string());
       }
       let list = Arc::new(list);
-      session.install_replace(list.clone());
+      session.install_replace(list.clone(), flat);
       token = Some(session.register_token(list.clone(), Dir::Forward));
       if let Some(ends) = ends {
         mapped = Some(map_selection(ends, |p, assoc| {
@@ -3864,6 +4493,11 @@ fn replace_all_tracked_core(
     };
     (outcome, mapped)
   };
+  let mut reads = 0;
+  finish_sel(state, session_id, &mut || {
+    between(reads);
+    reads += 1;
+  });
   if let Some(mapped) = mapped {
     let doc = Unlocked::new(state, session_id, outcome.generation, between);
     outcome.tracked = Some(tracked_pos(&doc, mapped, chunk)?);
@@ -4070,6 +4704,12 @@ impl<'a> Unlocked<'a> {
   fn moved_to(&self, generation: u64) {
     self.generation.set(generation);
   }
+  /// Counts a block read and gives `between` the chance to run before it.
+  fn pause(&self) {
+    let n = self.reads.get();
+    self.reads.set(n + 1);
+    (*self.between.borrow_mut())(n);
+  }
   fn with_table<R>(&self, f: impl FnOnce(&Table) -> Result<R, String>) -> Result<R, String> {
     let map = self.state.sessions.lock().unwrap();
     let session = map
@@ -4099,9 +4739,7 @@ impl Doc for Unlocked<'_> {
     if start >= end {
       return Ok(Vec::new());
     }
-    let n = self.reads.get();
-    self.reads.set(n + 1);
-    (*self.between.borrow_mut())(n);
+    self.pause();
     let reader = SessionReader {
       state: self.state,
       id: self.id,
@@ -4150,7 +4788,86 @@ fn install<R>(
   if session.generation != generation {
     return Err(PASS_CHANGED.to_string());
   }
+  #[cfg(test)]
+  let _held = InstallHold::new();
   f(session)
+}
+/// Counts, for tests, the reads of lists and changes while an install holds the
+/// lock.
+#[cfg(test)]
+struct InstallHold;
+
+#[cfg(test)]
+impl InstallHold {
+  fn new() -> Self {
+    edit_list::probe::hold(true);
+    InstallHold
+  }
+}
+
+#[cfg(test)]
+impl Drop for InstallHold {
+  fn drop(&mut self) {
+    edit_list::probe::hold(false);
+  }
+}
+/// Finish the mapping of the session's selection that the change of the text just
+/// made left pending, with the session busy and its lock released: the set is
+/// read and written a block at a time, and installed only if neither the content
+/// nor the selection moved. A mapping that fails or goes stale leaves the caret
+/// at 0 the change put there; it is not an error of the command.
+fn finish_sel(state: &WindowedState, id: u64, pause: &mut dyn FnMut()) {
+  let job = {
+    let mut map = state.sessions.lock().unwrap();
+    map.get_mut(&id).and_then(|s| s.remap.take())
+  };
+  let Some(Remap {
+    mut set,
+    how,
+    generation,
+    sel_generation,
+  }) = job
+  else {
+    return;
+  };
+  let ctx = state.spill_ctx();
+  pause();
+  let mapped = match &how {
+    How::Change(change, inverted) => {
+      let mut mapper = change.mapper(*inverted);
+      set.mapped(-1, &mut |p, a| mapper.map(p, a), ctx.as_ref(), pause)
+    }
+    How::List(list, dir) => set.mapped(
+      -1,
+      &mut |p, a| list.map_offset_assoc(*dir, p, a),
+      ctx.as_ref(),
+      pause,
+    ),
+  };
+  let Ok(mapped) = mapped else {
+    return;
+  };
+  let mut map = state.sessions.lock().unwrap();
+  if let Some(s) = map.get_mut(&id) {
+    if s.generation == generation && s.sel_generation == sel_generation {
+      s.set_sel(mapped);
+    }
+  }
+}
+/// `finish_sel` for a command that holds the lock and is not a pass: the session
+/// is marked busy for the mapping, when there is one.
+fn settle_after(
+  state: &WindowedState,
+  map: MutexGuard<'_, HashMap<u64, Session>>,
+  id: u64,
+  pause: &mut dyn FnMut(),
+) {
+  if !map.get(&id).is_some_and(|s| s.remap.is_some()) {
+    return;
+  }
+  if let Ok((_, _busy)) = begin_pass(state, map, id) {
+    finish_sel(state, id, pause);
+  }
 }
 impl WindowedState {
   /// The spill context of a pass reading `chunk` bytes at a time.
@@ -4415,6 +5132,7 @@ fn replace_range_core(
       removed.map(|removed| (0, removed)),
     )
   })?;
+  finish_sel(state, session_id, &mut || doc.pause());
   range_result(&doc, applied, cursor, stats, chunk)
 }
 /// The result of a range command, with `cursor` located in the content as it is
@@ -4648,6 +5366,7 @@ fn enter_core(
   let stats = install(state, session_id, generation, |s| {
     made.install(s, start, end, pre, removed, new_group, ctx.as_ref())
   })?;
+  finish_sel(state, session_id, &mut || doc.pause());
   range_result(&doc, applied, cursor, stats, chunk)
 }
 
@@ -5127,6 +5846,7 @@ fn indent_range_core(
     s.pending_change = None;
     done
   })?;
+  finish_sel(state, session_id, &mut || doc.pause());
   indent_result(
     &doc,
     edits,
@@ -5198,6 +5918,7 @@ fn reindent_first_core(
   let stats = install(state, session_id, generation, |s| {
     s.apply_prepared(edits, new_group, ctx.as_ref(), removed.map(|r| (0, r)))
   })?;
+  finish_sel(state, session_id, &mut || doc.pause());
   // The columns of line 0 move left by the units removed, none below 0.
   let moved = |p: &Pos| Pos {
     line: p.line,
@@ -5396,6 +6117,7 @@ fn paste_core(
   let stats = install(state, session_id, generation, |s| {
     made.install(s, start, end, pre, removed, new_group, ctx.as_ref())
   })?;
+  finish_sel(state, session_id, &mut || doc.pause());
   range_result(&doc, applied, cursor, stats, chunk)
 }
 /// Core of `windowed_paste_clip`: the pinned clip is found first, so a pin that is
@@ -5832,16 +6554,156 @@ fn history_core(
   }
   match track {
     Some(track) => history_tracked_core(state, session_id, redo, track, chunk, interval, between),
-    None if redo => redo_core(state, session_id),
-    None => undo_core(state, session_id),
+    None => history_plain_core(state, session_id, redo, chunk, interval, between),
   }
+}
+/// Core of `windowed_undo` / `windowed_redo` for a step with no selection and no
+/// `track`: a typing group is undone or redone under a short lock; a replace-all
+/// or a run goes through a pass, which makes ready what its layer needs with the
+/// lock released.
+fn history_plain_core(
+  state: &WindowedState,
+  session_id: u64,
+  redo: bool,
+  chunk: usize,
+  interval: u64,
+  between: &mut dyn FnMut(usize),
+) -> Result<UndoResult, String> {
+  let layered = {
+    let map = state.lock_idle(session_id)?;
+    map
+      .get(&session_id)
+      .ok_or_else(|| UNKNOWN_SESSION.to_string())?
+      .history_plan(redo)
+      .is_some()
+  };
+  if !layered {
+    return if redo {
+      redo_core(state, session_id)
+    } else {
+      undo_core(state, session_id)
+    };
+  }
+  history_pass(state, session_id, redo, chunk, interval, between)
+}
+/// The pass of a plain undo or redo of a layered step.
+fn history_pass(
+  state: &WindowedState,
+  session_id: u64,
+  redo: bool,
+  chunk: usize,
+  interval: u64,
+  between: &mut dyn FnMut(usize),
+) -> Result<UndoResult, String> {
+  let ctx = state.pass_ctx(chunk, interval);
+  let (generation, _busy) = begin_pass(state, state.lock_idle(session_id)?, session_id)?;
+  let doc = Unlocked::new(state, session_id, generation, between);
+  let mut prep = prepare_history(state, &doc, session_id, redo, ctx.as_ref())?;
+  let mut result = install(state, session_id, generation, |s| {
+    if redo {
+      s.redo_with(ctx.as_ref(), &mut prep)
+    } else {
+      s.undo_with(ctx.as_ref(), &mut prep)
+    }
+  })?;
+  finish_sel(state, session_id, &mut || doc.pause());
+  settle_first_line(&doc, &mut result)?;
+  Ok(result)
+}
+/// The line of the first change of a result that only reloads, found with the
+/// lock released.
+fn settle_first_line(doc: &Unlocked, result: &mut UndoResult) -> Result<(), String> {
+  let Some(offset) = result.first_offset.take() else {
+    return Ok(());
+  };
+  doc.moved_to(result.generation);
+  let len = doc.size()?;
+  result.first_line = doc.line_of(offset.min(len)).unwrap_or(0);
+  Ok(())
+}
+/// The text of the session in one spill file, streamed with the lock released.
+fn flatten(doc: &Unlocked, ctx: Option<&SpillCtx>) -> Result<Arc<SpillFile>, String> {
+  let ctx = ctx.ok_or_else(no_folder)?;
+  let len = doc.size()?;
+  Ok(spill::spill_range_with(&mut |a, b| doc.read(a, b), 0, len, ctx)?.file)
+}
+/// What the step an undo or a redo is about to take puts on the table.
+struct Plan {
+  /// A layer goes over the table.
+  stacks: bool,
+  /// Layers the table has.
+  depth: usize,
+  /// The list of a run.
+  run: Option<Arc<EditList>>,
+}
+
+impl Session {
+  /// Layers the table is stacked on.
+  fn table_depth(&self) -> usize {
+    replace_layer::depth(&self.table)
+  }
+  /// What an undo, or a redo, of the newest step does to the table; none for a
+  /// typing group and for no step.
+  fn history_plan(&self, redo: bool) -> Option<Plan> {
+    let top = if redo {
+      self.redo_stack.last()
+    } else {
+      self.undo_stack.last()
+    }?;
+    let (layer_id, run) = match &top.entry {
+      JournalEntry::Edits(_) => return None,
+      JournalEntry::Replace(entry) => (entry.layer_id, None),
+      JournalEntry::Run(entry) => (entry.layer_id, Some(entry.list.clone())),
+    };
+    Some(Plan {
+      stacks: redo || !self.removable(layer_id),
+      depth: self.table_depth(),
+      run,
+    })
+  }
+}
+/// Phase one of a history pass, after `begin_pass`: what the layer an undo or a
+/// redo puts on the table needs, found with the lock released: the checkpoints of
+/// a run's list and, for a table that would get too deep, its text in one file. A
+/// failure here leaves the session as it was.
+fn prepare_history(
+  state: &WindowedState,
+  doc: &Unlocked,
+  session_id: u64,
+  redo: bool,
+  ctx: Option<&SpillCtx>,
+) -> Result<Prep, String> {
+  let plan = {
+    let map = state.sessions.lock().unwrap();
+    map
+      .get(&session_id)
+      .ok_or_else(|| UNKNOWN_SESSION.to_string())?
+      .history_plan(redo)
+  };
+  let mut prep = Prep::default();
+  let Some(plan) = plan else {
+    return Ok(prep);
+  };
+  if !plan.stacks {
+    return Ok(prep);
+  }
+  if let Some(list) = &plan.run {
+    doc.pause();
+    prep.cks = Some(list.load_cks()?);
+  }
+  if plan.depth >= LAYER_LIMIT {
+    prep.flat = Some(flatten(doc, ctx)?);
+  }
+  // The last look before the install: a pass that went stale is refused there.
+  doc.pause();
+  Ok(prep)
 }
 /// What `history_mapped_core` takes from the step it is about to undo or redo.
 struct Peek {
   /// The selection of the step: before it on the undo stack, the one a redo
   /// installs on the redo stack.
-  start: Held,
-  after: Option<StepSel>,
+  start: HeldSet,
+  after: Option<HeldSet>,
   map: StepMap,
 }
 /// How a step moves a position.
@@ -5851,15 +6713,20 @@ enum StepMap {
 }
 
 impl StepMap {
-  /// `SelectionRange.map` of the two ends through the step, or back through it.
-  fn map_ends(&self, ends: (u64, u64), assoc: i8, back: bool) -> Result<(u64, u64), String> {
+  /// `f` with the mapping of positions through the step, or back through it.
+  fn with_map<R>(
+    &self,
+    back: bool,
+    f: impl FnOnce(&mut dyn FnMut(u64, i8) -> Result<u64, String>) -> R,
+  ) -> R {
     match self {
-      StepMap::Change(change) => change.map_selection(ends.0, ends.1, assoc, back),
+      StepMap::Change(change) => {
+        let mut mapper = change.mapper(back);
+        f(&mut |p, a| mapper.map(p, a))
+      }
       StepMap::List(list) => {
         let dir = if back { Dir::Inverse } else { Dir::Forward };
-        step_map::map_selection_with(ends.0, ends.1, assoc, |p, assoc| {
-          list.map_offset_assoc(dir, p, assoc)
-        })
+        f(&mut |p, a| list.map_offset_assoc(dir, p, a))
       }
     }
   }
@@ -5877,6 +6744,7 @@ impl Session {
     let map = match &top.entry {
       JournalEntry::Edits(_) => StepMap::Change(top.change.clone()?),
       JournalEntry::Replace(entry) => StepMap::List(entry.list.clone()),
+      JournalEntry::Run(_) => StepMap::Change(top.change.clone()?),
     };
     Some(Peek {
       start: top.sel_start.clone()?,
@@ -5885,51 +6753,65 @@ impl Session {
     })
   }
 }
-/// The selection `held` as the editor takes it, its offsets located in the text
-/// as it is now.
-fn held_sel<D: Doc + ?Sized>(doc: &D, held: &Held, chunk: usize) -> Result<StepSel, String> {
-  Ok(match held {
-    Held::Sel(sel) => sel.clone(),
-    Held::Offs {
-      anchor,
-      head,
-      undirectional,
-    } => StepSel {
-      anchor: pos_chunked(doc, *anchor, chunk)?,
-      head: pos_chunked(doc, *head, chunk)?,
-      undirectional: *undirectional,
-    },
-  })
-}
-/// The two ends of `held` as byte offsets of the text as it is now, and whether
-/// the range is undirectional.
-fn held_offsets<D: Doc + ?Sized>(
+/// The set `held` stands for in the text as it is now: the main range as the
+/// editor gave it, located in the text, in place of the main range of the set.
+fn resolve_held<D: Doc + ?Sized>(
   doc: &D,
-  held: &Held,
+  held: &HeldSet,
   chunk: usize,
-) -> Result<((u64, u64), bool), String> {
-  Ok(match held {
-    Held::Sel(sel) => (
-      (
-        pos_to_offset_chunked(doc, &sel.anchor, chunk)?,
-        pos_to_offset_chunked(doc, &sel.head, chunk)?,
-      ),
-      sel.undirectional,
-    ),
-    Held::Offs {
-      anchor,
-      head,
-      undirectional,
-    } => ((*anchor, *head), *undirectional),
+  ctx: Option<&SpillCtx>,
+  pause: &mut dyn FnMut(),
+) -> Result<SelSet, String> {
+  let mut set = held.set.clone();
+  let Some(sel) = &held.main_sel else {
+    return Ok(set);
+  };
+  let mut range = SelRange::range(
+    pos_to_offset_chunked(doc, &sel.anchor, chunk)?,
+    pos_to_offset_chunked(doc, &sel.head, chunk)?,
+    None,
+    None,
+    0,
+  );
+  range.undirectional = sel.undirectional;
+  let main = set.main();
+  // The editor's pair has no association or goal column: when it is the main
+  // range the set holds, that range keeps the ones it has, as CodeMirror's
+  // history keeps the selection it was given.
+  let held_main = set.main_range(&mut || {})?;
+  if (held_main.anchor(), held_main.head()) == (range.anchor(), range.head())
+    && held_main.undirectional == range.undirectional
+  {
+    range = held_main;
+  }
+  set.replaced(&Found::Block(main, main + 1), &[range], Some(0), ctx, pause)
+}
+/// The main range of `set` as the editor takes it, located in the text as it is
+/// now.
+fn main_step_sel<D: Doc + ?Sized>(
+  doc: &D,
+  set: &mut SelSet,
+  chunk: usize,
+  pause: &mut dyn FnMut(),
+) -> Result<StepSel, String> {
+  let range = set.main_range(pause)?;
+  Ok(StepSel {
+    anchor: pos_chunked(doc, range.anchor(), chunk)?,
+    head: pos_chunked(doc, range.head(), chunk)?,
+    undirectional: range.undirectional,
   })
 }
 /// Core of `windowed_undo` / `windowed_redo` for a step that recorded a selection,
 /// as CodeMirror's history puts it back: an undo returns the selection held before
 /// the step and fixes the one a redo will install (the first held after the step,
 /// else the one before it mapped forward through the step); a redo returns that
-/// one and rebuilds the selection before the step by mapping it back. The session
-/// is busy; the step is undone or redone under a short lock; the ends are located
-/// and mapped with the lock released.
+/// one and rebuilds the selection before the step by mapping it back. The
+/// selections are sets, mapped with `EditorSelection.map`. The session is busy;
+/// the step is undone or redone under a short lock, which leaves one caret at 0 as
+/// the session's selection; the sets are located and mapped with the lock
+/// released, and installed if the content and the selection are as they were left.
+/// When any of that fails the caret stays, the step keeps no selection, and the
+/// result has no `restored`: the text change stands.
 fn history_mapped_core(
   state: &WindowedState,
   session_id: u64,
@@ -5941,52 +6823,86 @@ fn history_mapped_core(
   let ctx = state.pass_ctx(chunk, interval);
   let (generation, _busy) = begin_pass(state, state.lock_idle(session_id)?, session_id)?;
   let doc = Unlocked::new(state, session_id, generation, between);
-  let (mut result, peek) = install(state, session_id, generation, |s| {
+  let mut prep = prepare_history(state, &doc, session_id, redo, ctx.as_ref())?;
+  let (mut result, peek, sel_generation) = install(state, session_id, generation, |s| {
     let peek = s
       .peek_history(redo)
       .ok_or_else(|| "the step records no selection".to_string())?;
     let result = if redo {
-      s.redo(ctx.as_ref())
+      s.redo_with(ctx.as_ref(), &mut prep)
     } else {
-      s.undo(ctx.as_ref())
+      s.undo_with(ctx.as_ref(), &mut prep)
     }?;
-    Ok((result, peek))
+    // The selection is one caret at 0 until the sets are installed, however the
+    // change was mapped.
+    s.remap = None;
+    let layout = s.sel.layout();
+    s.set_sel(SelSet::caret(layout));
+    Ok((result, peek, s.sel_generation))
   })?;
   doc.moved_to(result.generation);
-  let restored = held_sel(&doc, &peek.start, chunk)?;
-  let next = if redo {
-    let (ends, undirectional) = held_offsets(&doc, &peek.start, chunk)?;
-    let (anchor, head) = peek.map.map_ends(ends, 1, true)?;
-    Held::Offs {
-      anchor,
-      head,
-      undirectional,
-    }
-  } else if let Some(after) = peek.after {
-    Held::Sel(after)
-  } else {
-    let (ends, undirectional) = held_offsets(&doc, &peek.start, chunk)?;
-    let (anchor, head) = peek.map.map_ends(ends, 1, false)?;
-    Held::Offs {
-      anchor,
-      head,
-      undirectional,
-    }
-  };
-  install(state, session_id, result.generation, |s| {
-    let moved = if redo {
-      s.undo_stack.last_mut()
-    } else {
-      s.redo_stack.last_mut()
+  settle_first_line(&doc, &mut result)?;
+  let made = (|| -> Result<(StepSel, SelSet, HeldSet), String> {
+    let mut pause = || doc.pause();
+    let mut start = resolve_held(&doc, &peek.start, chunk, ctx.as_ref(), &mut pause)?;
+    let restored = main_step_sel(&doc, &mut start, chunk, &mut pause)?;
+    let next = match (redo, peek.after.clone()) {
+      (false, Some(after)) => after,
+      _ => HeldSet {
+        set: peek
+          .map
+          .with_map(redo, |map| start.mapped(1, map, ctx.as_ref(), &mut pause))?,
+        main_sel: None,
+      },
     };
-    if let Some(step) = moved {
-      step.sel_start = Some(next);
-      step.sel_after = None;
+    Ok((restored, start, next))
+  })();
+  if let Ok((restored, start, next)) = made {
+    let installed = install(state, session_id, result.generation, |s| {
+      if s.sel_generation != sel_generation {
+        return Err(PASS_CHANGED.to_string());
+      }
+      s.set_sel(start);
+      let moved = if redo {
+        s.undo_stack.last_mut()
+      } else {
+        s.redo_stack.last_mut()
+      };
+      if let Some(step) = moved {
+        step.sel_start = Some(next);
+        step.sel_after = None;
+      }
+      Ok(())
+    });
+    if installed.is_ok() {
+      result.restored = Some(restored);
     }
-    Ok(())
-  })?;
-  result.restored = Some(restored);
+  }
   Ok(result)
+}
+/// What maps a tracked selection through an undone or redone step.
+enum TrackMap {
+  /// The edits the result lists.
+  Edits,
+  /// The change list of a replace-all.
+  List(Arc<ChangeList>, Dir),
+  /// The change of a run, or its inverse.
+  Change(ChangeMap, bool),
+}
+
+impl Session {
+  /// The change of the run step the last undo (or redo) moved, if it was one.
+  fn moved_run_change(&self, redo: bool) -> Option<ChangeMap> {
+    let moved = if redo {
+      self.undo_stack.last()
+    } else {
+      self.redo_stack.last()
+    }?;
+    match moved.entry {
+      JournalEntry::Run(_) => moved.change.clone(),
+      _ => None,
+    }
+  }
 }
 /// Core of `windowed_undo` / `windowed_redo` with a `track` selection: the
 /// session is busy; the selection is converted with the lock released; the step
@@ -6005,29 +6921,533 @@ fn history_tracked_core(
   let (generation, _busy) = begin_pass(state, state.lock_idle(session_id)?, session_id)?;
   let doc = Unlocked::new(state, session_id, generation, between);
   let ends = track_offsets(&doc, track, chunk)?;
-  let (mut result, mapped) = install(state, session_id, generation, |s| {
+  let mut prep = prepare_history(state, &doc, session_id, redo, ctx.as_ref())?;
+  let (mut result, how) = install(state, session_id, generation, |s| {
     let result = if redo {
-      s.redo(ctx.as_ref())
+      s.redo_with(ctx.as_ref(), &mut prep)
     } else {
-      s.undo(ctx.as_ref())
+      s.undo_with(ctx.as_ref(), &mut prep)
     }?;
-    let mapped = match result.token {
+    // What maps the selection is found here; the mapping itself reads the
+    // list or the sections of the step, so it waits for the lock to go.
+    let how = match result.token {
       Some(token) => {
         let (list, dir) = s
           .replace_tokens
           .get(&token)
           .ok_or_else(|| UNKNOWN_TOKEN.to_string())?;
-        map_selection(ends, |p, assoc| list.map_offset_assoc(*dir, p, assoc))?
+        TrackMap::List(list.clone(), *dir)
       }
-      None => map_selection(ends, |p, assoc| {
-        Ok(map_through_edits(p, assoc, &result.edits))
-      })?,
+      None => match s.moved_run_change(redo) {
+        Some(change) => TrackMap::Change(change, !redo),
+        None => TrackMap::Edits,
+      },
     };
-    Ok((result, mapped))
+    Ok((result, how))
   })?;
+  finish_sel(state, session_id, &mut || doc.pause());
   doc.moved_to(result.generation);
+  settle_first_line(&doc, &mut result)?;
+  let mapped = match &how {
+    TrackMap::List(list, dir) => {
+      map_selection(ends, |p, assoc| list.map_offset_assoc(*dir, p, assoc))?
+    }
+    TrackMap::Change(change, inverted) => {
+      let mut mapper = change.mapper(*inverted);
+      map_selection(ends, |p, assoc| mapper.map(p, assoc))?
+    }
+    TrackMap::Edits => map_selection(ends, |p, assoc| {
+      Ok(map_through_edits(p, assoc, &result.edits))
+    })?,
+  };
   result.tracked = Some(tracked_pos(&doc, mapped, chunk)?);
   Ok(result)
+}
+/// What `windowed_run` reports: the statistics, the selection after it, the
+/// changes (and rewrites) that touch the lines of the window as edits to apply
+/// back to front, the net change of the line count before the window, and, with
+/// no edits, whether a change crossed the window's edge so the window must be
+/// read again.
+#[derive(Serialize, Debug)]
+pub struct RunResult {
+  pub stats: DocStats,
+  pub sel: SelState,
+  pub edits: Vec<AppliedEdit>,
+  pub lines_before: i64,
+  pub reload_only: bool,
+}
+/// The step a run may join: its list, the change it made and its layer.
+struct JoinPlan {
+  list: Arc<EditList>,
+  change: ChangeMap,
+  layer_id: u64,
+}
+/// What a run's pass made, to install.
+struct RunInstall {
+  list: Arc<EditList>,
+  cks: Arc<Vec<EditCk>>,
+  change: ChangeMap,
+  set: SelSet,
+  /// The layer of the step the run joins.
+  join: Option<u64>,
+  flat: Option<Arc<SpillFile>>,
+}
+
+impl Session {
+  /// The step a run with these flags joins, if it can: the U1 rules, a run on top
+  /// whose layer is still the table's top, unedited one.
+  fn run_join(&self, new_group: bool, compose: bool) -> Option<JoinPlan> {
+    if new_group || self.seal_group || !self.redo_stack.is_empty() {
+      return None;
+    }
+    let top = self.undo_stack.last()?;
+    let JournalEntry::Run(run) = &top.entry else {
+      return None;
+    };
+    if !(compose || top.sel_after.is_none()) {
+      return None;
+    }
+    let layer_id = run.layer_id?;
+    if replace_layer::top_forward_layer(&self.table) != Some(layer_id) {
+      return None;
+    }
+    Some(JoinPlan {
+      list: run.list.clone(),
+      change: top.change.clone()?,
+      layer_id,
+    })
+  }
+  /// Record the selection held before a selection change that is not a change of
+  /// the text, as the step the newest one takes no later change after.
+  fn note_selection_before(&mut self) {
+    let current = self.sel.clone();
+    if let Some(top) = self.undo_stack.last_mut() {
+      if top.sel_after.is_none() {
+        top.sel_after = Some(HeldSet {
+          set: current,
+          main_sel: None,
+        });
+      }
+    }
+  }
+  /// Install the result of a run's pass: the layer, the step (recorded, or joined
+  /// into the one on top) and the selection. Only handles are swapped.
+  fn install_run(&mut self, run: RunInstall) -> Result<(DocStats, SelState), String> {
+    let RunInstall {
+      list,
+      cks,
+      change,
+      set,
+      join,
+      flat,
+    } = run;
+    let (count, main) = (set.len(), set.main());
+    let taken = self.take_sel();
+    if join.is_some() {
+      self.take_off_layer()?;
+    } else {
+      self.apply_flat(&mut Prep { flat, cks: None });
+    }
+    let id = self.stack_edit_layer(Dir::Forward, list.clone(), cks);
+    let before = self.state_id;
+    let after = self.take_state_id();
+    self.redo_stack.clear();
+    self.seal_group = false;
+    match (join, self.undo_stack.last_mut()) {
+      (Some(_), Some(top)) => {
+        top.entry = JournalEntry::Run(RunEntry {
+          first_offset: list.first_offset(),
+          list,
+          layer_id: Some(id),
+        });
+        top.after = after;
+        top.sel_after = None;
+        top.change = Some(change);
+      }
+      _ => self.push_undo(Step {
+        sel_start: Some(HeldSet {
+          set: taken,
+          main_sel: None,
+        }),
+        change: Some(change),
+        ..Step::plain(
+          JournalEntry::Run(RunEntry {
+            first_offset: list.first_offset(),
+            list,
+            layer_id: Some(id),
+          }),
+          before,
+          after,
+        )
+      }),
+    }
+    self.state_id = after;
+    self.set_sel(set);
+    Ok((
+      self.stats(),
+      SelState {
+        count,
+        main,
+        sel_generation: self.sel_generation,
+      },
+    ))
+  }
+}
+/// The text a command inserts, as the argument holds it.
+fn run_text<'a>(command: &str, args: &'a serde_json::Value) -> Result<&'a str, String> {
+  match command {
+    "replace_selection" => args
+      .get("text")
+      .and_then(|v| v.as_str())
+      .ok_or_else(|| "bad-args".to_string()),
+    _ => Err("unknown-command".to_string()),
+  }
+}
+/// Bytes of the text `feed_text` converts at a time.
+const TEXT_BLOCK: usize = 64 * 1024;
+/// `text` to `f` in blocks, every break (`\n`, `\r\n` or a lone `\r`) written as
+/// `insert_sep`, so that no copy of the text is made.
+fn feed_text(
+  text: &str,
+  insert_sep: &str,
+  f: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+  let bytes = text.as_bytes();
+  let mut out: Vec<u8> = Vec::with_capacity(2 * TEXT_BLOCK + 2);
+  let mut at = 0;
+  while at < bytes.len() {
+    let end = (at + TEXT_BLOCK).min(bytes.len());
+    out.clear();
+    while at < end {
+      let plain = bytes[at..end]
+        .iter()
+        .position(|&b| b == b'\r' || b == b'\n')
+        .unwrap_or(end - at);
+      out.extend_from_slice(&bytes[at..at + plain]);
+      at += plain;
+      if at < end {
+        // A `\r\n` that straddles the block's end takes its `\n` with it.
+        if bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n') {
+          at += 1;
+        }
+        out.extend_from_slice(insert_sep.as_bytes());
+        at += 1;
+      }
+    }
+    f(&out)?;
+  }
+  Ok(())
+}
+/// Reads of the text that follow one another, served from the block of `chunk`
+/// bytes the last one took, so that a pass over carets a few bytes apart costs a
+/// block read for each block, not one for each caret.
+struct Ahead<'a, 'b> {
+  doc: &'a Unlocked<'b>,
+  chunk: u64,
+  len: u64,
+  held: RefCell<(u64, Vec<u8>)>,
+}
+
+impl<'a, 'b> Ahead<'a, 'b> {
+  fn new(doc: &'a Unlocked<'b>, chunk: usize, len: u64) -> Self {
+    Ahead {
+      doc,
+      chunk: chunk.max(1) as u64,
+      len,
+      held: RefCell::new((0, Vec::new())),
+    }
+  }
+  fn read(&self, a: u64, b: u64) -> Result<Vec<u8>, String> {
+    if a >= b {
+      return Ok(Vec::new());
+    }
+    {
+      let held = self.held.borrow();
+      if a >= held.0 && b <= held.0 + held.1.len() as u64 {
+        return Ok(held.1[(a - held.0) as usize..(b - held.0) as usize].to_vec());
+      }
+    }
+    let end = (a + self.chunk).min(self.len).max(b);
+    let bytes = self.doc.read(a, end)?;
+    let out = bytes[..(b - a) as usize].to_vec();
+    *self.held.borrow_mut() = (a, bytes);
+    Ok(out)
+  }
+}
+/// What `stream_doc` hands each block to, told whether the block opens the run.
+type Feed<'a> = dyn FnMut(&[u8], bool) -> Result<(), String> + 'a;
+/// Read `[from, to)` of the text in blocks of `chunk` to `f`, which is told
+/// whether the block opens the run.
+fn stream_doc(ahead: &Ahead, from: u64, to: u64, f: &mut Feed) -> Result<(), String> {
+  let (mut at, mut first) = (from, true);
+  while at < to {
+    let stop = (at + ahead.chunk).min(to);
+    f(&ahead.read(at, stop)?, first)?;
+    first = false;
+    at = stop;
+  }
+  Ok(())
+}
+/// A change a run's pass emitted, as an edit for the view.
+pub(crate) fn applied_of(e: &edit_list::Emitted) -> Result<AppliedEdit, String> {
+  if e.ins as usize <= INLINE_EDIT_MAX {
+    let text = std::str::from_utf8(&e.head).map_err(|_| NOT_UTF8.to_string())?;
+    Ok(applied_text(e.pre, e.pre + e.rem, text, e.rewrite))
+  } else {
+    Ok(applied_len(e.pre, e.pre + e.rem, e.ins, e.rewrite))
+  }
+}
+/// The edits a run's watch held, back to front, or none when the view must reload:
+/// a change crossed the window's edge or the changes took more than the budget. A
+/// change that is not text is an error only when neither happened.
+fn watched_edits(watch: Watch) -> Result<Option<Vec<AppliedEdit>>, String> {
+  if watch.crossed || watch.overflow {
+    return Ok(None);
+  }
+  if let Some(e) = watch.failed {
+    return Err(e);
+  }
+  let mut edits = watch.edits;
+  edits.reverse();
+  Ok(Some(edits))
+}
+/// Core of `windowed_run`: the command runs at every range of the selection. The
+/// stale `sel_generation` and the bad separator are refused before anything
+/// starts. The session is busy; the set and the text are read a block at a time
+/// with the lock released, and the list, the result selection and, for a step
+/// that is joined, the composed list are built then; the install swaps handles,
+/// if the content and the selection are as the pass found them.
+#[allow(clippy::too_many_arguments)]
+fn run_core(
+  state: &WindowedState,
+  session_id: u64,
+  command: &str,
+  args: &serde_json::Value,
+  insert_sep: &str,
+  sel_generation: u64,
+  window_lines: (u64, u64),
+  new_group: bool,
+  compose: bool,
+  chunk: usize,
+  interval: u64,
+  between: &mut dyn FnMut(usize),
+) -> Result<RunResult, String> {
+  check_sep(insert_sep)?;
+  let text = run_text(command, args)?;
+  let dir = state.replace_tmp_dir()?;
+  let (generation, _busy, mut set, join, deep) = {
+    let mut map = state.lock_idle(session_id)?;
+    let (set, join, deep) = {
+      let session = map
+        .get_mut(&session_id)
+        .ok_or_else(|| UNKNOWN_SESSION.to_string())?;
+      if session.sel_generation != sel_generation {
+        return Err(SEL_CHANGED.to_string());
+      }
+      (
+        session.sel.clone(),
+        session.run_join(new_group, compose),
+        session.table_depth() >= LAYER_LIMIT,
+      )
+    };
+    let (generation, busy) = begin_pass(state, map, session_id)?;
+    (generation, busy, set, join, deep)
+  };
+  let ctx = state.pass_ctx(chunk, interval);
+  let doc = Unlocked::new(state, session_id, generation, between);
+  let len = doc.size()?;
+  let (lo, hi) = lines_span(&doc, window_lines.0, window_lines.1)?;
+  let pre_line = if len == 0 {
+    0
+  } else {
+    doc.line_of(lo.min(len))?
+  };
+  let ahead = Ahead::new(&doc, chunk, len);
+  let mut builder = ListBuilder::create(&dir, ctx.as_ref(), interval, insert_sep, true)?
+    .with_tape(Tape::new(set.layout().inline, ctx.clone()))
+    .with_watch(Watch::new(lo, hi, INLINE_EDIT_MAX, WINDOW_BUDGET_BYTES));
+  {
+    let mut pause = || doc.pause();
+    let mut scan = sel_set::Scan::new(0, set.len());
+    let mut at = 0u64;
+    while let Some((_, range)) = scan.next(&mut set, &mut pause)? {
+      if range.from > range.to || range.from < at || range.to > len {
+        return Err("selection ranges out of order".to_string());
+      }
+      stream_doc(&ahead, at, range.from, &mut |bytes, first| {
+        builder.gap(bytes, first)
+      })?;
+      builder.begin_rec(true);
+      feed_text(text, insert_sep, &mut |bytes| builder.ins(bytes))?;
+      stream_doc(&ahead, range.from, range.to, &mut |bytes, _| {
+        builder.rem(bytes)
+      })?;
+      builder.end_rec()?;
+      at = range.to;
+    }
+    stream_doc(&ahead, at, len, &mut |bytes, first| {
+      builder.gap(bytes, first)
+    })?;
+  }
+  let Built {
+    list,
+    cks,
+    change,
+    tape,
+    watch,
+  } = builder.finish(len, false)?;
+  let tape = tape.ok_or_else(|| "the pass made no carets".to_string())?;
+  let (main, layout) = (set.main(), set.layout());
+  let new_set = {
+    let mut pause = || doc.pause();
+    sel_set::create(layout, ctx.as_ref(), &mut pause, &mut |sink, _| {
+      let mut at = 0u64;
+      while at < tape.len() {
+        let block = tape.block(at, 4096)?;
+        for (k, &pos) in block.iter().enumerate() {
+          sink.put(SelRange::cursor(pos, -1, None, None), at + k as u64 == main)?;
+        }
+        at += block.len() as u64;
+      }
+      Ok(())
+    })?
+  };
+  let Some(list) = list else {
+    // Nothing changed: the selection moves, and the step on top takes no later
+    // change, as after any selection change.
+    doc.pause();
+    let (stats, sel) = install(state, session_id, generation, |s| {
+      if s.sel_generation != sel_generation {
+        return Err(PASS_CHANGED.to_string());
+      }
+      s.note_selection_before();
+      let (count, main) = (new_set.len(), new_set.main());
+      s.set_sel(new_set);
+      Ok((
+        s.stats(),
+        SelState {
+          count,
+          main,
+          sel_generation: s.sel_generation,
+        },
+      ))
+    })?;
+    return Ok(RunResult {
+      stats,
+      sel,
+      edits: Vec::new(),
+      lines_before: 0,
+      reload_only: false,
+    });
+  };
+  let new_list = Arc::new(list);
+  let (list, cks, change, join_id, flat) = match join {
+    Some(plan) => {
+      let mut composed = ListBuilder::create(&dir, ctx.as_ref(), interval, insert_sep, false)?;
+      let mid = Ahead::new(&doc, chunk, len);
+      edit_list::compose(
+        &plan.list,
+        &new_list,
+        &mut |a, b| mid.read(a, b),
+        &mut composed,
+      )?;
+      let made = composed.finish(plan.list.pre_len(), true)?;
+      let list = made
+        .list
+        .ok_or_else(|| "the composed list is missing".to_string())?;
+      // CodeMirror joins the inverses (the newer one first) and maps through the
+      // inverse of that, which orders an insertion and a deletion that meet by the
+      // inverses, not by the changes.
+      let change = change
+        .inverted(ctx.as_ref())?
+        .compose(&plan.change.inverted(ctx.as_ref())?, None, ctx.as_ref())?
+        .inverted(ctx.as_ref())?;
+      (Arc::new(list), made.cks, change, Some(plan.layer_id), None)
+    }
+    None => {
+      let flat = if deep {
+        Some(flatten(&doc, ctx.as_ref())?)
+      } else {
+        None
+      };
+      (new_list, cks, change, None, flat)
+    }
+  };
+  // The last look before the install: a pass that went stale is refused there.
+  doc.pause();
+  let (stats, sel) = install(state, session_id, generation, |s| {
+    if s.sel_generation != sel_generation {
+      return Err(PASS_CHANGED.to_string());
+    }
+    s.install_run(RunInstall {
+      list,
+      cks,
+      change,
+      set: new_set,
+      join: join_id,
+      flat,
+    })
+  })?;
+  doc.moved_to(stats.generation);
+  let watch = watch.ok_or_else(|| "the pass watched nothing".to_string())?;
+  let shift_before = watch.shift_before;
+  let (edits, lines_before, reload_only) = match watched_edits(watch)? {
+    None => (Vec::new(), 0, true),
+    Some(edits) => {
+      let size = doc.size()?;
+      let post_lo = (lo as i64 + shift_before).max(0) as u64;
+      let post_line = if size == 0 {
+        0
+      } else {
+        doc.line_of(post_lo.min(size))?
+      };
+      (edits, post_line as i64 - pre_line as i64, false)
+    }
+  };
+  Ok(RunResult {
+    stats,
+    sel,
+    edits,
+    lines_before,
+    reload_only,
+  })
+}
+/// Run `command` at every range of the selection as one step of the undo history:
+/// `replace_selection` (args `{ text }`) replaces each range by `text`, as
+/// CodeMirror's `replaceSelection` does. `sel_generation` is the selection the
+/// caller read; any other is refused with `SEL_CHANGED`, nothing changed, and one that
+/// moves while the pass runs fails the install with `PASS_CHANGED`.
+/// `window_lines` names the lines the view has loaded, whose part of the change
+/// comes back as edits, unless those take more than `WINDOW_BUDGET_BYTES`: then
+/// `reload_only` is set and there are none. `new_group` and `compose` say how the step joins the one
+/// on top.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(async)]
+pub fn windowed_run(
+  state: State<WindowedState>,
+  session_id: u64,
+  command: String,
+  args: serde_json::Value,
+  insert_sep: String,
+  sel_generation: u64,
+  window_lines: (u64, u64),
+  new_group: bool,
+  compose: bool,
+) -> Result<RunResult, String> {
+  run_core(
+    &state,
+    session_id,
+    &command,
+    &args,
+    &insert_sep,
+    sel_generation,
+    window_lines,
+    new_group,
+    compose,
+    SCAN_CHUNK,
+    CHECKPOINT_INTERVAL,
+    &mut |_| {},
+  )
 }
 
 #[cfg(test)]
@@ -8501,14 +9921,7 @@ mod replace_tests {
     let original = big_doc(2_000, 3);
     let fx = fixture(&original);
     fx.replace("tok", "TOKEN");
-    for path in fx.live_lists() {
-      fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .unwrap()
-        .set_len(0)
-        .unwrap();
-    }
+    arm_failure_after_take_back();
     fx.with(|s| {
       assert!(s.undo(None).is_err());
       assert_eq!(layer_depth(&s.table), 0);
@@ -11675,6 +13088,10 @@ mod heavy_io_command_threading_tests {
     "windowed_read",
     "windowed_apply",
     "windowed_note_selection",
+    "windowed_sel_in",
+    "windowed_sel_replace",
+    "windowed_sel_set_one",
+    "windowed_run",
     "windowed_undo",
     "windowed_redo",
     "windowed_close",
@@ -11757,7 +13174,13 @@ mod heavy_io_command_threading_tests {
       "fn history_tracked_core",
       "fn history_core",
       "fn history_mapped_core",
+      "fn history_plain_core",
+      "fn history_pass",
+      "fn run_core",
       "fn note_selection_core",
+      "fn sel_in_core",
+      "fn sel_replace_core",
+      "fn sel_set_one_core",
       "fn clip_copy_session_core",
       "fn paste_core",
       "fn set_encoding_core",
@@ -15387,13 +16810,14 @@ mod range_tests {
         (Some(top), Some(step)) => {
           // A start a redo rebuilt is offsets of the text before the step, which
           // the next undo converts: its `restored` is compared on that row.
-          match step.sel_start.as_ref().expect("a recorded start") {
-            Held::Sel(got) => assert!(same(got, &top.start), "{what}: start {got:?}"),
-            Held::Offs { .. } => {}
+          if let Some(got) = &step.sel_start.as_ref().expect("a recorded start").main_sel {
+            assert!(same(got, &top.start), "{what}: start {got:?}");
           }
-          match (&top.after, &step.sel_after) {
+          match (&top.after, step.sel_after.as_ref().map(|h| &h.main_sel)) {
             (None, None) => {}
-            (Some(want), Some(got)) => assert!(same(got, want), "{what}: after {got:?}"),
+            (Some(want), Some(Some(got))) => {
+              assert!(same(got, want), "{what}: after {got:?}");
+            }
             (want, got) => panic!(
               "{what}: after {got:?}, wanted a selection: {}",
               want.is_some()
@@ -15658,8 +17082,23 @@ mod range_tests {
         cascade: false,
       }
     }
-    fn start_of(rig: &Rig) -> Option<Held> {
-      rig.with(|s| s.undo_stack.last().and_then(|step| step.sel_start.clone()))
+    fn start_of(rig: &Rig) -> Option<StepSel> {
+      rig.with(|s| {
+        s.undo_stack
+          .last()
+          .and_then(|step| step.sel_start.clone())
+          .and_then(|held| held.main_sel)
+      })
+    }
+    fn after_of(rig: &Rig) -> Option<StepSel> {
+      rig.with(|s| {
+        s.undo_stack
+          .last()
+          .unwrap()
+          .sel_after
+          .clone()
+          .and_then(|held| held.main_sel)
+      })
     }
     #[test]
     fn every_journaled_command_records_the_selection_before_it() {
@@ -15737,7 +17176,7 @@ mod range_tests {
           run(&rig);
         }
         assert_eq!(rig.with(|s| s.undo_stack.len()), 1, "{name}: one step");
-        assert_eq!(start_of(&rig), Some(Held::Sel(before.clone())), "{name}");
+        assert_eq!(start_of(&rig), Some(before.clone()), "{name}");
         assert!(rig.with(|s| s.pending.is_none()), "{name}: nothing pending");
       }
     }
@@ -15749,7 +17188,7 @@ mod range_tests {
         apply_core(&rig.state, ID, vec![edit(i as u64, i as u64, "x")], false).unwrap();
       }
       assert_eq!(rig.with(|s| s.undo_stack.len()), 1);
-      assert_eq!(start_of(&rig), Some(Held::Sel(sel((0, 0), (0, 0)))));
+      assert_eq!(start_of(&rig), Some(sel((0, 0), (0, 0))));
     }
     #[test]
     fn a_failed_call_leaves_nothing_pending() {
@@ -15790,11 +17229,7 @@ mod range_tests {
       assert_eq!(rig.with(|s| s.undo_stack.len()), 1, "typing joins");
       note_selection_core(&rig.state, ID, at(2)).unwrap();
       note_selection_core(&rig.state, ID, at(3)).unwrap();
-      assert_eq!(
-        rig.with(|s| s.undo_stack.last().unwrap().sel_after.clone()),
-        Some(at(2)),
-        "only the first is kept"
-      );
+      assert_eq!(after_of(&rig), Some(at(2)), "only the first is kept");
       typed(2, false);
       assert_eq!(rig.with(|s| s.undo_stack.len()), 2, "the step is sealed");
       // An empty stack takes no note.
@@ -15817,11 +17252,8 @@ mod range_tests {
       note_selection_core(&rig.state, ID, at(1)).unwrap();
       typed(1, false, true);
       assert_eq!(rig.with(|s| s.undo_stack.len()), 1);
-      assert_eq!(
-        rig.with(|s| s.undo_stack.last().unwrap().sel_after.clone()),
-        None
-      );
-      assert_eq!(start_of(&rig), Some(Held::Sel(at(0))));
+      assert_eq!(after_of(&rig), None);
+      assert_eq!(start_of(&rig), Some(at(0)));
     }
     #[test]
     fn a_composition_after_a_save_opens_a_step() {
@@ -15960,10 +17392,7 @@ mod range_tests {
       }
       history_mapped_core(&rig.state, ID, false, CHUNK, INTERVAL, &mut |_| {}).unwrap();
       note_selection_core(&rig.state, ID, at(3)).unwrap();
-      assert_eq!(
-        rig.with(|s| s.undo_stack.last().unwrap().sel_after.clone()),
-        Some(at(3))
-      );
+      assert_eq!(after_of(&rig), Some(at(3)));
       // The redo still installs the selection fixed at the undo.
       let redone = history_mapped_core(&rig.state, ID, true, CHUNK, INTERVAL, &mut |_| {})
         .unwrap()
@@ -16000,6 +17429,3573 @@ mod range_tests {
         redone.restored.map(|r| (r.anchor, r.head)),
         Some((pos((0, 3)), pos((lines as u64 - 1, 3))))
       );
+    }
+  }
+  /// The core's selection set: what the session holds, how a change of the text
+  /// moves it, and the commands that read and write it by line range.
+  mod selection_set {
+    use super::*;
+    use crate::sel_set::{Layout, SelRange, SelSet, RANGE_BYTES};
+    /// A layout small enough for a handful of ranges to make a file.
+    const SMALL: Layout = Layout {
+      inline: 4,
+      chunk: 3,
+      mem_chunks: 2,
+    };
+    fn cursor(at: u64) -> SelRange {
+      SelRange::cursor(at, 0, None, None)
+    }
+    fn span(anchor: u64, head: u64) -> SelRange {
+      SelRange::range(anchor, head, None, None, 0)
+    }
+    /// A range from an anchor to a head, as its ends in order and whether it is
+    /// inverted.
+    fn wire(anchor: Pos, head: Pos) -> WireRange {
+      let inverted = (head.line, head.col) < (anchor.line, anchor.col);
+      let (from, to) = if inverted {
+        (head, anchor)
+      } else {
+        (anchor, head)
+      };
+      WireRange {
+        from,
+        to,
+        inverted,
+        assoc: 0,
+        bidi: None,
+        undirectional: false,
+        goal: None,
+        from_outside: false,
+        to_outside: false,
+      }
+    }
+    /// Ten lines of ten digits, so that line `n` starts at byte `11 * n`.
+    fn digits() -> Vec<u8> {
+      "0123456789\n".repeat(10).into_bytes()
+    }
+    impl Rig {
+      fn small(content: &[u8], min: u64) -> Rig {
+        let rig = Rig::new(content, min);
+        rig.with(|s| s.sel = SelSet::caret(SMALL));
+        rig
+      }
+      /// Make `ranges` the session's selection.
+      fn set_sel(&self, ranges: &[SelRange], main: usize) {
+        let ctx = self.state.spill_ctx();
+        self.with(|s| {
+          let set = SelSet::from_ranges(s.sel.layout(), ctx.as_ref(), ranges, main).unwrap();
+          s.set_sel(set);
+        });
+      }
+      /// The session's selection: every range and the main index.
+      fn sel(&self) -> (Vec<SelRange>, u64) {
+        self.with(|s| {
+          let mut set = s.sel.clone();
+          (set.ranges(), set.main())
+        })
+      }
+      fn sel_gen(&self) -> u64 {
+        self.with(|s| s.sel_generation)
+      }
+      fn at(&self, offset: u64) -> Pos {
+        self.with(|s| pos_chunked(&s.table, offset, CHUNK).unwrap())
+      }
+      fn sel_in(&self, a: u64, b: u64) -> SelIn {
+        sel_in_core(&self.state, ID, a, b, CHUNK, &mut |_| {}).unwrap()
+      }
+      /// The selection as the view reads it over the whole file.
+      fn whole_sel(&self) -> SelIn {
+        self.sel_in(0, 1_000_000)
+      }
+      /// Exactly one caret at 0, read both ways.
+      fn assert_one_caret(&self, what: &str) {
+        assert_eq!(self.sel(), (vec![cursor(0)], 0), "{what}");
+        let all = self.whole_sel();
+        assert_eq!(all.count, 1, "{what}");
+        assert_eq!(all.ranges.len(), 1, "{what}");
+        assert_eq!(all.ranges[0].from, pos((0, 0)), "{what}");
+        assert_eq!(all.ranges[0].to, pos((0, 0)), "{what}");
+      }
+      fn replace_sel(
+        &self,
+        lines: (u64, u64),
+        ranges: &[WireRange],
+        main_in: Option<u64>,
+        generation: u64,
+      ) -> Result<SelState, String> {
+        sel_replace_core(
+          &self.state,
+          ID,
+          lines.0,
+          lines.1,
+          ranges,
+          main_in,
+          generation,
+          CHUNK,
+          &mut |_| {},
+        )
+      }
+    }
+
+    #[test]
+    fn a_new_session_holds_one_caret_at_the_start() {
+      let rig = Rig::new(&digits(), 1 << 20);
+      rig.assert_one_caret("new");
+      assert_eq!(rig.sel_gen(), 0);
+    }
+    #[test]
+    fn the_ranges_a_view_reads_are_the_ones_that_touch_its_lines() {
+      let rig = Rig::small(&digits(), 1 << 20);
+      // A (line 0), B (lines 0 to 2), C (line 3), D (lines 3 to 6), E (line 9).
+      let all = [
+        cursor(3),
+        span(8, 25),
+        cursor(38),
+        span(40, 70),
+        cursor(100),
+      ];
+      rig.set_sel(&all, 3);
+      let got = rig.sel_in(3, 4);
+      assert_eq!((got.count, got.main, got.main_in), (5, 3, Some(1)));
+      assert_eq!(got.sel_generation, rig.sel_gen());
+      assert_eq!(got.ranges.len(), 2);
+      assert_eq!(
+        (got.ranges[0].from, got.ranges[0].to),
+        (pos((3, 5)), pos((3, 5)))
+      );
+      let d = &got.ranges[1];
+      assert_eq!((d.from, d.to), (pos((3, 7)), pos((6, 4))));
+      assert!(!d.from_outside && d.to_outside, "ends at the window edge");
+      // A range that starts before the lines and ends inside them.
+      let got = rig.sel_in(1, 2);
+      assert_eq!((got.count, got.main_in), (5, None));
+      assert_eq!(got.ranges.len(), 1);
+      assert!(got.ranges[0].from_outside && !got.ranges[0].to_outside);
+      // A range that covers the lines from both sides.
+      let got = rig.sel_in(4, 5);
+      assert_eq!(got.ranges.len(), 1);
+      assert!(got.ranges[0].from_outside && got.ranges[0].to_outside);
+      assert_eq!(got.main_in, Some(0));
+      // A caret at the end of a line is in it; at the start of the next, not.
+      rig.set_sel(&[cursor(10), cursor(11)], 0);
+      let first = rig.sel_in(0, 0);
+      assert_eq!(first.ranges.len(), 1);
+      assert!(!first.ranges[0].from_outside && !first.ranges[0].to_outside);
+      let second = rig.sel_in(1, 1);
+      assert_eq!(second.ranges.len(), 1);
+      assert!(!second.ranges[0].from_outside && !second.ranges[0].to_outside);
+      // Lines no range touches.
+      rig.set_sel(&all, 3);
+      let got = rig.sel_in(7, 8);
+      assert_eq!((got.ranges.len(), got.count), (0, 5));
+      assert_eq!(got.main_in, None);
+      assert!(sel_in_core(&rig.state, ID, 5, 4, CHUNK, &mut |_| {}).is_err());
+    }
+    #[test]
+    fn writing_back_what_was_read_changes_neither_the_set_nor_the_main_index() {
+      let rig = Rig::small(&digits(), 1 << 20);
+      let sets: [(&[SelRange], usize, (u64, u64)); 4] = [
+        // Crossing the start, inside, crossing the end of lines 1 to 2.
+        (
+          &[span(5, 15), span(20, 30), span(31, 50), cursor(100)],
+          2,
+          (1, 2),
+        ),
+        // One range that covers the lines from both sides, and others around it.
+        (&[cursor(2), span(4, 60), cursor(90)], 1, (3, 4)),
+        (
+          &[span(5, 15), span(20, 30), span(31, 50), cursor(100)],
+          3,
+          (1, 2),
+        ),
+        // A filed set with flags, wholly in the lines.
+        (
+          &[
+            SelRange::range(9, 3, Some(1.5), Some(1), 1),
+            SelRange::undirectional_range(12, 14),
+            SelRange::cursor(16, -1, Some(0), None),
+            SelRange::range(20, 30, None, None, 1),
+            cursor(40),
+          ],
+          0,
+          (0, 2),
+        ),
+      ];
+      for (i, (ranges, main, lines)) in sets.iter().enumerate() {
+        rig.set_sel(ranges, *main);
+        let before = rig.sel();
+        assert_eq!(before.0.len(), ranges.len(), "set {i}");
+        let read = rig.sel_in(lines.0, lines.1);
+        assert!(!read.ranges.is_empty(), "set {i}");
+        let wrote = rig
+          .replace_sel(*lines, &read.ranges, read.main_in, read.sel_generation)
+          .unwrap();
+        assert_eq!(rig.sel(), before, "set {i}");
+        assert_eq!(
+          (wrote.count, wrote.main),
+          (read.count, read.main),
+          "set {i}"
+        );
+        assert_eq!(wrote.sel_generation, rig.sel_gen());
+        assert!(wrote.sel_generation > read.sel_generation);
+      }
+    }
+    #[test]
+    fn a_range_that_crossed_inside_a_replaced_text_comes_back_from_the_view_as_it_went() {
+      let held = |start: u64, extra: &[SelRange]| {
+        // A range inside the text a change replaces maps to ends that cross.
+        let rig = Rig::small("0123456789abcdefghij\n".repeat(3).as_bytes(), 1 << 20);
+        let mut ranges = vec![span(start, start + 2), cursor(start + 3)];
+        ranges.extend_from_slice(extra);
+        rig.set_sel(&ranges, 1);
+        {
+          let _held = rig.state.hold_start(ID, Some(sel((0, 5), (0, 3)))).unwrap();
+          apply_core(&rig.state, ID, vec![edit(2, 6, "xyz")], true).unwrap();
+        }
+        rig
+      };
+      let crossed = SelRange {
+        from: 5,
+        to: 2,
+        inverted: false,
+        assoc: -1,
+        bidi: None,
+        undirectional: false,
+        goal: None,
+      };
+      // One range in memory, and a set so big that it is a file.
+      let many: Vec<SelRange> = (0..8).map(|i| span(30 + i * 2, 31 + i * 2)).collect();
+      for (extra, filed) in [(Vec::new(), false), (many, true)] {
+        let rig = held(3, &extra);
+        let (set, main) = rig.sel();
+        assert_eq!(set[0], crossed, "crossed, as CodeMirror leaves it");
+        assert_eq!(set[1], cursor(5));
+        assert_eq!(main, 1);
+        assert_eq!(rig.with(|s| s.sel.is_inline()), !filed);
+        let before = rig.sel();
+        let read = rig.sel_in(0, 0);
+        assert_eq!(read.ranges[0].from, pos((0, 5)));
+        assert_eq!(read.ranges[0].to, pos((0, 2)));
+        assert!(!read.ranges[0].inverted);
+        let wrote = rig
+          .replace_sel((0, 0), &read.ranges, read.main_in, read.sel_generation)
+          .unwrap();
+        assert_eq!(rig.sel(), before, "filed {filed}: the set is as it was");
+        assert_eq!((wrote.count, wrote.main), (before.0.len() as u64, 1));
+        // The whole file, so that the ranges after the crossed one come back too.
+        let all = rig.whole_sel();
+        let wrote = rig
+          .replace_sel((0, 2), &all.ranges, all.main_in, all.sel_generation)
+          .unwrap();
+        assert_eq!(rig.sel(), before, "filed {filed}: all of it");
+        assert_eq!((wrote.count, wrote.main), (before.0.len() as u64, 1));
+      }
+    }
+    #[test]
+    fn ranges_the_view_reads_that_are_not_next_to_each_other_come_back_in_their_places() {
+      let crossed = SelRange {
+        from: 14,
+        to: 2,
+        inverted: false,
+        assoc: -1,
+        bidi: None,
+        undirectional: false,
+        goal: None,
+      };
+      let cases: [(&[SelRange], bool); 2] = [
+        (&[], false),
+        (
+          &[
+            span(40, 41),
+            span(44, 45),
+            span(48, 49),
+            span(52, 53),
+            span(56, 57),
+          ],
+          true,
+        ),
+      ];
+      for (extra, filed) in cases {
+        // A range inside a replaced text crosses over; one caret and one range are
+        // then written around it by the view.
+        let rig = Rig::small(&digits(), 1 << 20);
+        rig.set_sel(&[span(4, 6)], 0);
+        {
+          let _held = rig.state.hold_start(ID, Some(sel((0, 4), (0, 6)))).unwrap();
+          apply_core(&rig.state, ID, vec![edit(2, 14, "abcdefgh\nijk")], true).unwrap();
+        }
+        assert_eq!(rig.sel(), (vec![crossed], 0));
+        let first = rig.sel_in(0, 1);
+        let mut written = first.ranges.clone();
+        written.push(wire(rig.at(9), rig.at(9)));
+        written.push(wire(rig.at(15), rig.at(16)));
+        let main_in = first.main_in;
+        rig
+          .replace_sel((0, 1), &written, main_in, first.sel_generation)
+          .unwrap();
+        // The extra ranges come after, in the file, and make the set a file.
+        let ctx = rig.state.spill_ctx();
+        let (mut ranges, _) = rig.sel();
+        let written_span = SelRange {
+          assoc: 0,
+          ..span(15, 16)
+        };
+        assert_eq!(ranges, vec![crossed, cursor(9), written_span]);
+        ranges.extend_from_slice(extra);
+        rig.with(|s| {
+          let set = SelSet::from_ranges(s.sel.layout(), ctx.as_ref(), &ranges, 0).unwrap();
+          s.set_sel(set);
+        });
+        assert_eq!(rig.with(|s| s.sel.is_inline()), !filed);
+        let before = rig.sel();
+        // The touching ones are the first and the third, with the caret between.
+        let read = rig.sel_in(1, 1);
+        assert_eq!(read.ranges.len(), 2, "filed {filed}");
+        assert_eq!(read.main_in, Some(0));
+        let wrote = rig
+          .replace_sel((1, 1), &read.ranges, read.main_in, read.sel_generation)
+          .unwrap();
+        assert_eq!(
+          rig.sel(),
+          before,
+          "filed {filed}: the set and the main index"
+        );
+        assert_eq!((wrote.count, wrote.main), (before.0.len() as u64, 0));
+      }
+    }
+    #[test]
+    fn replacing_ranges_needs_a_main_range_and_a_current_generation() {
+      let rig = Rig::small(&digits(), 1 << 20);
+      let all = [
+        cursor(3),
+        span(8, 25),
+        cursor(38),
+        span(40, 70),
+        cursor(100),
+      ];
+      rig.set_sel(&all, 3);
+      let one = |at: u64| {
+        let p = rig.at(at);
+        wire(p, p)
+      };
+      let generation = rig.sel_gen();
+      // The main range is among the replaced and no other is named.
+      assert_eq!(
+        rig
+          .replace_sel((3, 4), &[one(35)], None, generation)
+          .unwrap_err(),
+        crate::sel_set::MAIN_REMOVED
+      );
+      assert_eq!(rig.sel(), (all.to_vec(), 3));
+      assert_eq!(rig.sel_gen(), generation, "nothing changed");
+      // Naming one makes it the main.
+      let done = rig
+        .replace_sel((3, 4), &[one(35), one(42)], Some(1), generation)
+        .unwrap();
+      assert_eq!((done.count, done.main), (5, 3));
+      assert_eq!(
+        rig.sel().0,
+        vec![cursor(3), span(8, 25), cursor(35), cursor(42), cursor(100)]
+      );
+      // The main range elsewhere stays the main one.
+      let generation = rig.sel_gen();
+      let done = rig
+        .replace_sel((0, 0), &[one(5)], None, generation)
+        .unwrap();
+      assert_eq!((done.count, done.main), (4, 2));
+      assert_eq!(
+        rig.sel().0,
+        vec![cursor(5), cursor(35), cursor(42), cursor(100)]
+      );
+      // A range that overlaps another merges into it.
+      let generation = rig.sel_gen();
+      let done = rig
+        .replace_sel(
+          (3, 3),
+          &[wire(rig.at(33), rig.at(37)), wire(rig.at(36), rig.at(41))],
+          Some(1),
+          generation,
+        )
+        .unwrap();
+      assert_eq!((done.count, done.main), (3, 1));
+      assert_eq!(rig.sel().0[1], span(33, 41));
+      // A generation that is not the session's.
+      let stale = rig.sel_gen() - 1;
+      let before = rig.sel();
+      assert_eq!(
+        rig
+          .replace_sel((0, 0), &[one(5)], Some(0), stale)
+          .unwrap_err(),
+        SEL_CHANGED
+      );
+      assert_eq!(rig.sel(), before);
+      // A range that lies outside the lines.
+      let now = rig.sel_gen();
+      assert!(rig.replace_sel((0, 0), &[one(50)], Some(0), now).is_err());
+      assert_eq!(rig.sel(), before);
+    }
+    #[test]
+    fn making_one_range_the_whole_selection_replaces_the_set_and_its_file() {
+      let flags = |anchor, head| WireRange {
+        assoc: 1,
+        bidi: Some(2),
+        undirectional: true,
+        goal: Some(12.5),
+        ..wire(anchor, head)
+      };
+      // A set in memory.
+      let rig = Rig::small(&digits(), 1 << 20);
+      rig.set_sel(&[cursor(3), cursor(5)], 1);
+      let before = rig.sel_gen();
+      let done = sel_set_one_core(&rig.state, ID, &flags(pos((2, 4)), pos((1, 1))), CHUNK).unwrap();
+      assert_eq!((done.count, done.main), (1, 0));
+      assert!(rig.sel_gen() > before);
+      assert_eq!(done.sel_generation, rig.sel_gen());
+      let want = SelRange {
+        from: 12,
+        to: 26,
+        inverted: true,
+        assoc: 1,
+        bidi: Some(2),
+        undirectional: true,
+        goal: Some(12.5),
+      };
+      assert_eq!(rig.sel(), (vec![want], 0));
+      // A filed set that nothing in the journal holds: its file goes.
+      let many: Vec<SelRange> = (0..8).map(|i| cursor(i * 4)).collect();
+      rig.set_sel(&many, 2);
+      assert_eq!(rig.spill_files(), 1);
+      let before = rig.sel_gen();
+      sel_set_one_core(&rig.state, ID, &flags(pos((0, 1)), pos((0, 3))), CHUNK).unwrap();
+      assert!(rig.sel_gen() > before);
+      assert_eq!(rig.spill_files(), 0, "the old set's file is removed");
+      let want = SelRange {
+        from: 1,
+        to: 3,
+        inverted: false,
+        ..want
+      };
+      assert_eq!(rig.sel(), (vec![want], 0));
+      // A filed set that a step holds: its file stays.
+      rig.set_sel(&many, 2);
+      {
+        let _held = rig.state.hold_start(ID, Some(sel((0, 0), (0, 0)))).unwrap();
+        apply_core(&rig.state, ID, vec![edit(0, 0, "")], true).unwrap();
+        apply_core(&rig.state, ID, vec![edit(0, 0, "x")], true).unwrap();
+      }
+      assert_eq!(rig.sel().0.len(), 8);
+      let files = rig.spill_files();
+      assert!(files >= 2, "{files}");
+      sel_set_one_core(&rig.state, ID, &flags(pos((0, 1)), pos((0, 3))), CHUNK).unwrap();
+      assert_eq!(rig.spill_files(), files - 1, "kept while a step holds it");
+      close_core(&rig.state, ID);
+      assert_eq!(rig.spill_files(), 0, "gone with the session");
+    }
+
+    fn sel(a: (u64, u64), h: (u64, u64)) -> StepSel {
+      StepSel {
+        anchor: pos(a),
+        head: pos(h),
+        undirectional: false,
+      }
+    }
+    fn edit(start: u64, end: u64, text: &str) -> Edit {
+      Edit {
+        start,
+        end,
+        text: text.to_string(),
+        keep_start: false,
+        cascade: false,
+      }
+    }
+    /// Where CodeMirror's `mapPos` puts `pos` through the replaces `(from, to,
+    /// inserted length)`, ascending and apart, written out for itself.
+    fn ref_map(pos: u64, assoc: i8, edits: &[(u64, u64, u64)]) -> u64 {
+      let mut shift = 0i64;
+      for &(from, to, ins) in edits {
+        if pos < from {
+          break;
+        }
+        if to > pos || (to == pos && from == to && assoc < 0) {
+          let kept = if pos == from || assoc < 0 {
+            0
+          } else {
+            ins as i64
+          };
+          return (from as i64 + shift + kept) as u64;
+        }
+        shift += ins as i64 - (to - from) as i64;
+      }
+      (pos as i64 + shift) as u64
+    }
+    /// What `EditorSelection.map(change, -1)` makes of `ranges`.
+    fn expected(
+      rig: &Rig,
+      ranges: &[SelRange],
+      main: usize,
+      edits: &[(u64, u64, u64)],
+    ) -> (Vec<SelRange>, u64) {
+      let mapped: Vec<SelRange> = ranges
+        .iter()
+        .map(|r| r.map(-1, &mut |p, a| Ok(ref_map(p, a, edits))).unwrap())
+        .collect();
+      let ctx = rig.state.spill_ctx();
+      let mut set = SelSet::from_ranges(SMALL, ctx.as_ref(), &mapped, main).unwrap();
+      (set.ranges(), set.main())
+    }
+    /// Sets of one range and of many, for the commands to map.
+    fn sets() -> Vec<(Vec<SelRange>, usize)> {
+      vec![
+        (vec![span(1, 4)], 0),
+        (vec![cursor(3)], 0),
+        (
+          vec![
+            cursor(0),
+            span(1, 3),
+            cursor(5),
+            span(8, 14),
+            cursor(15),
+            span(18, 20),
+          ],
+          3,
+        ),
+      ]
+    }
+
+    #[test]
+    fn every_command_that_changes_the_text_maps_the_selection_as_codemirror_does() {
+      let text = b"  abc\nde\nfg\nhijk\nlmn\nopq\n";
+      let before = sel((0, 0), (0, 0));
+      type Command = Box<dyn Fn(&Rig)>;
+      type Case<'a> = (&'a str, &'a [u8], Command, Vec<(u64, u64, u64)>);
+      let commands: Vec<Case> = vec![
+        (
+          "apply",
+          text,
+          Box::new(|rig| {
+            apply_core(
+              &rig.state,
+              ID,
+              vec![edit(3, 3, "x"), edit(14, 16, "")],
+              true,
+            )
+            .unwrap();
+          }),
+          vec![(3, 3, 1), (14, 16, 0)],
+        ),
+        (
+          "replace range",
+          text,
+          Box::new(|rig| {
+            rig.range((0, 3), (0, 4), "yy", "\n");
+          }),
+          vec![(3, 4, 2)],
+        ),
+        (
+          "enter",
+          text,
+          Box::new(|rig| {
+            rig.enter((0, 3), (0, 3), "\n");
+          }),
+          vec![(3, 3, 3)],
+        ),
+        (
+          "indent",
+          text,
+          Box::new(|rig| {
+            rig.indent((0, 0), (1, 1), false, "\n", (0, 100));
+          }),
+          vec![(0, 0, 2), (6, 6, 2)],
+        ),
+        (
+          "outdent",
+          text,
+          Box::new(|rig| {
+            rig.indent((0, 0), (1, 1), true, "\n", (0, 100));
+          }),
+          vec![(0, 2, 0)],
+        ),
+        (
+          "re-indent",
+          text,
+          Box::new(|rig| {
+            rig.reindent((0, 3), (0, 3), CHUNK);
+          }),
+          vec![(0, 2, 0)],
+        ),
+        (
+          "paste",
+          text,
+          Box::new(|rig| {
+            try_paste(rig, (0, 3), (0, 3), b"pasted", false, "\n").unwrap();
+          }),
+          vec![(3, 3, 6)],
+        ),
+        (
+          "replace all",
+          b"ab ab ab\nab\nab ab\nab\nxyz\n",
+          Box::new(|rig| {
+            let tmp = rig.dir.path().join("lists");
+            replace_all_tracked_core(
+              &rig.state,
+              &tmp,
+              ID,
+              "ab",
+              true,
+              "XYZ",
+              "\n",
+              CHUNK,
+              INTERVAL,
+              &mut |_| {},
+              None,
+            )
+            .unwrap();
+          }),
+          vec![
+            (0, 2, 3),
+            (3, 5, 3),
+            (6, 8, 3),
+            (9, 11, 3),
+            (12, 14, 3),
+            (15, 17, 3),
+            (18, 20, 3),
+          ],
+        ),
+      ];
+      for (name, content, run, edits) in &commands {
+        for (ranges, main) in sets() {
+          let rig = Rig::small(content, 1 << 20);
+          rig.set_sel(&ranges, main);
+          let want = expected(&rig, &ranges, main, edits);
+          let generation = rig.sel_gen();
+          {
+            let _held = rig.state.hold_start(ID, Some(before.clone())).unwrap();
+            run(&rig);
+          }
+          assert!(rig.sel_gen() > generation, "{name}");
+          assert_eq!(rig.sel(), want, "{name}: {} range(s)", ranges.len());
+          // The answer the view reads is the same set.
+          let read = rig.whole_sel();
+          assert_eq!(read.count, want.0.len() as u64, "{name}");
+          assert_eq!(read.main, want.1, "{name}");
+        }
+      }
+    }
+    #[test]
+    fn an_undo_or_redo_of_a_step_without_a_start_maps_the_selection_by_its_change() {
+      // A replace-all with no start: the change list maps the set both ways.
+      let rig = Rig::small(b"ab ab ab\nab\nxyz\n", 1 << 20);
+      let tmp = rig.dir.path().join("lists");
+      replace_all_tracked_core(
+        &rig.state,
+        &tmp,
+        ID,
+        "ab",
+        true,
+        "XYZ",
+        "\n",
+        CHUNK,
+        INTERVAL,
+        &mut |_| {},
+        None,
+      )
+      .unwrap();
+      let ranges = [
+        cursor(1),
+        span(4, 9),
+        cursor(13),
+        span(14, 16),
+        cursor(18),
+        cursor(20),
+      ];
+      rig.set_sel(&ranges, 1);
+      history_core(&rig.state, ID, false, None, CHUNK, INTERVAL, &mut |_| {}).unwrap();
+      assert_eq!(rig.whole(), b"ab ab ab\nab\nxyz\n");
+      // After the replace the text holds `XYZ` where `ab` was: undo maps back.
+      let back = [(0u64, 3u64, 2u64), (4, 7, 2), (8, 11, 2), (12, 15, 2)];
+      let want = expected(&rig, &ranges, 1, &back);
+      assert_eq!(rig.sel(), want);
+      history_core(&rig.state, ID, true, None, CHUNK, INTERVAL, &mut |_| {}).unwrap();
+      assert_eq!(rig.whole(), b"XYZ XYZ XYZ\nXYZ\nxyz\n");
+      let ahead = [(0u64, 2u64, 3u64), (3, 5, 3), (6, 8, 3), (9, 11, 3)];
+      let again = expected(&rig, &want.0, want.1 as usize, &ahead);
+      assert_eq!(rig.sel(), again);
+      // A typed step with no start has no change to map: one caret at 0.
+      let rig = Rig::small(b"abc def", 1 << 20);
+      apply_core(&rig.state, ID, vec![edit(1, 1, "x")], true).unwrap();
+      rig.set_sel(&[cursor(3)], 0);
+      history_core(&rig.state, ID, false, None, CHUNK, INTERVAL, &mut |_| {}).unwrap();
+      rig.assert_one_caret("undo of a step with no change");
+      rig.set_sel(&[cursor(3)], 0);
+      history_core(&rig.state, ID, true, None, CHUNK, INTERVAL, &mut |_| {}).unwrap();
+      rig.assert_one_caret("redo of a step with no change");
+    }
+    /// The reads a hook sees, each with whether the session's lock was free.
+    fn probe(rig: &Rig, free: &std::cell::RefCell<Vec<bool>>) {
+      free
+        .borrow_mut()
+        .push(rig.state.sessions.try_lock().is_ok());
+    }
+    fn many(n: u64) -> Vec<SelRange> {
+      (0..n).map(|i| span(i * 2, i * 2 + 1)).collect()
+    }
+    #[test]
+    fn a_set_past_the_inline_limit_is_mapped_and_located_with_the_lock_released() {
+      let text = "abcdefgh\n".repeat(10);
+      let run = |ranges: &[SelRange]| {
+        let rig = Rig::small(text.as_bytes(), 1 << 20);
+        rig.set_sel(ranges, 0);
+        let free = std::cell::RefCell::new(Vec::new());
+        {
+          let _held = rig.state.hold_start(ID, Some(sel((0, 0), (0, 0)))).unwrap();
+          replace_range_core(
+            &rig.state,
+            ID,
+            &pos((0, 0)),
+            &pos((0, 1)),
+            "xx",
+            "\n",
+            true,
+            CHUNK,
+            INTERVAL,
+            &mut |_| probe(&rig, &free),
+          )
+          .unwrap();
+        }
+        (rig, free.into_inner())
+      };
+      let (_, small) = run(&[cursor(3)]);
+      let (rig, big) = run(&many(12));
+      assert!(small.iter().all(|f| *f));
+      assert!(big.iter().all(|f| *f), "the lock is free at every read");
+      // 12 ranges in blocks of 3: four blocks more than a caret reads.
+      assert!(
+        big.len() >= small.len() + 4,
+        "{} {}",
+        big.len(),
+        small.len()
+      );
+      assert_eq!(rig.sel().0.len(), 12);
+      // The same for locating the lines of a view.
+      let free = std::cell::RefCell::new(Vec::new());
+      sel_in_core(&rig.state, ID, 0, 3, CHUNK, &mut |_| probe(&rig, &free)).unwrap();
+      let free = free.into_inner();
+      assert!(free.len() >= 3, "{}", free.len());
+      assert!(free.iter().all(|f| *f));
+    }
+    /// The change file a step holds, when it is on disk.
+    fn change_file(rig: &Rig) -> Option<std::path::PathBuf> {
+      rig.with(|s| {
+        s.undo_stack
+          .last()
+          .and_then(|st| st.change.as_ref()?.file_path())
+      })
+    }
+    fn truncate(path: &Path) {
+      let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+      file.set_len(0).unwrap();
+    }
+    #[test]
+    fn a_set_in_memory_is_mapped_through_a_change_on_disk_and_loses_the_pass_to_a_failure() {
+      let lines = 60u64;
+      let content = "ab\n".repeat(lines as usize);
+      let ranges = [span(1, 50), cursor(100)];
+      let edits: Vec<(u64, u64, u64)> = (0..lines).map(|k| (3 * k, 3 * k, 2)).collect();
+      let indent = |rig: &Rig, between: &mut dyn FnMut(usize)| {
+        let _held = rig.state.hold_start(ID, Some(sel((0, 0), (0, 0)))).unwrap();
+        rig
+          .try_indent((0, 1), (lines - 1, 1), false, "\n", (0, 100), between)
+          .unwrap();
+      };
+      // The pass maps the inline set through the file.
+      let rig = Rig::small(content.as_bytes(), 64);
+      rig.set_sel(&ranges, 0);
+      let want = expected(&rig, &ranges, 0, &edits);
+      indent(&rig, &mut |_| {});
+      assert!(change_file(&rig).is_some(), "the change went to a file");
+      assert_eq!(rig.sel(), want);
+      // A read failure while it maps: the command's result stands, one caret.
+      let rig = Rig::small(content.as_bytes(), 64);
+      rig.set_sel(&ranges, 0);
+      let mut cut = false;
+      indent(&rig, &mut |_| {
+        if !cut {
+          if let Some(path) = change_file(&rig) {
+            truncate(&path);
+            cut = true;
+          }
+        }
+      });
+      assert!(cut, "the pass read the change file");
+      assert_eq!(rig.whole().len(), content.len() + 2 * lines as usize);
+      rig.assert_one_caret("a failed read");
+    }
+    #[test]
+    fn a_set_in_memory_is_mapped_through_a_replace_all_and_loses_the_pass_to_a_failure() {
+      let content = "ab ab ab\nab\nab ab\nab\nxyz\n";
+      let ranges = [span(1, 4), cursor(15)];
+      let edits: Vec<(u64, u64, u64)> = [0u64, 3, 6, 9, 12, 15, 18]
+        .iter()
+        .map(|&at| (at, at + 2, 3))
+        .collect();
+      let replace = |rig: &Rig, between: &mut dyn FnMut(usize)| {
+        let _held = rig.state.hold_start(ID, Some(sel((0, 0), (0, 0)))).unwrap();
+        let tmp = rig.dir.path().join("lists");
+        replace_all_tracked_core(
+          &rig.state, &tmp, ID, "ab", true, "XYZ", "\n", CHUNK, INTERVAL, between, None,
+        )
+        .unwrap();
+      };
+      let rig = Rig::small(content.as_bytes(), 1 << 20);
+      rig.set_sel(&ranges, 1);
+      let want = expected(&rig, &ranges, 1, &edits);
+      replace(&rig, &mut |_| {});
+      assert_eq!(rig.sel(), want);
+      let rig = Rig::small(content.as_bytes(), 1 << 20);
+      rig.set_sel(&ranges, 1);
+      let mut cut = false;
+      replace(&rig, &mut |_| {
+        if !cut {
+          let list = rig.with(|s| match s.undo_stack.last().map(|st| &st.entry) {
+            Some(JournalEntry::Replace(entry)) => Some(entry.list.path().to_path_buf()),
+            _ => None,
+          });
+          if let Some(path) = list {
+            truncate(&path);
+            cut = true;
+          }
+        }
+      });
+      assert!(cut, "the pass read the change list");
+      assert_eq!(rig.with(|s| s.table.len()), content.len() as u64 + 7);
+      rig.with(|s| assert_eq!((s.sel_generation > 0, s.busy), (true, false)));
+      assert_eq!(rig.sel(), (vec![cursor(0)], 0), "a failed read of a list");
+    }
+    #[test]
+    fn a_change_that_was_not_built_leaves_one_caret_and_the_command_its_result() {
+      let rig = Rig::small(b"abc def", 1 << 20);
+      rig.set_sel(&[span(1, 5), cursor(6)], 1);
+      // No selection before the command: the step keeps no change.
+      let stats = apply_core(&rig.state, ID, vec![edit(2, 2, "xyz")], true).unwrap();
+      assert_eq!(stats.total_bytes, 10);
+      assert_eq!(rig.whole(), b"abxyzc def");
+      rig.assert_one_caret("an apply with no start");
+      rig.set_sel(&[span(1, 5), cursor(6)], 1);
+      rig.range((0, 0), (0, 1), "q", "\n");
+      assert_eq!(rig.whole(), b"qbxyzc def");
+      rig.assert_one_caret("a range with no start");
+    }
+    #[test]
+    fn a_command_that_fails_after_changing_the_text_leaves_one_caret() {
+      let content = "ab ab ab\nab\nxyz\n";
+      for through in ["undo_core", "history_core"] {
+        let rig = Rig::small(content.as_bytes(), 1 << 20);
+        {
+          let _held = rig.state.hold_start(ID, Some(sel((0, 0), (0, 0)))).unwrap();
+          let tmp = rig.dir.path().join("lists");
+          replace_all_tracked_core(
+            &rig.state,
+            &tmp,
+            ID,
+            "ab",
+            true,
+            "XYZ",
+            "\n",
+            CHUNK,
+            INTERVAL,
+            &mut |_| {},
+            None,
+          )
+          .unwrap();
+        }
+        rig.set_sel(&[cursor(1), span(4, 9)], 1);
+        arm_failure_after_take_back();
+        let undone = if through == "undo_core" {
+          // The same step through the path of a step with no start.
+          rig.with(|s| s.undo_stack.last_mut().unwrap().sel_start = None);
+          undo_core(&rig.state, ID)
+        } else {
+          history_core(&rig.state, ID, false, None, CHUNK, INTERVAL, &mut |_| {})
+        };
+        assert!(undone.is_err(), "{through}");
+        assert_eq!(
+          rig.whole(),
+          content.as_bytes(),
+          "{through}: the text was put back"
+        );
+        rig.assert_one_caret(through);
+      }
+    }
+    #[test]
+    fn an_undo_or_a_redo_that_fails_before_writing_the_text_leaves_the_selection_as_it_was() {
+      // A step whose first inverse edit reaches past the text: the read of what it
+      // removes fails before the table is touched.
+      let corrupt = |rig: &Rig, redo: bool| {
+        rig.with(|s| {
+          let stack = if redo {
+            &mut s.redo_stack
+          } else {
+            &mut s.undo_stack
+          };
+          match &mut stack.last_mut().unwrap().entry {
+            JournalEntry::Edits(group) => group.last_mut().unwrap().end = 1 << 40,
+            JournalEntry::Replace(_) | JournalEntry::Run(_) => panic!("a typing step"),
+          }
+        });
+      };
+      for through in ["session", "history"] {
+        for redo in [false, true] {
+          let rig = Rig::small(b"abc def ghi", 1 << 20);
+          {
+            let _held = rig.state.hold_start(ID, Some(sel((0, 0), (0, 0)))).unwrap();
+            apply_core(&rig.state, ID, vec![edit(3, 3, "XYZ")], true).unwrap();
+          }
+          if redo {
+            history_core(&rig.state, ID, false, None, CHUNK, INTERVAL, &mut |_| {}).unwrap();
+          }
+          rig.set_sel(&[span(1, 2), cursor(6), span(8, 9)], 1);
+          corrupt(&rig, redo);
+          let (set, generation) = (rig.sel(), rig.sel_gen());
+          let (undo_len, redo_len) = rig.with(|s| (s.undo_stack.len(), s.redo_stack.len()));
+          let text = rig.whole();
+          let result = if through == "session" {
+            rig.with(|s| {
+              if redo {
+                s.redo(None).map(|_| ())
+              } else {
+                s.undo(None).map(|_| ())
+              }
+            })
+          } else {
+            history_core(&rig.state, ID, redo, None, CHUNK, INTERVAL, &mut |_| {}).map(|_| ())
+          };
+          let what = format!("{through} redo {redo}");
+          assert!(result.is_err(), "{what}");
+          assert_eq!(rig.sel(), set, "{what}: the selection is as it was");
+          assert_eq!(rig.sel_gen(), generation, "{what}: and was not written");
+          assert_eq!(rig.whole(), text, "{what}");
+          assert_eq!(
+            rig.with(|s| (s.undo_stack.len(), s.redo_stack.len())),
+            (undo_len, redo_len),
+            "{what}"
+          );
+        }
+      }
+    }
+    #[test]
+    fn an_undo_or_a_redo_of_a_replace_all_that_fails_before_the_layer_leaves_the_selection_as_it_was(
+    ) {
+      for through in ["session", "history"] {
+        for redo in [false, true] {
+          let rig = Rig::small(b"ab ab ab\nab\nxyz\n", 1 << 20);
+          {
+            let _held = rig.state.hold_start(ID, Some(sel((0, 0), (0, 0)))).unwrap();
+            let tmp = rig.dir.path().join("lists");
+            replace_all_tracked_core(
+              &rig.state,
+              &tmp,
+              ID,
+              "ab",
+              true,
+              "XYZ",
+              "\n",
+              CHUNK,
+              INTERVAL,
+              &mut |_| {},
+              None,
+            )
+            .unwrap();
+          }
+          if redo {
+            history_core(&rig.state, ID, false, None, CHUNK, INTERVAL, &mut |_| {}).unwrap();
+          }
+          rig.set_sel(&[span(1, 2), cursor(6), span(8, 9)], 1);
+          let (set, generation) = (rig.sel(), rig.sel_gen());
+          let text = rig.whole();
+          FAIL_BEFORE_LAYER.with(|f| f.set(true));
+          let result = if through == "session" {
+            rig.with(|s| {
+              if redo {
+                s.redo(None).map(|_| ())
+              } else {
+                s.undo(None).map(|_| ())
+              }
+            })
+          } else {
+            history_core(&rig.state, ID, redo, None, CHUNK, INTERVAL, &mut |_| {}).map(|_| ())
+          };
+          FAIL_BEFORE_LAYER.with(|f| f.set(false));
+          let what = format!("{through} redo {redo}");
+          assert!(result.is_err(), "{what}");
+          assert_eq!(rig.sel(), set, "{what}: the selection is as it was");
+          assert_eq!(rig.sel_gen(), generation, "{what}: and was not written");
+          assert_eq!(rig.whole(), text, "{what}: the text was not touched");
+        }
+      }
+    }
+    #[test]
+    fn a_mapping_that_goes_stale_or_fails_after_the_text_change_leaves_one_caret() {
+      let text = "abcdefgh\n".repeat(10);
+      let start = sel((0, 0), (0, 0));
+      let command = |rig: &Rig, between: &mut dyn FnMut(usize)| {
+        let _held = rig.state.hold_start(ID, Some(start.clone())).unwrap();
+        replace_range_core(
+          &rig.state,
+          ID,
+          &pos((0, 0)),
+          &pos((0, 1)),
+          "xx",
+          "\n",
+          true,
+          CHUNK,
+          INTERVAL,
+          between,
+        )
+        .unwrap()
+      };
+      let fresh = || {
+        let rig = Rig::small(text.as_bytes(), 1 << 20);
+        rig.set_sel(&many(12), 4);
+        rig
+      };
+      let rig = fresh();
+      command(&rig, &mut |_| {});
+      let want = expected(&rig, &many(12), 4, &[(0, 1, 2)]);
+      assert_eq!(rig.sel(), want, "the mapping installs");
+      // The selection moved while it was mapped: at the first and at a later read.
+      for offset in [0, 2] {
+        let rig = fresh();
+        let mut first: Option<usize> = None;
+        let result = command(&rig, &mut |n| {
+          if first.is_none() && rig.with(|s| s.undo_stack.len()) == 1 {
+            first = Some(n);
+          }
+          if first.is_some_and(|f| n == f + offset) {
+            rig.with(|s| s.sel_generation += 1);
+          }
+        });
+        assert!(first.is_some());
+        assert_eq!(rig.whole()[..2], *b"xx");
+        assert!(result.generation > 0);
+        rig.assert_one_caret("a moved selection");
+      }
+      // A read of the set that fails.
+      let rig = fresh();
+      let file = rig.with(|s| s.sel.file_path()).unwrap();
+      fs::remove_file(file).unwrap();
+      let result = command(&rig, &mut |_| {});
+      assert!(result.total_bytes > 0);
+      rig.assert_one_caret("a failed read of the set");
+      // A write of the result that fails.
+      let rig = fresh();
+      stats::fail_create_at(1);
+      command(&rig, &mut |_| {});
+      stats::fail_create_at(0);
+      assert_eq!(rig.whole()[..2], *b"xx");
+      rig.assert_one_caret("a failed write of the result");
+      // A mapping left for a content that has moved on is not installed either.
+      let rig = fresh();
+      rig.with(|s| {
+        let taken = s.take_sel();
+        let change = ChangeMap::of_edits(&[(0, 1, 2)], 90, None).unwrap();
+        s.remap = Some(Remap {
+          set: taken,
+          how: How::Change(change, false),
+          generation: s.generation + 1,
+          sel_generation: s.sel_generation,
+        });
+      });
+      finish_sel(&rig.state, ID, &mut || {});
+      rig.assert_one_caret("a content that moved");
+      let rig = fresh();
+      rig.with(|s| {
+        let taken = s.take_sel();
+        let change = ChangeMap::of_edits(&[(0, 1, 2)], 90, None).unwrap();
+        s.remap = Some(Remap {
+          set: taken,
+          how: How::Change(change, false),
+          generation: s.generation,
+          sel_generation: s.sel_generation,
+        });
+      });
+      finish_sel(&rig.state, ID, &mut || {});
+      assert_eq!(rig.sel().0.len(), 12, "when nothing moved it installs");
+    }
+    /// A session whose newest step has a start set and an after set of `n` ranges
+    /// each, and the text before the step.
+    fn stepped(n: u64) -> Rig {
+      let rig = Rig::small("0123456789\n".repeat(30).as_bytes(), 1 << 20);
+      rig.set_sel(&many(n), 3.min(n as usize - 1));
+      {
+        let at = rig.at(6);
+        let main = StepSel {
+          anchor: at,
+          head: rig.at(7),
+          undirectional: false,
+        };
+        let _held = rig.state.hold_start(ID, Some(main)).unwrap();
+        apply_core(&rig.state, ID, vec![edit(100, 100, "x")], true).unwrap();
+      }
+      let later: Vec<SelRange> = (0..n).map(|i| span(40 + i * 2, 41 + i * 2)).collect();
+      rig.set_sel(&later, 0);
+      note_selection_core(&rig.state, ID, sel((3, 7), (3, 8))).unwrap();
+      rig
+    }
+    fn undo_once(rig: &Rig, redo: bool, between: &mut dyn FnMut(usize)) -> UndoResult {
+      history_mapped_core(&rig.state, ID, redo, CHUNK, INTERVAL, between).unwrap()
+    }
+    fn records(rig: &Rig, redo: bool) -> (bool, bool) {
+      rig.with(|s| {
+        let top = if redo {
+          s.redo_stack.last()
+        } else {
+          s.undo_stack.last()
+        }
+        .unwrap();
+        (top.sel_start.is_some(), top.sel_after.is_some())
+      })
+    }
+    #[test]
+    fn an_undo_and_a_redo_install_the_sets_the_step_recorded() {
+      for n in [1u64, 2, 9] {
+        let rig = stepped(n);
+        let text = "0123456789\n".repeat(30);
+        let undone = undo_once(&rig, false, &mut |_| {});
+        let want_main = sel((0, 6), (0, 7));
+        // The start set is the session's set before the step, with its main range
+        // as the editor gave it.
+        let main = 3.min(n as usize - 1);
+        let mut start = many(n);
+        start[main] = span(6, 7);
+        assert_eq!(rig.sel(), (start, main as u64), "n {n}");
+        assert_eq!(undone.restored, Some(want_main.clone()), "n {n}");
+        assert_eq!(rig.whole(), text.as_bytes());
+        assert!(rig.sel_gen() > 0);
+        // The redo installs what was held after the step, with its main range as
+        // the editor gave it.
+        let redone = undo_once(&rig, true, &mut |_| {});
+        let later: Vec<SelRange> = (0..n).map(|i| span(40 + i * 2, 41 + i * 2)).collect();
+        assert_eq!(rig.sel(), (later.clone(), 0), "n {n}");
+        assert_eq!(redone.restored, Some(sel((3, 7), (3, 8))), "n {n}");
+        // Undo again: the start rebuilt by mapping the after set back through the step.
+        let again = undo_once(&rig, false, &mut |_| {});
+        assert_eq!(again.restored, Some(sel((3, 7), (3, 8))), "n {n}");
+        assert_eq!(rig.sel(), (later, 0), "n {n}");
+      }
+    }
+    #[test]
+    fn a_failed_or_stale_install_after_an_undo_or_a_redo_leaves_one_caret_and_no_records() {
+      for n in [1u64, 9] {
+        for redo in [false, true] {
+          // How many reads the undo or redo makes.
+          let reads = {
+            let rig = stepped(n);
+            if redo {
+              undo_once(&rig, false, &mut |_| {});
+            }
+            let mut count = 0;
+            undo_once(&rig, redo, &mut |_| count += 1);
+            count
+          };
+          assert!(reads > 0, "n {n}");
+          let setup = || {
+            let rig = stepped(n);
+            if redo {
+              undo_once(&rig, false, &mut |_| {});
+            }
+            rig
+          };
+          let text = |rig: &Rig| rig.whole() == "0123456789\n".repeat(30).into_bytes();
+          let done = |rig: &Rig, result: &UndoResult, what: &str| {
+            assert!(result.restored.is_none(), "{what}: n {n} redo {redo}");
+            assert_eq!(text(rig), !redo, "{what}: the text change stands");
+            rig.assert_one_caret(what);
+            // The step it moved records no selection, so a later undo or redo of it
+            // takes the tracked path.
+            assert_eq!(records(rig, !redo), (false, false), "{what}");
+            let tracked = history_core(
+              &rig.state,
+              ID,
+              !redo,
+              Some(&[pos((0, 1)), pos((0, 2))]),
+              CHUNK,
+              INTERVAL,
+              &mut |_| {},
+            )
+            .unwrap();
+            assert!(
+              tracked.restored.is_none() && tracked.tracked.is_some(),
+              "{what}"
+            );
+          };
+          // The install is stale: the selection moved at the last read.
+          let rig = setup();
+          let result = undo_once(&rig, redo, &mut |k| {
+            if k == reads - 1 {
+              rig.with(|s| s.sel_generation += 1);
+            }
+          });
+          done(&rig, &result, "stale");
+          // A read of the step's start fails.
+          let rig = setup();
+          if n > 1 {
+            let top = rig.with(|s| {
+              let stack = if redo { &s.redo_stack } else { &s.undo_stack };
+              stack
+                .last()
+                .unwrap()
+                .sel_start
+                .as_ref()
+                .unwrap()
+                .set
+                .file_path()
+            });
+            fs::remove_file(top.expect("a set past the inline limit is a file")).unwrap();
+            let result = undo_once(&rig, redo, &mut |_| {});
+            done(&rig, &result, "a failed read");
+          } else {
+            // A locate that fails: the content moved on under the pass.
+            let result = undo_once(&rig, redo, &mut |k| {
+              if k == 0 {
+                rig.with(|s| s.generation += 1);
+              }
+            });
+            done(&rig, &result, "a failed locate");
+          }
+          // A write of a set that fails.
+          if n > 1 {
+            let rig = setup();
+            stats::fail_create_at(1);
+            let result = undo_once(&rig, redo, &mut |_| {});
+            stats::fail_create_at(0);
+            done(&rig, &result, "a failed write");
+          }
+        }
+      }
+    }
+    // --- recorded: what CodeMirror's history does with several ranges ----------
+
+    #[derive(serde::Deserialize, Clone, PartialEq, Debug)]
+    struct MPair {
+      anchor: u64,
+      head: u64,
+    }
+    #[derive(serde::Deserialize, Clone, PartialEq, Debug)]
+    struct MSet {
+      ranges: Vec<MPair>,
+      main: u64,
+    }
+    #[derive(serde::Deserialize)]
+    struct MChange {
+      from: u64,
+      to: u64,
+      insert: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct MRow {
+      kind: String,
+      changes: Vec<MChange>,
+      new_group: bool,
+      joined: bool,
+      sel_before: MSet,
+      sel_after: MSet,
+      lines: Vec<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct MCase {
+      name: String,
+      input: String,
+      start: MSet,
+      rows: Vec<MRow>,
+    }
+    fn multi_cases() -> Vec<MCase> {
+      serde_json::from_str(include_str!(
+        "../../src/lib/util/__fixtures__/cm-history-multi.json"
+      ))
+      .unwrap()
+    }
+    impl Rig {
+      /// Make `set` the session's selection, as the view does it.
+      fn put_set(&self, set: &MSet) {
+        let last = self.with(|s| s.table.line_count()) - 1;
+        let ranges: Vec<WireRange> = set
+          .ranges
+          .iter()
+          .map(|r| wire(self.at(r.anchor), self.at(r.head)))
+          .collect();
+        self
+          .replace_sel((0, last), &ranges, Some(set.main), self.sel_gen())
+          .unwrap();
+      }
+      fn main_of(&self, set: &MSet) -> StepSel {
+        let main = &set.ranges[set.main as usize];
+        StepSel {
+          anchor: self.at(main.anchor),
+          head: self.at(main.head),
+          undirectional: false,
+        }
+      }
+      /// The session's selection as recorded sets are written.
+      fn set_now(&self) -> MSet {
+        let (ranges, main) = self.sel();
+        MSet {
+          ranges: ranges
+            .iter()
+            .map(|r| MPair {
+              anchor: r.anchor(),
+              head: r.head(),
+            })
+            .collect(),
+          main,
+        }
+      }
+    }
+    fn run_multi(case: &MCase, layout: Layout, min: u64, chunk: usize) {
+      let what = format!("{} {layout:?} min {min} chunk {chunk}", case.name);
+      let rig = Rig::new(case.input.as_bytes(), min);
+      rig.with(|s| s.sel = SelSet::caret(layout));
+      let mut cur = case.start.clone();
+      rig.put_set(&cur);
+      assert_eq!(rig.set_now(), cur, "{what}: the start");
+      let mut armed = false;
+      for (i, row) in case.rows.iter().enumerate() {
+        let what = format!("{what} row {i} {}", row.kind);
+        let steps = rig.with(|s| s.undo_stack.len());
+        match row.kind.as_str() {
+          "select" => {
+            if armed && cur != row.sel_after {
+              note_selection_core(&rig.state, ID, rig.main_of(&cur)).unwrap();
+              armed = false;
+            }
+            rig.put_set(&row.sel_after);
+            cur = row.sel_after.clone();
+          }
+          "edit" => {
+            assert_eq!(cur, row.sel_before, "{what}: the selection before");
+            let edits: Vec<Edit> = row
+              .changes
+              .iter()
+              .map(|c| edit(c.from, c.to, &c.insert))
+              .collect();
+            {
+              let _held = rig
+                .state
+                .hold_pending(
+                  ID,
+                  Pending {
+                    start: Some(rig.main_of(&cur)),
+                    compose: false,
+                    fuse: false,
+                  },
+                )
+                .unwrap();
+              apply_core(&rig.state, ID, edits, row.new_group).unwrap();
+            }
+            rig.put_set(&row.sel_after);
+            cur = row.sel_after.clone();
+            armed = true;
+            let now = rig.with(|s| s.undo_stack.len());
+            assert_eq!(now == steps, row.joined, "{what}: joined");
+          }
+          _ => {
+            let redo = row.kind == "redo";
+            let done =
+              history_mapped_core(&rig.state, ID, redo, chunk, INTERVAL, &mut |_| {}).unwrap();
+            assert_eq!(
+              rig.set_now(),
+              row.sel_after,
+              "{what}: the selection installed"
+            );
+            assert_eq!(
+              done.restored,
+              Some(rig.main_of(&row.sel_after)),
+              "{what}: restored"
+            );
+            cur = row.sel_after.clone();
+            armed = true;
+          }
+        }
+        assert_eq!(rig.set_now(), cur, "{what}: the session's selection");
+        assert_eq!(
+          String::from_utf8(rig.whole()).unwrap(),
+          row.lines.join("\n"),
+          "{what}: text"
+        );
+      }
+      assert!(!rig.with(|s| s.busy));
+    }
+    #[test]
+    fn several_ranges_are_undone_and_redone_as_codemirror_does() {
+      let all = multi_cases();
+      assert!(all.len() >= 8, "{}", all.len());
+      let small = Layout {
+        inline: 1,
+        chunk: 2,
+        mem_chunks: 1,
+      };
+      for case in &all {
+        for layout in [Layout::STANDARD, SMALL, small] {
+          for min in [1u64 << 20, 4] {
+            for chunk in [1usize << 20, 3] {
+              run_multi(case, layout, min, chunk);
+            }
+          }
+        }
+      }
+    }
+    #[test]
+    fn the_multi_range_fixture_holds_the_cases_the_slice_names() {
+      let names: Vec<String> = multi_cases().into_iter().map(|c| c.name).collect();
+      for needle in [
+        "two carets typing",
+        "three carets typing",
+        "a selection over several ranges deleted",
+        "a selection change of several ranges after a step",
+        "ranges that merge on the redo mapping",
+      ] {
+        assert!(names.iter().any(|n| n.contains(needle)), "no case {needle}");
+      }
+    }
+    #[test]
+    fn without_a_folder_a_set_past_the_inline_limit_fails_and_leaves_the_selection_alone() {
+      let rig = Rig::without_folder(&digits());
+      rig.with(|s| s.sel = SelSet::caret(SMALL));
+      let one = |at: u64| {
+        let p = rig.at(at);
+        wire(p, p)
+      };
+      let four: Vec<WireRange> = (0..4).map(|i| one(i * 3)).collect();
+      let done = rig
+        .replace_sel((0, 9), &four, Some(0), rig.sel_gen())
+        .unwrap();
+      assert_eq!(done.count, 4);
+      let before = (rig.sel(), rig.sel_gen());
+      let five: Vec<WireRange> = (0..5).map(|i| one(i * 3)).collect();
+      assert!(rig
+        .replace_sel((0, 9), &five, Some(0), rig.sel_gen())
+        .is_err());
+      assert_eq!((rig.sel(), rig.sel_gen()), before);
+      // A change that maps a set in memory stays in memory.
+      {
+        let _held = rig.state.hold_start(ID, Some(sel((0, 0), (0, 0)))).unwrap();
+        rig.range((0, 0), (0, 1), "xyz", "\n");
+      }
+      assert_eq!(rig.sel().0.len(), 4);
+    }
+    #[test]
+    fn the_journal_holds_its_sets_within_the_bounds_whatever_the_count() {
+      let rig = Rig::small("0123456789\n".repeat(40).as_bytes(), 1 << 20);
+      let ranges = |k: u64| -> Vec<SelRange> {
+        (0..9)
+          .map(|i| span(i * 3 + k % 3, i * 3 + k % 3 + 1))
+          .collect()
+      };
+      for i in 0..(UNDO_LIMIT as u64 + 12) {
+        rig.set_sel(&ranges(i), 4);
+        // Reading the set fills the session's cache, which a copy must not take.
+        rig.sel_in(0, 40);
+        assert!(rig.with(|s| s.sel.cached_records()) > 0);
+        let main = StepSel {
+          anchor: rig.at(12 + i % 3),
+          head: rig.at(13 + i % 3),
+          undirectional: false,
+        };
+        {
+          let _held = rig.state.hold_start(ID, Some(main)).unwrap();
+          apply_core(&rig.state, ID, vec![edit(200, 200, "x")], true).unwrap();
+        }
+        note_selection_core(&rig.state, ID, sel((0, 1), (0, 2))).unwrap();
+      }
+      for _ in 0..140 {
+        undo_once(&rig, false, &mut |_| {});
+      }
+      for _ in 0..60 {
+        undo_once(&rig, true, &mut |_| {});
+      }
+      let layout = SMALL;
+      let cap = layout.mem_chunks * layout.chunk;
+      let (undo, redo) = rig.with(|s| (s.undo_stack.len(), s.redo_stack.len()));
+      assert_eq!(undo, UNDO_LIMIT - 80, "{undo}");
+      assert_eq!(redo, 80, "{redo}");
+      let (live, held, largest) = rig.with(|s| {
+        let mut held: Vec<&SelSet> = Vec::new();
+        for step in s.undo_stack.iter().chain(&s.redo_stack) {
+          held.extend(step.sel_start.iter().map(|h| &h.set));
+          held.extend(step.sel_after.iter().map(|h| &h.set));
+        }
+        // The session's own set shares or has a file of its own.
+        assert!(
+          s.sel.cached_records() <= cap,
+          "the session's cache is bounded"
+        );
+        let mut refs: HashMap<std::path::PathBuf, usize> = HashMap::new();
+        for set in held.iter().copied().chain([&s.sel]) {
+          if let Some(path) = set.file_path() {
+            *refs.entry(path).or_default() += 1;
+          }
+        }
+        let mut largest = 0;
+        for set in &held {
+          assert_eq!(set.cached_records(), 0, "a held set keeps no cache");
+          largest = largest.max(set.len());
+          match set.file_path() {
+            Some(path) => {
+              assert!(set.len() > layout.inline as u64);
+              assert_eq!(set.holders(), refs[&path], "one holder per set");
+            }
+            None => assert!(
+              set.len() <= layout.inline as u64,
+              "a small set stays in memory"
+            ),
+          }
+        }
+        (
+          refs.keys().cloned().collect::<Vec<_>>(),
+          held.len(),
+          largest,
+        )
+      });
+      assert!(held >= UNDO_LIMIT, "{held}");
+      let files = rig.spill_files();
+      assert_eq!(
+        files,
+        live.len(),
+        "a file for every set, and none left over"
+      );
+      assert!(files <= 2 * UNDO_LIMIT + 1, "{files}");
+      let disk: u64 = live
+        .iter()
+        .map(|path| fs::metadata(path).unwrap().len())
+        .sum();
+      assert!(
+        disk <= RANGE_BYTES as u64 * (2 * UNDO_LIMIT as u64 + 2) * largest,
+        "{disk}"
+      );
+      close_core(&rig.state, ID);
+      assert_eq!(
+        rig.spill_files(),
+        0,
+        "no file remains after the session closes"
+      );
+    }
+  }
+  /// A command at every range of the selection (`windowed_run`): against what
+  /// CodeMirror does, against flat models, and the layers, the join, the history
+  /// and the bounds it keeps.
+  mod runs {
+    use super::*;
+    use crate::sel_set::{Layout, SelRange, SelSet, RANGE_BYTES};
+    use serde_json::json;
+
+    const BIG: usize = 1 << 20;
+    /// Layouts of the session's set: in memory, and filed with blocks of 1, 2 and
+    /// 4096 ranges.
+    fn layouts() -> Vec<Layout> {
+      vec![
+        Layout::STANDARD,
+        Layout {
+          inline: 1,
+          chunk: 1,
+          mem_chunks: 2,
+        },
+        Layout {
+          inline: 1,
+          chunk: 2,
+          mem_chunks: 1,
+        },
+        Layout {
+          inline: 1,
+          chunk: 4096,
+          mem_chunks: 2,
+        },
+      ]
+    }
+    fn wire(anchor: Pos, head: Pos, assoc: i8) -> WireRange {
+      let inverted = (head.line, head.col) < (anchor.line, anchor.col);
+      let (from, to) = if inverted {
+        (head, anchor)
+      } else {
+        (anchor, head)
+      };
+      WireRange {
+        from,
+        to,
+        inverted,
+        assoc,
+        bidi: None,
+        undirectional: false,
+        goal: None,
+        from_outside: false,
+        to_outside: false,
+      }
+    }
+    impl Rig {
+      fn last_line(&self) -> u64 {
+        self.with(|s| s.table.line_count()).saturating_sub(1)
+      }
+      fn sgen(&self) -> u64 {
+        self.with(|s| s.sel_generation)
+      }
+      fn all_sel(&self) -> SelIn {
+        sel_in_core(
+          &self.state,
+          ID,
+          0,
+          self.last_line() + 1_000_000,
+          CHUNK,
+          &mut |_| {},
+        )
+        .unwrap()
+      }
+      /// Make `ranges` the session's selection, as the view does it.
+      fn put_wire(&self, ranges: &[WireRange], main: u64) {
+        let last = self.last_line();
+        sel_replace_core(
+          &self.state,
+          ID,
+          0,
+          last,
+          ranges,
+          Some(main),
+          self.sgen(),
+          CHUNK,
+          &mut |_| {},
+        )
+        .unwrap();
+      }
+      fn text(&self) -> String {
+        String::from_utf8(self.whole()).unwrap()
+      }
+      /// Edit lists in the spill folder.
+      fn lists_on_disk(&self) -> usize {
+        fs::read_dir(self.dir.path().join("spills")).map_or(0, |entries| {
+          entries
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("el-"))
+            .count()
+        })
+      }
+      /// Steps of the journal that are runs.
+      fn run_steps(&self) -> usize {
+        self.with(|s| {
+          s.undo_stack
+            .iter()
+            .chain(&s.redo_stack)
+            .filter(|st| matches!(st.entry, JournalEntry::Run(_)))
+            .count()
+        })
+      }
+      #[allow(clippy::too_many_arguments)]
+      fn try_run(
+        &self,
+        text: &str,
+        sep: &str,
+        new_group: bool,
+        compose: bool,
+        window: (u64, u64),
+        chunk: usize,
+        interval: u64,
+        between: &mut dyn FnMut(usize),
+      ) -> Result<RunResult, String> {
+        run_core(
+          &self.state,
+          ID,
+          "replace_selection",
+          &json!({ "text": text }),
+          sep,
+          self.sgen(),
+          window,
+          new_group,
+          compose,
+          chunk,
+          interval,
+          between,
+        )
+      }
+      /// A run over the whole text, a step of its own.
+      fn run(&self, text: &str, sep: &str) -> RunResult {
+        self
+          .try_run(
+            text,
+            sep,
+            true,
+            false,
+            (0, self.last_line()),
+            CHUNK,
+            INTERVAL,
+            &mut |_| {},
+          )
+          .unwrap()
+      }
+    }
+    // --- recorded: what CodeMirror does -------------------------------------------
+
+    #[derive(serde::Deserialize, Clone)]
+    struct FAt {
+      line: u64,
+      col: u64,
+    }
+    #[derive(serde::Deserialize, Clone)]
+    struct FOut {
+      anchor: FAt,
+      head: FAt,
+      assoc: i8,
+    }
+    #[derive(serde::Deserialize, Clone)]
+    struct FSel {
+      ranges: Vec<FOut>,
+      main: u64,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FRow {
+      kind: String,
+      text: Option<String>,
+      new_group: Option<bool>,
+      compose: Option<bool>,
+      before: FSel,
+      after: FSel,
+      lines: Vec<String>,
+      raw: Option<FRaw>,
+      undos: usize,
+      redos: usize,
+    }
+    /// The bytes of the text after a transaction, for each insert separator.
+    #[derive(serde::Deserialize)]
+    struct FRaw {
+      lf: String,
+      crlf: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct FCase {
+      name: String,
+      input: String,
+      /// The break each `\n` of the input is written with, when the case names them.
+      breaks: Option<Vec<String>>,
+      start: FSel,
+      rows: Vec<FRow>,
+    }
+    fn run_cases() -> Vec<FCase> {
+      serde_json::from_str(include_str!("../../src/lib/util/__fixtures__/cm-run.json")).unwrap()
+    }
+    fn at(p: &FAt) -> Pos {
+      Pos {
+        line: p.line,
+        col: p.col,
+      }
+    }
+    impl Rig {
+      /// Make `sel` the selection: one range through `windowed_sel_set_one`, as
+      /// a jump leaves it, any other through `windowed_sel_replace`.
+      fn put_fixture(&self, sel: &FSel) {
+        let ranges: Vec<WireRange> = sel
+          .ranges
+          .iter()
+          .map(|r| wire(at(&r.anchor), at(&r.head), r.assoc))
+          .collect();
+        match ranges.as_slice() {
+          [one] => {
+            sel_set_one_core(&self.state, ID, one, CHUNK).unwrap();
+          }
+          _ => self.put_wire(&ranges, sel.main),
+        }
+      }
+      fn main_step(sel: &FSel) -> StepSel {
+        let main = &sel.ranges[sel.main as usize];
+        StepSel {
+          anchor: at(&main.anchor),
+          head: at(&main.head),
+          undirectional: false,
+        }
+      }
+      /// The selection as the fixture writes it.
+      fn fixture_sel(&self) -> FSel {
+        let all = self.all_sel();
+        FSel {
+          ranges: all
+            .ranges
+            .iter()
+            .map(|r| {
+              let (anchor, head) = if r.inverted {
+                (r.to, r.from)
+              } else {
+                (r.from, r.to)
+              };
+              FOut {
+                anchor: FAt {
+                  line: anchor.line,
+                  col: anchor.col,
+                },
+                head: FAt {
+                  line: head.line,
+                  col: head.col,
+                },
+                assoc: r.assoc,
+              }
+            })
+            .collect(),
+          main: all.main,
+        }
+      }
+    }
+    fn same(a: &FSel, b: &FSel) -> bool {
+      a.main == b.main
+        && a.ranges.len() == b.ranges.len()
+        && a.ranges.iter().zip(&b.ranges).all(|(x, y)| {
+          (
+            x.anchor.line,
+            x.anchor.col,
+            x.head.line,
+            x.head.col,
+            x.assoc,
+          ) == (
+            y.anchor.line,
+            y.anchor.col,
+            y.head.line,
+            y.head.col,
+            y.assoc,
+          )
+        })
+    }
+    fn show(s: &FSel) -> String {
+      let mut out = format!("main {}:", s.main);
+      for r in &s.ranges {
+        out.push_str(&format!(
+          " ({}:{} {}:{} a{})",
+          r.anchor.line, r.anchor.col, r.head.line, r.head.col, r.assoc
+        ));
+      }
+      out
+    }
+    /// The text with every break a `\n`.
+    fn lines_of(text: &str) -> String {
+      text.replace("\r\n", "\n").replace('\r', "\n")
+    }
+    fn replay(case: &FCase, style: &str, sep: &str, layout: Layout, chunk: usize) {
+      let what = format!(
+        "{} (breaks {style:?}, insert {sep:?}, {layout:?}, chunk {chunk})",
+        case.name
+      );
+      let input = match &case.breaks {
+        Some(breaks) => {
+          let mut next = breaks.iter();
+          case
+            .input
+            .chars()
+            .map(|c| match c {
+              '\n' => next.next().unwrap().clone(),
+              _ => c.to_string(),
+            })
+            .collect()
+        }
+        None => case.input.replace('\n', style),
+      };
+      let rig = Rig::new(input.as_bytes(), 1 << 20);
+      rig.with(|s| s.sel = SelSet::caret(layout));
+      rig.put_fixture(&case.start);
+      assert!(same(&rig.fixture_sel(), &case.start), "{what}: the start");
+      for (i, row) in case.rows.iter().enumerate() {
+        let what = format!("{what}, row {i} {}", row.kind);
+        match row.kind.as_str() {
+          "replace" => {
+            assert!(same(&rig.fixture_sel(), &row.before), "{what}: before");
+            let result = rig
+              .try_run(
+                row.text.as_deref().unwrap(),
+                sep,
+                row.new_group.unwrap(),
+                row.compose.unwrap(),
+                (0, rig.last_line()),
+                chunk,
+                INTERVAL,
+                &mut |_| {},
+              )
+              .unwrap();
+            assert!(!result.reload_only, "{what}");
+          }
+          "select" => {
+            note_selection_core(&rig.state, ID, Rig::main_step(&row.before)).unwrap();
+            rig.put_fixture(&row.after);
+          }
+          _ => {
+            let redo = row.kind == "redo";
+            history_core(&rig.state, ID, redo, None, chunk, INTERVAL, &mut |_| {}).unwrap();
+          }
+        }
+        assert_eq!(lines_of(&rig.text()), row.lines.join("\n"), "{what}: text");
+        // The bytes, with the lone `\r` the front end rewrites rewritten.
+        if let Some(raw) = &row.raw {
+          let want = if sep == "\n" { &raw.lf } else { &raw.crlf };
+          assert_eq!(&rig.text(), want, "{what}: bytes");
+        }
+        let got = rig.fixture_sel();
+        assert!(
+          same(&got, &row.after),
+          "{what}: selection {} but CodeMirror has {}",
+          show(&got),
+          show(&row.after)
+        );
+        let (undos, redos) = rig.with(|s| (s.undo_stack.len(), s.redo_stack.len()));
+        assert_eq!((undos, redos), (row.undos, row.redos), "{what}: steps");
+      }
+      assert!(!rig.with(|s| s.busy), "{what}");
+      assert_eq!(rig.lists_on_disk(), rig.run_steps(), "{what}: lists");
+    }
+    #[test]
+    fn a_command_at_every_range_does_what_codemirror_does() {
+      let all = run_cases();
+      assert!(all.len() >= 40, "{}", all.len());
+      for case in &all {
+        for style in ["\n", "\r\n", "\r"] {
+          // A case that names its breaks is written once, as it names them.
+          if case.breaks.is_some() && style != "\n" {
+            continue;
+          }
+          for sep in ["\n", "\r\n"] {
+            for layout in layouts() {
+              for chunk in [1usize, 2, BIG] {
+                replay(case, style, sep, layout, chunk);
+              }
+            }
+          }
+        }
+      }
+    }
+    // --- the helpers of the tests that follow --------------------------------------
+
+    use crate::edit_list::probe;
+    use crate::replace_layer::{layer_depth, top_layer_dir, Dir as LayerDir};
+    use crate::spill::stats;
+
+    impl Rig {
+      fn pos_of(&self, offset: u64) -> Pos {
+        self.with(|s| pos_chunked(&s.table, offset, CHUNK).unwrap())
+      }
+      /// Make carets at these offsets the selection, the last the main one.
+      fn carets(&self, at: &[u64]) {
+        let ranges: Vec<WireRange> = at
+          .iter()
+          .map(|&o| {
+            let p = self.pos_of(o);
+            wire(p, p, 0)
+          })
+          .collect();
+        self.put_wire(&ranges, ranges.len() as u64 - 1);
+      }
+      fn depth(&self) -> usize {
+        self.with(|s| layer_depth(&s.table))
+      }
+      fn files(&self, prefix: &str) -> usize {
+        fs::read_dir(self.dir.path().join("spills")).map_or(0, |entries| {
+          entries
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(prefix))
+            .count()
+        })
+      }
+      fn all_files(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.dir.path().join("spills"))
+          .map(|entries| {
+            entries
+              .flatten()
+              .map(|e| e.file_name().to_string_lossy().to_string())
+              .collect()
+          })
+          .unwrap_or_default();
+        names.sort();
+        names
+      }
+      fn apply_edit(&self, start: u64, end: u64, text: &str) {
+        let edit = Edit {
+          start,
+          end,
+          text: text.to_string(),
+          keep_start: false,
+          cascade: false,
+        };
+        apply_core(&self.state, ID, vec![edit], true).unwrap();
+      }
+      /// One replace-all as the view starts it, a step with a selection before it.
+      fn replace_all(&self, query: &str, to: &str) -> ReplaceAllOutcome {
+        let _held = self
+          .state
+          .hold_start(
+            ID,
+            Some(StepSel {
+              anchor: Pos { line: 0, col: 0 },
+              head: Pos { line: 0, col: 0 },
+              undirectional: false,
+            }),
+          )
+          .unwrap();
+        replace_all_tracked_core(
+          &self.state,
+          &self.dir.path().join("spills"),
+          ID,
+          query,
+          true,
+          to,
+          "\n",
+          CHUNK,
+          INTERVAL,
+          &mut |_| {},
+          None,
+        )
+        .unwrap()
+      }
+      fn history(&self, redo: bool) -> UndoResult {
+        history_core(&self.state, ID, redo, None, CHUNK, INTERVAL, &mut |_| {}).unwrap()
+      }
+      /// Everything a failed command must leave as it was.
+      /// What a pass that failed or went stale must leave: all of `before`, but
+      /// for the one bump of the generation the test made to stop it.
+      fn assert_only_bumped(&self, before: &(Everything, Vec<String>), what: &str) {
+        let after = (self.state_of(), self.all_files());
+        assert_eq!(after.1, before.1, "{what}: files");
+        assert_eq!(after.0 .0, before.0 .0, "{what}: text");
+        assert_eq!(after.0 .2, before.0 .2, "{what}: selection generation");
+        assert_eq!(after.0 .3, before.0 .3, "{what}: set");
+        let (b, a) = (before.0 .1, after.0 .1);
+        assert_eq!((a.0, a.1, a.3, a.4), (b.0, b.1, b.3, b.4), "{what}: stacks");
+        assert_eq!(a.2, b.2 + 1, "{what}: only the test's bump");
+        assert!(!a.5, "{what}: still busy");
+        assert_eq!(self.files("sp-"), 0, "{what}: a flat file is left");
+      }
+      fn state_of(&self) -> Everything {
+        let set = self.with(|s| {
+          let mut set = s.sel.clone();
+          (set.ranges(), set.main())
+        });
+        (self.text(), self.marks(), self.sgen(), set)
+      }
+    }
+    /// What a failed command must leave as it was: the text, the stacks and
+    /// generations, the selection's generation, and the selection.
+    type Everything = (
+      String,
+      (usize, usize, u64, u64, usize, bool),
+      u64,
+      (Vec<SelRange>, u64),
+    );
+    /// `n` lines of the same length: `line0`, `line1` and so on.
+    fn doc_of(n: usize) -> String {
+      (0..n).map(|i| format!("line{i}\n")).collect()
+    }
+    fn typed(n: usize) -> String {
+      (0..n).map(|i| (b'a' + (i % 26) as u8) as char).collect()
+    }
+    /// The offsets of the line starts of `doc_of(n)`.
+    fn starts_of(n: usize) -> Vec<u64> {
+      (0..n as u64).map(|i| i * 6).collect()
+    }
+    /// `doc_of(lines)` with `prefix` typed at the start of every line.
+    fn typed_doc(lines: usize, prefix: &str) -> String {
+      (0..lines).map(|i| format!("{prefix}line{i}\n")).collect()
+    }
+
+    #[test]
+    fn a_bad_separator_and_an_outdated_selection_are_refused_before_a_pass_starts() {
+      let rig = Rig::new(doc_of(4).as_bytes(), 1 << 20);
+      rig.carets(&starts_of(4));
+      rig.run("a", "\n");
+      let before = (rig.state_of(), rig.all_files());
+      let mut calls = 0;
+      let mut count = |_: usize| calls += 1;
+      let bad = rig.try_run("x", "\r", true, false, (0, 4), CHUNK, INTERVAL, &mut count);
+      assert_eq!(bad.unwrap_err(), "invalid insert separator");
+      let outdated = run_core(
+        &rig.state,
+        ID,
+        "replace_selection",
+        &json!({ "text": "x" }),
+        "\n",
+        rig.sgen() - 1,
+        (0, 4),
+        true,
+        false,
+        CHUNK,
+        INTERVAL,
+        &mut count,
+      );
+      assert_eq!(outdated.unwrap_err(), SEL_CHANGED);
+      let unknown = run_core(
+        &rig.state,
+        ID,
+        "no_such_command",
+        &json!({}),
+        "\n",
+        rig.sgen(),
+        (0, 4),
+        true,
+        false,
+        CHUNK,
+        INTERVAL,
+        &mut count,
+      );
+      assert_eq!(unknown.unwrap_err(), "unknown-command");
+      assert_eq!(calls, 0, "no pass started");
+      assert_eq!((rig.state_of(), rig.all_files()), before);
+    }
+    #[test]
+    fn a_run_without_a_folder_is_refused_and_changes_nothing() {
+      let rig = Rig::without_folder(doc_of(3).as_bytes());
+      rig.carets(&starts_of(3));
+      let before = rig.state_of();
+      let result = rig.try_run("x", "\n", true, false, (0, 3), CHUNK, INTERVAL, &mut |_| {});
+      assert!(result.is_err());
+      assert_eq!(rig.state_of(), before);
+    }
+    #[test]
+    fn typing_at_the_same_carets_joins_one_step_over_one_layer() {
+      let rig = Rig::new(doc_of(5).as_bytes(), 1 << 20);
+      rig.carets(&starts_of(5));
+      rig.run("a", "\n");
+      for c in ["b", "c", "d"] {
+        let result = rig
+          .try_run(c, "\n", false, false, (0, 5), CHUNK, INTERVAL, &mut |_| {})
+          .unwrap();
+        assert!(!result.reload_only);
+      }
+      assert_eq!(rig.text(), typed_doc(5, "abcd"));
+      assert_eq!(rig.with(|s| s.undo_stack.len()), 1);
+      assert_eq!(rig.depth(), 1, "one layer");
+      assert_eq!(
+        rig.lists_on_disk(),
+        1,
+        "the lists that were joined are gone"
+      );
+      assert_eq!(rig.run_steps(), 1);
+      // A step after a pause, and one after a save, are steps of their own.
+      rig.run("e", "\n");
+      assert_eq!(rig.with(|s| s.undo_stack.len()), 2);
+      assert_eq!(rig.depth(), 2);
+      rig.save();
+      let result = rig
+        .try_run(
+          "f",
+          "\n",
+          false,
+          false,
+          (0, 5),
+          CHUNK,
+          INTERVAL,
+          &mut |_| {},
+        )
+        .unwrap();
+      assert!(!result.reload_only);
+      assert_eq!(rig.with(|s| s.undo_stack.len()), 3, "a save seals the step");
+      assert_eq!(rig.text(), typed_doc(5, "abcdef"));
+    }
+    #[test]
+    fn an_apply_never_joins_a_run_step_and_a_run_never_joins_a_typing_step() {
+      let rig = Rig::new(doc_of(4).as_bytes(), 1 << 20);
+      rig.carets(&starts_of(4));
+      rig.run("a", "\n");
+      apply_core(
+        &rig.state,
+        ID,
+        vec![Edit {
+          start: 1,
+          end: 1,
+          text: "x".to_string(),
+          keep_start: false,
+          cascade: false,
+        }],
+        false,
+      )
+      .unwrap();
+      assert_eq!(rig.with(|s| s.undo_stack.len()), 2, "the apply made a step");
+      assert!(rig.with(|s| matches!(s.undo_stack[1].entry, JournalEntry::Edits(_))));
+      rig.carets(&starts_of(4));
+      rig
+        .try_run(
+          "b",
+          "\n",
+          false,
+          false,
+          (0, 4),
+          CHUNK,
+          INTERVAL,
+          &mut |_| {},
+        )
+        .unwrap();
+      assert_eq!(rig.with(|s| s.undo_stack.len()), 3, "the run made a step");
+      assert!(rig.with(|s| matches!(s.undo_stack[2].entry, JournalEntry::Run(_))));
+    }
+    #[test]
+    fn a_layer_comes_off_when_nothing_edited_the_table_and_an_inverse_goes_on_when_something_did() {
+      let doc = doc_of(4);
+      let top = |rig: &Rig| rig.with(|s| top_layer_dir(&s.table));
+      // Run steps one over the other come off in turn.
+      let rig = Rig::new(doc.as_bytes(), 1 << 20);
+      rig.carets(&starts_of(4));
+      rig.run("a", "\n");
+      rig.run("b", "\n");
+      assert_eq!((rig.depth(), top(&rig)), (2, Some(LayerDir::Forward)));
+      rig.history(false);
+      assert_eq!((rig.depth(), top(&rig)), (1, Some(LayerDir::Forward)));
+      rig.history(false);
+      assert_eq!((rig.depth(), top(&rig)), (0, None));
+      assert_eq!(rig.text(), doc);
+      // An edit at the end of the text, undone, leaves the layer the top one.
+      let rig = Rig::new(doc.as_bytes(), 1 << 20);
+      rig.carets(&starts_of(4));
+      rig.run("a", "\n");
+      let len = rig.whole().len() as u64;
+      rig.apply_edit(len, len, "tail");
+      rig.history(false);
+      rig.history(false);
+      assert_eq!((rig.depth(), top(&rig)), (0, None), "taken off");
+      assert_eq!(rig.text(), doc);
+      // An edit inside it, undone, does not: the inverse goes over the table.
+      let rig = Rig::new(doc.as_bytes(), 1 << 20);
+      rig.carets(&starts_of(4));
+      rig.run("a", "\n");
+      rig.apply_edit(3, 3, "mid");
+      rig.history(false);
+      rig.history(false);
+      assert_eq!((rig.depth(), top(&rig)), (2, Some(LayerDir::Inverse)));
+      assert_eq!(rig.text(), doc);
+      rig.history(true);
+      assert_eq!((rig.depth(), top(&rig)), (3, Some(LayerDir::Forward)));
+      assert_eq!(rig.text(), typed_doc(4, "a"));
+      rig.history(false);
+      assert_eq!(rig.text(), doc);
+    }
+    #[test]
+    fn more_run_steps_than_twice_the_limit_are_undone_and_redone_with_the_layers_kept_down() {
+      let lines = 6;
+      let rig = Rig::new(doc_of(lines).as_bytes(), 1 << 20);
+      rig.carets(&starts_of(lines));
+      let total = 2 * LAYER_LIMIT + 3;
+      for n in 1..=total {
+        rig.run(&typed(n)[n - 1..n], "\n");
+        assert!(rig.depth() <= LAYER_LIMIT, "run {n}: {}", rig.depth());
+        assert_eq!(rig.text(), typed_doc(lines, &typed(n)), "run {n}");
+        assert!(rig.files("sp-") <= 1, "one live flat file");
+      }
+      for n in (0..total).rev() {
+        rig.history(false);
+        assert!(rig.depth() <= LAYER_LIMIT, "undo to {n}: {}", rig.depth());
+        assert_eq!(rig.text(), typed_doc(lines, &typed(n)), "undo to {n}");
+      }
+      for n in 1..=total {
+        rig.history(true);
+        assert!(rig.depth() <= LAYER_LIMIT, "redo to {n}: {}", rig.depth());
+        assert_eq!(rig.text(), typed_doc(lines, &typed(n)), "redo to {n}");
+      }
+    }
+    #[test]
+    fn replace_alls_and_runs_in_turn_keep_the_layers_down_through_the_limit() {
+      let lines = 5;
+      let doc: String = (0..lines).map(|i| format!("k0 line{i}\n")).collect();
+      let rig = Rig::new(doc.as_bytes(), 1 << 20);
+      // Carets at the start of every line, 9 bytes apart.
+      let at: Vec<u64> = (0..lines as u64).map(|i| i * 9).collect();
+      rig.carets(&at);
+      let (mut prefix, mut token) = (String::new(), 0usize);
+      let want = |prefix: &str, token: usize| -> String {
+        (0..lines)
+          .map(|i| format!("{prefix}k{token} line{i}\n"))
+          .collect()
+      };
+      let mut seen = vec![want("", 0)];
+      for i in 0..(2 * LAYER_LIMIT + 4) {
+        if i % 3 == 1 {
+          rig.replace_all(&format!("k{token}"), &format!("k{}", token + 1));
+          token += 1;
+        } else {
+          let c = typed(i + 1)[i..i + 1].to_string();
+          rig.run(&c, "\n");
+          prefix.push_str(&c);
+        }
+        assert!(rig.depth() <= LAYER_LIMIT, "step {i}: {}", rig.depth());
+        assert_eq!(rig.text(), want(&prefix, token), "step {i}");
+        seen.push(rig.text());
+      }
+      for step in (0..seen.len() - 1).rev() {
+        rig.history(false);
+        assert!(rig.depth() <= LAYER_LIMIT);
+        assert_eq!(rig.text(), seen[step], "undo to {step}");
+      }
+      for (step, text) in seen.iter().enumerate().skip(1) {
+        rig.history(true);
+        assert!(rig.depth() <= LAYER_LIMIT);
+        assert_eq!(&rig.text(), text, "redo to {step}");
+      }
+    }
+    #[test]
+    fn a_flat_file_lives_with_the_table_it_was_made_for() {
+      let lines = 4;
+      let rig = Rig::new(doc_of(lines).as_bytes(), 1 << 20);
+      rig.carets(&starts_of(lines));
+      for n in 1..=LAYER_LIMIT + 2 {
+        rig.run(&typed(n)[n - 1..n], "\n");
+      }
+      assert_eq!(rig.files("sp-"), 1, "the flat file");
+      assert_eq!(rig.lists_on_disk(), LAYER_LIMIT + 2);
+      // A save rebuilds the table over the file: the flat file goes, and the
+      // lists stay for the undo.
+      rig.save();
+      assert_eq!(rig.files("sp-"), 0);
+      assert_eq!(rig.lists_on_disk(), LAYER_LIMIT + 2);
+      assert_eq!(rig.depth(), 0);
+      // The next flatten makes another, and a close removes everything.
+      rig.carets(&starts_of(lines));
+      for n in 0..LAYER_LIMIT + 1 {
+        rig.run(&typed(n + 1)[n..n + 1], "\n");
+      }
+      assert_eq!(rig.files("sp-"), 1);
+      close_core(&rig.state, ID);
+      assert_eq!(rig.all_files(), Vec::<String>::new());
+    }
+    #[test]
+    fn a_range_between_breaks_is_rewritten_so_no_lone_cr_joins_a_lf() {
+      // The model of the rewrite, written out by hand for the cases the slice names.
+      type Case<'a> = (&'a [u8], &'a [(u64, u64)], &'a str);
+      let cases: [Case; 3] = [
+        // Touching ranges deleted between a lone `\r` and a `\n`.
+        (b"a\rxy\nb", &[(2, 3), (3, 4)], ""),
+        // A run of `\r` with a deleted byte inside, then a `\n` after a deleted one.
+        (b"\r\rX\rY\n", &[(2, 3), (4, 5)], ""),
+        // Carets between consecutive lone `\r` inserting a break.
+        (b"a\r\r\rb", &[(2, 2), (3, 3)], "\n"),
+      ];
+      // The text after, and where the carets are in it, for each separator.
+      type Want<'a> = (&'a str, &'a str, &'a [u64]);
+      let want: [[Want; 2]; 3] = [
+        [("\n", "a\n\nb", &[2]), ("\r\n", "a\r\n\nb", &[3])],
+        [("\n", "\n\n\n\n", &[2, 3]), ("\r\n", "\r\r\r\n\n", &[2, 4])],
+        [
+          ("\n", "a\n\n\n\n\rb", &[3, 5]),
+          ("\r\n", "a\r\r\n\r\r\n\rb", &[4, 7]),
+        ],
+      ];
+      for (i, (pre, ranges, text)) in cases.iter().enumerate() {
+        for (sep, expected, carets) in want[i] {
+          let rig = Rig::new(pre, 1 << 20);
+          let at: Vec<WireRange> = ranges
+            .iter()
+            .map(|&(a, b)| wire(rig.pos_of(a), rig.pos_of(b), 0))
+            .collect();
+          rig.put_wire(&at, 0);
+          rig.run(text, sep);
+          assert_eq!(rig.text(), expected, "case {i} with {sep:?}");
+          // Every caret is at the end of what its range was replaced by.
+          let got: Vec<u64> = rig.with(|s| s.sel.clone().ranges().iter().map(|r| r.from).collect());
+          assert_eq!(got, carets, "case {i} {sep:?}");
+          rig.history(false);
+          assert_eq!(rig.whole(), pre.to_vec(), "case {i}: undone");
+        }
+      }
+    }
+    #[test]
+    fn every_table_a_run_makes_answers_for_its_lines_as_a_flat_text_does() {
+      let doc = "a\r\nb\rc\nd\r\ne\r\r\nf\r\n".to_string();
+      let flat_starts = |s: &str| -> Vec<u64> { starts(s.as_bytes()) };
+      for interval in 1..=7u64 {
+        for sep in ["\n", "\r\n"] {
+          let rig = Rig::new(doc.as_bytes(), 1 << 20);
+          rig.carets(&flat_starts(&doc));
+          let what = format!("interval {interval} sep {sep:?}");
+          let run = |text: &str, new_group: bool| {
+            rig
+              .try_run(
+                text,
+                sep,
+                new_group,
+                false,
+                (0, 9),
+                CHUNK,
+                interval,
+                &mut |_| {},
+              )
+              .unwrap();
+          };
+          // A forward layer, two of them, and one taken off and put on again.
+          run("x\ny", true);
+          rig.check_index(&format!("{what}: forward"));
+          run("", true);
+          rig.check_index(&format!("{what}: a deletion"));
+          run("\n", true);
+          rig.check_index(&format!("{what}: stacked"));
+          rig.history(false);
+          rig.check_index(&format!("{what}: off"));
+          rig.history(true);
+          rig.check_index(&format!("{what}: on"));
+          // An inverse over an edited table, and the forward after it.
+          rig.apply_edit(1, 1, "m");
+          rig.history(false);
+          rig.history(false);
+          rig.check_index(&format!("{what}: inverse"));
+          rig.history(true);
+          rig.check_index(&format!("{what}: forward again"));
+          // Past the limit the text is flattened.
+          rig.carets(&flat_starts(&rig.text()));
+          for n in 0..LAYER_LIMIT + 2 {
+            run(&typed(n + 1)[n..n + 1], true);
+            rig.check_index(&format!("{what}: run {n}"));
+          }
+          assert!(rig.depth() <= LAYER_LIMIT, "{what}");
+          assert_eq!(rig.files("sp-"), 1, "{what}: flattened");
+        }
+      }
+    }
+    impl Rig {
+      /// The table's line count, line starts and lines of offsets, against a flat
+      /// text's.
+      fn check_index(&self, what: &str) {
+        let flat = self.whole();
+        let want = starts(&flat);
+        self.with(|s| {
+          let t = &s.table;
+          let lines = if flat.is_empty() {
+            0
+          } else {
+            want.len() as u64
+          };
+          assert_eq!(t.line_count(), lines, "{what}: count");
+          for (i, &start) in want.iter().enumerate() {
+            assert_eq!(
+              t.line_to_offset(i as u64).unwrap(),
+              start,
+              "{what}: line {i}"
+            );
+          }
+          for offset in 0..=flat.len() as u64 {
+            let line = want.partition_point(|&st| st <= offset) as u64 - 1;
+            assert_eq!(
+              t.offset_to_line(offset).unwrap(),
+              line,
+              "{what}: offset {offset}"
+            );
+          }
+        });
+      }
+    }
+    // --- failures and a pass gone stale ----------------------------------------------
+
+    const SMALL: Layout = Layout {
+      inline: 4,
+      chunk: 3,
+      mem_chunks: 2,
+    };
+    /// Arm a failure of the next spill file made, and disarm it.
+    fn failing<R>(f: impl FnOnce() -> R) -> R {
+      stats::fail_create_at(1);
+      let out = f();
+      stats::fail_create_at(0);
+      out
+    }
+    #[test]
+    fn a_run_that_fails_or_goes_stale_changes_nothing_and_leaves_no_file() {
+      let fresh = || {
+        let rig = Rig::new(doc_of(9).as_bytes(), 1 << 20);
+        rig.with(|s| s.sel = SelSet::caret(SMALL));
+        rig.carets(&starts_of(9));
+        rig.run("a", "\n");
+        rig
+      };
+      // The carets cannot be written while the list is built.
+      let rig = fresh();
+      let before = (rig.state_of(), rig.all_files());
+      let failed =
+        failing(|| rig.try_run("x", "\n", true, false, (0, 9), CHUNK, INTERVAL, &mut |_| {}));
+      assert!(failed.is_err());
+      assert_eq!((rig.state_of(), rig.all_files()), before);
+      // The content moves under the pass at a read of the text.
+      for stale_at in [0usize, 2, 5] {
+        let rig = fresh();
+        let before = (rig.state_of(), rig.all_files());
+        let result = rig.try_run("x", "\n", true, false, (0, 9), CHUNK, INTERVAL, &mut |k| {
+          if k == stale_at {
+            rig.with(|s| s.generation += 1);
+          }
+        });
+        assert_eq!(result.unwrap_err(), PASS_CHANGED, "at {stale_at}");
+        let after = (rig.state_of(), rig.all_files());
+        assert_eq!(after.1, before.1, "at {stale_at}: no file left");
+        assert_eq!(after.0 .0, before.0 .0);
+        assert_eq!(after.0 .2, before.0 .2);
+        assert_eq!(after.0 .3, before.0 .3);
+        assert_eq!(
+          (after.0 .1).2,
+          (before.0 .1).2 + 1,
+          "only the test's own bump"
+        );
+        assert!(!rig.with(|s| s.busy));
+      }
+      // A selection that moved while the pass ran is refused at the install.
+      let rig = fresh();
+      let before = rig.sgen();
+      let result = rig.try_run("x", "\n", true, false, (0, 9), CHUNK, INTERVAL, &mut |k| {
+        if k == 1 {
+          rig.with(|s| s.sel_generation += 1);
+        }
+      });
+      assert_eq!(result.unwrap_err(), PASS_CHANGED);
+      assert_eq!(rig.sgen(), before + 1);
+      assert_eq!(rig.text(), typed_doc(9, "a"));
+      assert_eq!(rig.lists_on_disk(), 1);
+    }
+    #[test]
+    fn a_run_that_changes_nothing_is_refused_at_its_install_when_the_selection_moved() {
+      let rig = Rig::new(doc_of(9).as_bytes(), 1 << 20);
+      rig.carets(&starts_of(9));
+      let before = (rig.state_of(), rig.all_files());
+      let sel = rig.sgen();
+      let steps = rig.with(|s| s.undo_stack.len());
+      let result = rig.try_run("", "\n", true, false, (0, 9), CHUNK, INTERVAL, &mut |k| {
+        if k == 0 {
+          rig.with(|s| s.sel_generation += 1);
+        }
+      });
+      assert_eq!(result.unwrap_err(), PASS_CHANGED);
+      assert_eq!(rig.sgen(), sel + 1, "only the test's own bump");
+      assert_eq!(rig.with(|s| s.undo_stack.len()), steps);
+      assert_eq!(rig.all_files(), before.1);
+      assert!(!rig.with(|s| s.busy));
+    }
+    /// A session at the layer limit, with a run or a replace-all on top.
+    #[derive(Clone, Copy, Debug)]
+    enum Kind {
+      Run,
+      Replace,
+    }
+    /// How an undo or redo is asked for.
+    #[derive(Clone, Copy, Debug)]
+    enum Via {
+      Mapped,
+      Tracked,
+      Plain,
+    }
+    /// Steps of `kind` until the table holds `LAYER_LIMIT` layers and the next undo
+    /// (or, with `redo`, redo) puts one on; the text after each step.
+    fn at_the_limit(kind: Kind, redo: bool, via: Via) -> (Rig, Vec<String>) {
+      let lines = 5;
+      let doc: String = (0..lines).map(|i| format!("k0 line{i}\n")).collect();
+      let rig = Rig::new(doc.as_bytes(), 1 << 20);
+      rig.with(|s| s.sel = SelSet::caret(Layout::STANDARD));
+      let at: Vec<u64> = (0..lines as u64).map(|i| i * 9).collect();
+      rig.carets(&at);
+      let mut texts = vec![rig.text()];
+      let steps = if redo { LAYER_LIMIT - 1 } else { LAYER_LIMIT };
+      for i in 0..steps {
+        match kind {
+          Kind::Run => {
+            rig.run(&typed(i + 1)[i..i + 1], "\n");
+          }
+          Kind::Replace => {
+            rig.replace_all(&format!("k{i}"), &format!("k{}", i + 1));
+          }
+        }
+        texts.push(rig.text());
+      }
+      // An edit inside the text, undone: the table is no longer the layer alone.
+      rig.apply_edit(4, 4, "m");
+      rig.history(false);
+      assert_eq!(rig.text(), texts[steps]);
+      if redo {
+        rig.history(false);
+        assert_eq!(rig.depth(), LAYER_LIMIT, "the redo will put a layer on");
+      }
+      if !matches!(via, Via::Mapped) {
+        rig.with(|s| {
+          let top = if redo {
+            s.redo_stack.last_mut()
+          } else {
+            s.undo_stack.last_mut()
+          }
+          .unwrap();
+          top.sel_start = None;
+          top.sel_after = None;
+        });
+      }
+      assert_eq!(rig.depth(), LAYER_LIMIT);
+      (rig, texts)
+    }
+    fn ask(
+      rig: &Rig,
+      redo: bool,
+      via: Via,
+      between: &mut dyn FnMut(usize),
+    ) -> Result<UndoResult, String> {
+      let track = [Pos { line: 1, col: 4 }, Pos { line: 2, col: 2 }];
+      let track = matches!(via, Via::Tracked).then_some(&track);
+      history_core(&rig.state, ID, redo, track, CHUNK, INTERVAL, between)
+    }
+    #[test]
+    fn a_tracked_undo_and_redo_of_a_run_with_a_spilled_change_map_the_track_after_the_lock() {
+      let lines = 1000;
+      let doc: String = (0..lines).map(|i| format!("k0 line{i}\n")).collect();
+      let rig = Rig::new(doc.as_bytes(), 1 << 12);
+      let mut starts = vec![0u64];
+      for (i, b) in doc.bytes().enumerate() {
+        if b == b'\n' {
+          starts.push(i as u64 + 1);
+        }
+      }
+      starts.pop();
+      rig.set_carets(&starts);
+      rig.run("a", "\n");
+      // The step's change is in a file, and its selection records are gone, so an
+      // undo takes the path that maps a `track`.
+      let top_change = |redo: bool| {
+        rig.with(|s| {
+          let top = if redo {
+            s.redo_stack.last_mut()
+          } else {
+            s.undo_stack.last_mut()
+          }
+          .unwrap();
+          top.sel_start = None;
+          top.sel_after = None;
+          top.change.as_ref().unwrap().spilled()
+        })
+      };
+      assert!(top_change(false), "the change is spilled");
+      let pos = |line, col| Pos { line, col };
+      for (redo, ask, want) in [
+        (false, [pos(1, 4), pos(2, 2)], [pos(1, 3), pos(2, 1)]),
+        (true, [pos(1, 3), pos(2, 1)], [pos(1, 4), pos(2, 2)]),
+      ] {
+        let what = if redo { "redo" } else { "undo" };
+        if redo {
+          assert!(top_change(true), "{what}: the change is spilled");
+        }
+        probe::reset();
+        let done = history_core(
+          &rig.state,
+          ID,
+          redo,
+          Some(&ask),
+          CHUNK,
+          INTERVAL,
+          &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(probe::reads(), [0, 0, 0], "{what}: reads under the lock");
+        assert_eq!(done.tracked, Some(want), "{what}");
+      }
+      assert_eq!(
+        rig.text(),
+        doc.lines().map(|l| format!("a{l}\n")).collect::<String>()
+      );
+    }
+    #[test]
+    fn an_undo_or_redo_at_the_limit_flattens_with_the_lock_released_and_fails_whole() {
+      for kind in [Kind::Run, Kind::Replace] {
+        for redo in [false, true] {
+          for via in [Via::Mapped, Via::Tracked, Via::Plain] {
+            let what = format!("{kind:?} {} {via:?}", if redo { "redo" } else { "undo" });
+            // It works: one layer over the flat text, and nothing was read of a list,
+            // its checkpoints or a step's change with the lock held.
+            let (rig, texts) = at_the_limit(kind, redo, via);
+            probe::reset();
+            let done = ask(&rig, redo, via, &mut |_| {}).unwrap();
+            assert_eq!(probe::reads(), [0, 0, 0], "{what}: reads under the lock");
+            assert!(done.reload_only && done.edits.is_empty(), "{what}");
+            assert_eq!(rig.depth(), 1, "{what}: flattened");
+            assert_eq!(rig.files("sp-"), 1, "{what}: one flat file");
+            // An undo of the last step, or a redo of the one the setup undid, ends
+            // at the text before the last of the steps.
+            assert_eq!(rig.text(), texts[LAYER_LIMIT - 1], "{what}: the text");
+            // A flatten that fails changes nothing and leaves no file.
+            let (rig, _) = at_the_limit(kind, redo, via);
+            let before = (rig.state_of(), rig.all_files());
+            let failed = failing(|| ask(&rig, redo, via, &mut |_| {}));
+            assert!(failed.is_err(), "{what}");
+            assert_eq!((rig.state_of(), rig.all_files()), before, "{what}: failed");
+            assert_eq!(rig.files("sp-"), 0, "{what}");
+            // One that goes stale at the last look before the install does too.
+            let (probe_rig, _) = at_the_limit(kind, redo, via);
+            let g0 = probe_rig.with(|s| s.generation);
+            let mut last = None;
+            ask(&probe_rig, redo, via, &mut |k| {
+              if probe_rig.with(|s| s.generation) == g0 {
+                last = Some(k);
+              }
+            })
+            .unwrap();
+            let last = last.unwrap();
+            let (rig, _) = at_the_limit(kind, redo, via);
+            let before = (rig.state_of(), rig.all_files());
+            let stale = ask(&rig, redo, via, &mut |k| {
+              if k == last {
+                rig.with(|s| s.generation += 1);
+              }
+            });
+            assert_eq!(stale.unwrap_err(), PASS_CHANGED, "{what}");
+            rig.assert_only_bumped(&before, &what);
+            // So does a read that fails while the flat file is being written.
+            let (rig, _) = at_the_limit(kind, redo, via);
+            let before = (rig.state_of(), rig.all_files());
+            let mut begun = false;
+            let midway = ask(&rig, redo, via, &mut |_| {
+              if !begun && rig.files("sp-") > 0 {
+                begun = true;
+                rig.with(|s| s.generation += 1);
+              }
+            });
+            assert!(begun, "{what}: the flat file was begun");
+            assert!(midway.is_err(), "{what}");
+            rig.assert_only_bumped(&before, &what);
+          }
+        }
+      }
+    }
+    #[test]
+    fn a_run_at_the_limit_flattens_first_and_fails_or_goes_stale_whole() {
+      let go = |rig: &Rig, between: &mut dyn FnMut(usize)| {
+        rig.try_run("z", "\n", true, false, (0, 4), CHUNK, INTERVAL, between)
+      };
+      let (rig, texts) = at_the_limit(Kind::Run, false, Via::Mapped);
+      go(&rig, &mut |_| {}).unwrap();
+      assert_eq!((rig.depth(), rig.files("sp-")), (1, 1), "flattened");
+      assert!(rig.text().len() > texts[LAYER_LIMIT - 1].len());
+      // The flatten cannot make its file.
+      let (rig, _) = at_the_limit(Kind::Run, false, Via::Mapped);
+      let before = (rig.state_of(), rig.all_files());
+      assert!(failing(|| go(&rig, &mut |_| {})).is_err());
+      assert_eq!((rig.state_of(), rig.all_files()), before);
+      // The content moves under the pass at the last look before the install.
+      let (counting, _) = at_the_limit(Kind::Run, false, Via::Mapped);
+      let g0 = counting.with(|s| s.generation);
+      let mut last = 0;
+      go(&counting, &mut |k| {
+        if counting.with(|s| s.generation) == g0 {
+          last = k;
+        }
+      })
+      .unwrap();
+      let (rig, _) = at_the_limit(Kind::Run, false, Via::Mapped);
+      let before = (rig.state_of(), rig.all_files());
+      let stale = go(&rig, &mut |k| {
+        if k == last {
+          rig.with(|s| s.generation += 1);
+        }
+      });
+      assert_eq!(stale.unwrap_err(), PASS_CHANGED);
+      rig.assert_only_bumped(&before, "stale");
+      // And while the flat file is being written.
+      let (rig, _) = at_the_limit(Kind::Run, false, Via::Mapped);
+      let before = (rig.state_of(), rig.all_files());
+      let mut begun = false;
+      let midway = go(&rig, &mut |_| {
+        if !begun && rig.files("sp-") > 0 {
+          begun = true;
+          rig.with(|s| s.generation += 1);
+        }
+      });
+      assert!(begun && midway.is_err());
+      rig.assert_only_bumped(&before, "midway");
+    }
+    #[test]
+    fn a_replace_all_at_the_limit_flattens_first_and_fails_or_goes_stale_whole() {
+      let make = || {
+        let (rig, texts) = at_the_limit(Kind::Replace, false, Via::Mapped);
+        // The undo of the edit left the table as it is; a replace-all goes on top.
+        (rig, texts)
+      };
+      let (rig, _) = make();
+      rig.replace_all("k8", "k9");
+      assert_eq!(rig.depth(), 1);
+      assert_eq!(rig.files("sp-"), 1);
+      let (rig, _) = make();
+      let before = (rig.state_of(), rig.all_files());
+      let failed = failing(|| {
+        let _held = rig.state.hold_start(ID, None).unwrap();
+        replace_all_tracked_core(
+          &rig.state,
+          &rig.dir.path().join("spills"),
+          ID,
+          "k8",
+          true,
+          "k9",
+          "\n",
+          CHUNK,
+          INTERVAL,
+          &mut |_| {},
+          None,
+        )
+      });
+      assert!(failed.is_err());
+      assert_eq!((rig.state_of(), rig.all_files()), before);
+      // Stale at the last look: found out by counting a first run.
+      let replace = |rig: &Rig, between: &mut dyn FnMut(usize)| {
+        let _held = rig.state.hold_start(ID, None).unwrap();
+        replace_all_tracked_core(
+          &rig.state,
+          &rig.dir.path().join("spills"),
+          ID,
+          "k8",
+          true,
+          "k9",
+          "\n",
+          CHUNK,
+          INTERVAL,
+          between,
+          None,
+        )
+      };
+      let (counting, _) = make();
+      let g0 = counting.with(|s| s.generation);
+      let mut last = 0;
+      replace(&counting, &mut |k| {
+        if counting.with(|s| s.generation) == g0 {
+          last = k;
+        }
+      })
+      .unwrap();
+      let (rig, _) = make();
+      let before = (rig.state_of(), rig.all_files());
+      let stale = replace(&rig, &mut |k| {
+        if k == last {
+          rig.with(|s| s.generation += 1);
+        }
+      });
+      assert!(stale.is_err());
+      let after = (rig.state_of(), rig.all_files());
+      assert_eq!(after.1, before.1, "no list or flat file left");
+      assert_eq!(after.0 .0, before.0 .0);
+      assert_eq!((after.0 .1).0, (before.0 .1).0);
+      assert_eq!((after.0 .1).2, (before.0 .1).2 + 1);
+      // A read that fails while the flat file is being written.
+      let (rig, _) = make();
+      let before = (rig.state_of(), rig.all_files());
+      let mut begun = false;
+      let midway = replace(&rig, &mut |_| {
+        if !begun && rig.files("sp-") > 0 {
+          begun = true;
+          rig.with(|s| s.generation += 1);
+        }
+      });
+      assert!(begun && midway.is_err());
+      rig.assert_only_bumped(&before, "replace-all, midway");
+    }
+    #[test]
+    fn a_run_undone_and_redone_reports_a_reload_and_maps_a_tracked_selection_through_its_change() {
+      for records in [true, false] {
+        let rig = Rig::new(doc_of(5).as_bytes(), 1 << 20);
+        rig.carets(&[6, 12, 18]);
+        rig.run("XY", "\n");
+        let top_after = rig.text();
+        assert_eq!(top_after, "line0\nXYline1\nXYline2\nXYline3\nline4\n");
+        if !records {
+          rig.with(|s| {
+            let top = s.undo_stack.last_mut().unwrap();
+            top.sel_start = None;
+            top.sel_after = None;
+          });
+        }
+        let track = [Pos { line: 1, col: 3 }, Pos { line: 2, col: 1 }];
+        let undone = history_core(
+          &rig.state,
+          ID,
+          false,
+          (!records).then_some(&track),
+          CHUNK,
+          INTERVAL,
+          &mut |_| {},
+        )
+        .unwrap();
+        let what = format!("records {records}");
+        assert!(undone.reload_only && undone.edits.is_empty(), "{what}");
+        assert!(undone.token.is_none(), "{what}");
+        assert_eq!(undone.first_line, 1, "{what}: the line of the first change");
+        assert_eq!(rig.text(), doc_of(5), "{what}");
+        if records {
+          assert!(undone.restored.is_some() && undone.tracked.is_none());
+        } else {
+          // The ends go back through the inverse: the lower one stays in its line
+          // after the removed text, the upper one inside it falls to its start.
+          assert_eq!(
+            undone.tracked,
+            Some([Pos { line: 1, col: 1 }, Pos { line: 2, col: 0 }]),
+            "{what}"
+          );
+        }
+        let track = [Pos { line: 1, col: 1 }, Pos { line: 2, col: 0 }];
+        let redone = history_core(
+          &rig.state,
+          ID,
+          true,
+          (!records).then_some(&track),
+          CHUNK,
+          INTERVAL,
+          &mut |_| {},
+        )
+        .unwrap();
+        assert!(redone.reload_only && redone.edits.is_empty(), "{what}");
+        assert_eq!(redone.first_line, 1, "{what}");
+        assert_eq!(rig.text(), top_after, "{what}");
+        if !records {
+          assert_eq!(
+            redone.tracked,
+            Some([Pos { line: 1, col: 3 }, Pos { line: 2, col: 0 }]),
+            "{what}"
+          );
+        }
+        // The plain path, for a step that kept nothing and a call with no track.
+        rig.with(|s| {
+          let top = s.undo_stack.last_mut().unwrap();
+          top.sel_start = None;
+          top.sel_after = None;
+        });
+        let plain =
+          history_core(&rig.state, ID, false, None, CHUNK, INTERVAL, &mut |_| {}).unwrap();
+        assert!(plain.reload_only && plain.tracked.is_none(), "{what}");
+        assert_eq!(rig.text(), doc_of(5), "{what}");
+      }
+    }
+    #[test]
+    fn a_run_reports_what_changed_in_the_window_the_lines_before_it_and_a_change_over_its_edge() {
+      let run = |rig: &Rig, text: &str, sep: &str, window: (u64, u64)| {
+        rig
+          .try_run(text, sep, true, false, window, CHUNK, INTERVAL, &mut |_| {})
+          .unwrap()
+      };
+      for sep in ["\n", "\r\n"] {
+        let rig = Rig::new(doc_of(8).as_bytes(), 1 << 20);
+        rig.carets(&[6, 18, 24, 42]);
+        let result = run(&rig, "a\nb", sep, (2, 5));
+        assert!(!result.reload_only);
+        // The two carets inside the window, the later one first; the one before it
+        // adds a line to what lies above the window.
+        let edits: Vec<(u64, u64, &str, bool)> = result
+          .edits
+          .iter()
+          .map(|e| (e.start, e.end, e.text.as_str(), e.keep_start))
+          .collect();
+        let text = format!("a{sep}b");
+        assert_eq!(
+          edits,
+          vec![(24, 24, &text[..], false), (18, 18, &text[..], false)]
+        );
+        assert_eq!(result.lines_before, 1, "{sep:?}");
+        assert_eq!(result.stats.total_lines, 8 + 4 + 1);
+        assert_eq!(result.sel.count, 4);
+      }
+      // A change over the edge of the window is a reload, with no edits.
+      let rig = Rig::new(doc_of(8).as_bytes(), 1 << 20);
+      rig.put_wire(&[wire(rig.pos_of(9), rig.pos_of(15), 0)], 0);
+      let result = run(&rig, "q", "\n", (2, 5));
+      assert!(result.reload_only && result.edits.is_empty());
+      let rig = Rig::new(doc_of(8).as_bytes(), 1 << 20);
+      rig.put_wire(&[wire(rig.pos_of(30), rig.pos_of(40), 0)], 0);
+      let result = run(&rig, "q", "\n", (2, 5));
+      assert!(result.reload_only && result.edits.is_empty());
+      // A change after the window and none in it: no edits, no reload.
+      let rig = Rig::new(doc_of(8).as_bytes(), 1 << 20);
+      rig.carets(&[42]);
+      let result = run(&rig, "q", "\n", (2, 5));
+      assert!(!result.reload_only && result.edits.is_empty());
+      assert_eq!(result.lines_before, 0);
+      // The rewrite of a lone `\r` is among the edits, keeping its start.
+      for sep in ["\n", "\r\n"] {
+        let rig = Rig::new(b"a\rx\nb\n", 1 << 20);
+        rig.put_wire(&[wire(rig.pos_of(2), rig.pos_of(3), 0)], 0);
+        let result = run(&rig, "", sep, (0, 2));
+        let edits: Vec<(u64, u64, &str, bool)> = result
+          .edits
+          .iter()
+          .map(|e| (e.start, e.end, e.text.as_str(), e.keep_start))
+          .collect();
+        assert_eq!(edits, vec![(2, 3, "", false), (1, 2, sep, true)], "{sep:?}");
+      }
+    }
+    // --- bounds -------------------------------------------------------------------
+    /// What a run over many carets cost in memory, lock and files.
+    struct Metrics {
+      /// The most live bytes above where the run started, over its runs.
+      peak: i64,
+      /// The largest single allocation.
+      largest: usize,
+      /// Reads that took the lock block by block.
+      pauses: usize,
+    }
+    impl Rig {
+      /// Carets at `at`, made without going through positions.
+      fn set_carets(&self, at: &[u64]) {
+        let ctx = self.state.spill_ctx();
+        let ranges: Vec<SelRange> = at
+          .iter()
+          .map(|&o| SelRange::cursor(o, 0, None, None))
+          .collect();
+        self.with(|s| {
+          let set =
+            SelSet::from_ranges(s.sel.layout(), ctx.as_ref(), &ranges, ranges.len() - 1).unwrap();
+          s.set_sel(set);
+        });
+      }
+      /// Checkpoints the table's top layer keeps in memory.
+      fn layer_cks(&self) -> usize {
+        self.with(|s| match s.table.source() {
+          Src::Edits(layer) => layer.checkpoint_count(),
+          _ => 0,
+        })
+      }
+      /// The most the files in the spill folder may hold, from every term of what
+      /// can be in it: the lists of the journal, the sets the session and the
+      /// journal hold, the sections of a change that spilled, and one flat file.
+      /// Every file of the folder is one of those.
+      fn disk_bound(&self, interval: u64) -> u64 {
+        use std::collections::HashMap;
+        let mut bound: HashMap<PathBuf, u64> = HashMap::new();
+        fn note_set(bound: &mut HashMap<PathBuf, u64>, set: &SelSet) {
+          if let Some(path) = set.file_path() {
+            bound.insert(path, RANGE_BYTES as u64 * set.len());
+          }
+        }
+        self.with(|s| {
+          note_set(&mut bound, &s.sel);
+          for step in s.undo_stack.iter().chain(&s.redo_stack) {
+            for held in [&step.sel_start, &step.sel_after].into_iter().flatten() {
+              note_set(&mut bound, &held.set);
+            }
+            if let Some(path) = step.change.as_ref().and_then(|c| c.file_path()) {
+              let sections = step.change.as_ref().unwrap().sections().unwrap().len() as u64;
+              bound.insert(path, 16 * sections);
+            }
+            if let JournalEntry::Run(run) = &step.entry {
+              let list = &run.list;
+              let cks = crate::edit_list::ck_max(list.pre_len(), list.post_len(), interval);
+              bound.insert(
+                list.path().to_path_buf(),
+                128
+                  + crate::edit_list::RECORD_BYTES * list.records()
+                  + list.text_bytes()
+                  + crate::edit_list::CHECKPOINT_BYTES * cks,
+              );
+            }
+          }
+          // The one flat file the table may sit on.
+          let dir = self.dir.path().join("spills");
+          for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            bound.entry(path).or_insert(s.table.len() + 4096);
+          }
+        });
+        let dir = self.dir.path().join("spills");
+        let mut total = 0u64;
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+          let size = entry.metadata().unwrap().len();
+          let limit = bound[&entry.path()];
+          assert!(
+            size <= limit,
+            "{:?}: {size} bytes of {limit}",
+            entry.file_name()
+          );
+          total += size;
+        }
+        total
+      }
+    }
+    /// A command run with the pass's hook for a read of a block.
+    type Measured<'a> = dyn FnMut(&mut dyn FnMut(usize)) + 'a;
+    /// 20 characters typed at `n` carets, joined into one step, then undone and
+    /// redone; every bound checked on the way. With `from_zero` the first caret
+    /// is at offset 0, which sends the set through the external merge sort.
+    fn many_carets(n: usize, from_zero: bool) -> Metrics {
+      const CHUNK_BYTES: usize = 4096;
+      const CK_INTERVAL: u64 = 1 << 12;
+      let doc: String = (0..n).map(|i| format!("{:05}\n", i % 100_000)).collect();
+      let rig = Rig::new(doc.as_bytes(), 64 * 1024);
+      let first = if from_zero { 0 } else { 1 };
+      let at: Vec<u64> = (first..n as u64).map(|i| i * 6).collect();
+      let carets = at.len();
+      rig.set_carets(&at);
+      let (mut peak, mut largest, mut pauses) = (0i64, 0usize, 0usize);
+      let mut measure = |rig: &Rig, f: &mut Measured| {
+        let before = crate::test_alloc::live();
+        crate::test_alloc::reset_peak();
+        crate::test_alloc::reset_largest();
+        probe::reset();
+        let mut seen = 0usize;
+        f(&mut |_| {
+          seen += 1;
+          assert!(
+            rig.state.sessions.try_lock().is_ok(),
+            "the lock is held between two blocks"
+          );
+        });
+        assert_eq!(probe::reads(), [0, 0, 0], "a read under the install lock");
+        peak = peak.max(crate::test_alloc::peak() - before);
+        largest = largest.max(crate::test_alloc::largest());
+        pauses += seen;
+      };
+      for c in 0..20 {
+        measure(&rig, &mut |between| {
+          rig
+            .try_run(
+              &typed(c + 1)[c..c + 1],
+              "\n",
+              c == 0,
+              false,
+              (0, 3),
+              CHUNK_BYTES,
+              CK_INTERVAL,
+              between,
+            )
+            .unwrap();
+        });
+        assert_eq!(rig.depth(), 1, "one layer");
+        assert_eq!(rig.with(|s| s.undo_stack.len()), 1, "one step");
+        assert_eq!(
+          rig.with(|s| s.table.piece_count()),
+          1,
+          "no pieces per caret"
+        );
+        assert_eq!(rig.lists_on_disk(), 1, "one list");
+      }
+      let want_len = doc.len() + 20 * carets;
+      assert_eq!(rig.with(|s| s.table.len()), want_len as u64);
+      // A sample of the text: every caret holds the 20 characters before its line.
+      let head = if from_zero { typed(20) } else { String::new() };
+      let want = format!("{head}00000\n{}00001\n", typed(20));
+      let sample = rig.with(|s| s.table.read(0, want.len() as u64).unwrap());
+      assert_eq!(String::from_utf8(sample).unwrap(), want);
+      assert!(rig.disk_bound(CK_INTERVAL) > 0);
+      measure(&rig, &mut |between| {
+        history_mapped_core(&rig.state, ID, false, CHUNK_BYTES, CK_INTERVAL, between).unwrap();
+      });
+      assert_eq!(rig.depth(), 0, "the layer came off");
+      assert_eq!(rig.whole().len(), doc.len());
+      assert_eq!(rig.lists_on_disk(), 1, "the journal keeps the list");
+      rig.disk_bound(CK_INTERVAL);
+      measure(&rig, &mut |between| {
+        history_mapped_core(&rig.state, ID, true, CHUNK_BYTES, CK_INTERVAL, between).unwrap();
+      });
+      assert_eq!(rig.depth(), 1);
+      let cks = rig.with(|s| match &s.undo_stack.last().unwrap().entry {
+        JournalEntry::Run(run) => {
+          crate::edit_list::ck_max(run.list.pre_len(), run.list.post_len(), CK_INTERVAL)
+        }
+        _ => unreachable!(),
+      });
+      assert!(
+        rig.layer_cks() as u64 <= cks,
+        "{} of {cks}",
+        rig.layer_cks()
+      );
+      assert!(rig.layer_cks() > 1);
+      rig.disk_bound(CK_INTERVAL);
+      assert!(
+        pauses >= want_len / CHUNK_BYTES,
+        "the text was read in blocks: {pauses}"
+      );
+      close_core(&rig.state, ID);
+      assert_eq!(rig.all_files(), Vec::<String>::new());
+      Metrics {
+        peak,
+        largest,
+        pauses,
+      }
+    }
+    #[test]
+    fn a_hundred_thousand_carets_typing_keep_memory_the_lock_and_the_files_within_bounds() {
+      // The sort needs more than eight runs to merge eight blocks at once.
+      for (from_zero, small) in [(false, 20_000), (true, 40_000)] {
+        let small = many_carets(small, from_zero);
+        let large = many_carets(100_000, from_zero);
+        // More carets, the same memory.
+        assert!(
+          large.peak <= small.peak + 256 * 1024,
+          "from_zero {from_zero}: {} against {}",
+          large.peak,
+          small.peak
+        );
+        // The sort of a set that starts at 0 merges eight blocks per level whatever
+        // the count; this is the most it holds, which a smaller set has not reached.
+        assert!(large.peak < 4 * 1024 * 1024, "{}", large.peak);
+        assert!(
+          large.largest <= small.largest.max(512 * 1024),
+          "from_zero {from_zero}: {}",
+          large.largest
+        );
+        assert!(large.pauses > small.pauses);
+      }
+    }
+    impl Rig {
+      /// Ranges `(anchor, head)` made the session's selection, the last one main.
+      fn set_ranges(&self, at: &[(u64, u64)]) {
+        let ctx = self.state.spill_ctx();
+        let ranges: Vec<SelRange> = at
+          .iter()
+          .map(|&(a, h)| SelRange::range(a, h, None, None, 0))
+          .collect();
+        self.with(|s| {
+          let set =
+            SelSet::from_ranges(s.sel.layout(), ctx.as_ref(), &ranges, ranges.len() - 1).unwrap();
+          s.set_sel(set);
+        });
+      }
+    }
+    /// The memory a run that joins the step before it takes, when that step removed
+    /// or inserted `size` bytes at one place.
+    fn join_peak(removed: bool, size: usize) -> (i64, usize, i64) {
+      const CHUNK_BYTES: usize = 4096;
+      const CK_INTERVAL: u64 = 1 << 12;
+      let line = "0123456789abcdef\n";
+      let (rig, text) = if removed {
+        let doc = line.repeat(size / line.len());
+        let rig = Rig::new(doc.as_bytes(), 64 * 1024);
+        rig.set_ranges(&[(0, doc.len() as u64 - 4)]);
+        (rig, String::new())
+      } else {
+        let rig = Rig::new(b"abc\n", 64 * 1024);
+        rig.set_carets(&[0]);
+        (rig, line.repeat(size / line.len()))
+      };
+      let before_text = rig.text();
+      let run = |text: &str, new_group: bool| {
+        rig
+          .try_run(
+            text,
+            "\n",
+            new_group,
+            false,
+            (0, 3),
+            CHUNK_BYTES,
+            CK_INTERVAL,
+            &mut |_| {},
+          )
+          .unwrap();
+      };
+      run(&text, true);
+      // Checked before anything slow: no step between checkpoints is longer than
+      // the interval in either frame.
+      rig.with(|s| match &s.undo_stack.last().unwrap().entry {
+        JournalEntry::Run(run) => {
+          let cks = run.list.load_cks().unwrap();
+          let mut last = (0u64, 0u64);
+          for ck in cks
+            .iter()
+            .map(|c| (c.pre, c.post))
+            .chain([(run.list.pre_len(), run.list.post_len())])
+          {
+            assert!(
+              ck.0 - last.0 <= CK_INTERVAL && ck.1 - last.1 <= CK_INTERVAL,
+              "a segment of {} and {} bytes",
+              ck.0 - last.0,
+              ck.1 - last.1
+            );
+            last = ck;
+          }
+        }
+        _ => unreachable!(),
+      });
+      let live = crate::test_alloc::live();
+      crate::test_alloc::reset_peak();
+      crate::test_alloc::reset_largest();
+      run("x", false);
+      let peak = crate::test_alloc::peak() - live;
+      let largest = crate::test_alloc::largest();
+      assert_eq!(rig.with(|s| s.undo_stack.len()), 1, "joined into one step");
+      assert_eq!(rig.depth(), 1, "one layer");
+      assert_eq!(rig.lists_on_disk(), 1, "one list");
+      // The checkpoints of the joined list are the one thing that follows the size.
+      let cks = rig.with(|s| match &s.undo_stack.last().unwrap().entry {
+        JournalEntry::Run(run) => {
+          crate::edit_list::ck_max(run.list.pre_len(), run.list.post_len(), CK_INTERVAL)
+        }
+        _ => unreachable!(),
+      });
+      let joined = rig.text();
+      assert!(joined.starts_with(&format!("{text}x")) || joined.starts_with('x'));
+      rig.history(false);
+      assert!(rig.text() == before_text, "undone to the text before");
+      rig.history(true);
+      assert!(rig.text() == joined, "redone to the joined text");
+      (peak, largest, cks as i64)
+    }
+    /// The memory a run takes that inserts `size` bytes of text, its breaks `\n`,
+    /// written as `\r\n`, at one caret; the argument itself is made before.
+    fn insert_peak(size: usize) -> (i64, usize, i64) {
+      const CHUNK_BYTES: usize = 4096;
+      const CK_INTERVAL: u64 = 1 << 12;
+      let line = "0123456789abcde\n";
+      let rig = Rig::new(b"abc\n", 64 * 1024);
+      rig.set_carets(&[0]);
+      let args = json!({ "text": line.repeat(size / line.len()) });
+      let live = crate::test_alloc::live();
+      crate::test_alloc::reset_peak();
+      crate::test_alloc::reset_largest();
+      run_core(
+        &rig.state,
+        ID,
+        "replace_selection",
+        &args,
+        "\r\n",
+        rig.sgen(),
+        (0, 3),
+        true,
+        false,
+        CHUNK_BYTES,
+        CK_INTERVAL,
+        &mut |_| {},
+      )
+      .unwrap();
+      let peak = crate::test_alloc::peak() - live;
+      let largest = crate::test_alloc::largest();
+      let lines = size / line.len();
+      assert_eq!(rig.with(|s| s.table.len()), (lines * 17 + 4) as u64);
+      let head = rig.with(|s| s.table.read(0, 34).unwrap());
+      assert_eq!(head, b"0123456789abcde\r\n0123456789abcde\r\n");
+      let cks = rig.with(|s| match &s.undo_stack.last().unwrap().entry {
+        JournalEntry::Run(run) => {
+          crate::edit_list::ck_max(run.list.pre_len(), run.list.post_len(), CK_INTERVAL)
+        }
+        _ => unreachable!(),
+      });
+      (peak, largest, cks as i64)
+    }
+    #[test]
+    fn a_whole_file_window_over_many_carets_keeps_the_edits_within_the_budget() {
+      // Short and long insertions just under the edge of the budget, and a count
+      // past it.
+      let long = "y".repeat(INLINE_EDIT_MAX + 76);
+      for (n, text, over) in [
+        (10_000usize, "x", false),
+        (36_000, "x", false),
+        (36_000, long.as_str(), false),
+        (100_000, "x", true),
+      ] {
+        let doc = "abcde\n".repeat(n);
+        let rig = Rig::new(doc.as_bytes(), 64 * 1024);
+        let at: Vec<u64> = (0..n as u64).map(|i| i * 6).collect();
+        rig.set_carets(&at);
+        let live = crate::test_alloc::live();
+        crate::test_alloc::reset_peak();
+        let result = rig
+          .try_run(
+            text,
+            "\n",
+            true,
+            false,
+            (0, rig.last_line()),
+            4096,
+            4096,
+            &mut |_| {},
+          )
+          .unwrap();
+        let peak = crate::test_alloc::peak() - live;
+        assert_eq!(
+          rig.with(|s| s.table.len()),
+          (n * (5 + text.len() + 1)) as u64
+        );
+        if over {
+          // The window's changes do not fit the budget: the view reloads.
+          assert!(result.reload_only && result.edits.is_empty());
+        } else {
+          assert!(!result.reload_only);
+          assert_eq!(result.edits.len(), n);
+        }
+        let sent = serde_json::to_vec(&result).unwrap().len() as u64;
+        assert!(sent <= 2 * WINDOW_BUDGET_BYTES, "{n}: {sent} bytes");
+        // The edits are held once, as they are returned: a change is charged 56 bytes
+        // and its text, an edit takes about 1.6 times that, and the list grows a
+        // block at a time. So the pass takes under 2.5 times the budget, its own
+        // blocks included, at the edge of the budget and past it.
+        assert!(peak < 5 * WINDOW_BUDGET_BYTES as i64 / 2, "{n}: {peak}");
+      }
+    }
+    /// The text with every break written as `sep`, as a whole string.
+    fn converted(text: &str, sep: &str) -> String {
+      text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', sep)
+    }
+    /// Texts whose breaks sit on and around the edge of a block, and texts of
+    /// nothing but breaks.
+    fn break_texts() -> Vec<String> {
+      let tails = [
+        "\r\n", "\r", "\n", "\r\r\n", "\rx", "\r\r", "\n\r", "\r\n\r\n",
+      ];
+      let mut all = Vec::new();
+      for pad in [
+        TEXT_BLOCK - 2,
+        TEXT_BLOCK - 1,
+        TEXT_BLOCK,
+        TEXT_BLOCK + 1,
+        2 * TEXT_BLOCK - 1,
+      ] {
+        for tail in tails {
+          all.push(format!("{}{tail}", "x".repeat(pad)));
+          all.push(format!("{}{tail}z", "x".repeat(pad)));
+        }
+      }
+      all.push("ab\r".to_string());
+      for unit in ["\r\n", "\r", "\n", "\r\r\n", "\n\r", "\r\n\r"] {
+        all.push(unit.repeat(TEXT_BLOCK / 2 + 3));
+      }
+      all
+    }
+    #[test]
+    fn the_breaks_of_an_inserted_text_are_written_as_the_separator_whatever_the_blocks() {
+      for sep in ["\n", "\r\n"] {
+        for text in break_texts() {
+          let want = converted(&text, sep);
+          let tag = format!(
+            "{sep:?}, {} bytes, ends {:?}",
+            text.len(),
+            &text[text.len().saturating_sub(4)..]
+          );
+          // As it is fed to the list, in blocks.
+          let mut got = Vec::new();
+          feed_text(&text, sep, &mut |bytes| {
+            assert!(bytes.len() <= 2 * TEXT_BLOCK + 2, "{tag}");
+            got.extend_from_slice(bytes);
+            Ok(())
+          })
+          .unwrap();
+          assert!(got == want.as_bytes(), "{tag}: fed");
+          // As a run puts it in the text.
+          let rig = Rig::new(b"ab\n", 1 << 20);
+          rig.set_carets(&[0]);
+          rig
+            .try_run(&text, sep, true, false, (0, 0), 4096, 4096, &mut |_| {})
+            .unwrap();
+          assert!(rig.text() == format!("{want}ab\n"), "{tag}: inserted");
+        }
+      }
+    }
+    #[test]
+    fn a_change_that_is_not_text_is_an_error_only_when_the_view_does_not_reload() {
+      use crate::edit_list::watching::{
+        watched,
+        Seen::{Bad, Cross, Good},
+      };
+      // The view reloads, whatever else the watch held: no error.
+      for seen in [
+        &[Bad, Cross][..],
+        &[Cross, Bad],
+        &[Good, Good, Good, Good, Bad],
+        &[Bad, Good, Good, Good, Good],
+      ] {
+        assert!(matches!(watched_edits(watched(seen)), Ok(None)), "{seen:?}");
+      }
+      // Otherwise the first one is the error.
+      for seen in [&[Bad][..], &[Bad, Bad], &[Good, Bad, Good]] {
+        assert_eq!(
+          watched_edits(watched(seen)).unwrap_err(),
+          NOT_UTF8,
+          "{seen:?}"
+        );
+      }
+      // And with only text every edit comes back.
+      let edits = watched_edits(watched(&[Good, Good])).unwrap().unwrap();
+      assert_eq!(edits.len(), 2);
+    }
+    #[test]
+    fn long_insertions_in_one_window_are_charged_without_their_text_and_do_not_reload() {
+      // 2,500 insertions of more than `INLINE_EDIT_MAX` bytes: their text is not
+      // kept, so they take far less than the budget (charged with the first
+      // 1,024 bytes of each they would not fit it).
+      let n = 2500usize;
+      let rig = Rig::new("abc\n".repeat(n).as_bytes(), 64 * 1024);
+      let at: Vec<u64> = (0..n as u64).map(|i| i * 4).collect();
+      rig.set_carets(&at);
+      let text = "y".repeat(INLINE_EDIT_MAX + 76);
+      let result = rig
+        .try_run(
+          &text,
+          "\n",
+          true,
+          false,
+          (0, rig.last_line()),
+          4096,
+          4096,
+          &mut |_| {},
+        )
+        .unwrap();
+      assert!(!result.reload_only);
+      assert_eq!(result.edits.len(), n);
+      assert!(result
+        .edits
+        .iter()
+        .all(|e| e.text.is_empty() && e.len == Some(text.len() as u64)));
+    }
+    #[test]
+    fn a_large_text_inserted_at_one_caret_takes_memory_independent_of_its_size() {
+      let small = insert_peak(1 << 20);
+      let large = insert_peak(16 << 20);
+      // Beyond the argument, only the checkpoints of the list follow the size.
+      let cks = 3 * crate::edit_list::CHECKPOINT_BYTES as i64 * (large.2 - small.2);
+      assert!(
+        large.0 <= small.0 + 64 * 1024 + cks,
+        "{} against {}",
+        large.0,
+        small.0
+      );
+      assert!(
+        large.1 as i64
+          <= small.1.max(256 * 1024) as i64
+            + 2 * crate::edit_list::CHECKPOINT_BYTES as i64 * large.2,
+        "the largest allocation {} against {}",
+        large.1,
+        small.1
+      );
+      assert!(large.0 < 2 * 1024 * 1024, "{}", large.0);
+    }
+    #[test]
+    fn a_join_after_a_large_removal_or_insertion_takes_the_same_memory_whatever_its_size() {
+      for removed in [true, false] {
+        let small = join_peak(removed, 1 << 20);
+        let large = join_peak(removed, 8 << 20);
+        let what = if removed { "removed" } else { "inserted" };
+        // What follows the size is the checkpoints the joined list is built with,
+        // and a vector of them grows by doubling.
+        let cks = 3 * crate::edit_list::CHECKPOINT_BYTES as i64 * (large.2 - small.2);
+        assert!(
+          large.0 <= small.0 + 64 * 1024 + cks,
+          "{what}: {} against {}",
+          large.0,
+          small.0
+        );
+        assert!(
+          large.1 <= small.1.max(256 * 1024),
+          "{what}: the largest allocation {} against {}",
+          large.1,
+          small.1
+        );
+        assert!(large.0 < 2 * 1024 * 1024, "{what}: {}", large.0);
+      }
+    }
+    #[test]
+    fn a_list_only_the_journal_holds_keeps_no_checkpoints_and_its_memory_does_not_follow_the_text()
+    {
+      let resident = |lines: usize| -> (i64, usize) {
+        let rig = Rig::new(doc_of_wide(lines).as_bytes(), 1 << 20);
+        let at: Vec<u64> = vec![0, 9, 18];
+        rig.carets(&at);
+        let before = crate::test_alloc::live();
+        rig
+          .try_run("ab", "\n", true, false, (0, 3), CHUNK, 64, &mut |_| {})
+          .unwrap();
+        let during = rig.layer_cks();
+        assert!(during > 1);
+        history_mapped_core(&rig.state, ID, false, CHUNK, 64, &mut |_| {}).unwrap();
+        assert_eq!(rig.depth(), 0);
+        // The step went to the redo stack; its list is held by that alone.
+        let held = crate::test_alloc::live() - before;
+        (held, during)
+      };
+      let (small, small_cks) = resident(300);
+      let (large, large_cks) = resident(30_000);
+      assert!(large_cks > small_cks * 10, "{large_cks} {small_cks}");
+      assert!(
+        (large - small).abs() < 4096,
+        "the memory left follows the text: {small} and {large}"
+      );
+    }
+    /// Lines of 10 bytes, so that a text has many checkpoints.
+    fn doc_of_wide(n: usize) -> String {
+      (0..n)
+        .map(|i| format!("{:08}\n", i % 100_000_000))
+        .collect()
     }
   }
   /// Windows that cut a long line: which line gets what, where the cuts fall,

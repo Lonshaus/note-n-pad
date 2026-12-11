@@ -61,6 +61,8 @@ impl<'a> Cursor<'a> {
           self.at = 0;
           let n = (*count - self.index).min(BLOCK as u64) as usize;
           if n > 0 {
+            #[cfg(test)]
+            crate::edit_list::probe::count(crate::edit_list::probe::Kind::Section);
             let mut bytes = Vec::with_capacity(n * REC);
             file.read_into(self.index * REC as u64, n * REC, &mut bytes)?;
             for rec in bytes.chunks_exact(REC) {
@@ -134,6 +136,15 @@ impl<'a> Writer<'a> {
       }
     }
     if let Some(done) = self.last.replace((len, ins)) {
+      self.put(done)?;
+    }
+    self.pushed += 1;
+    Ok(())
+  }
+  /// A section as it is, joined to nothing: `invertedDesc` keeps the sections it
+  /// swaps as they are.
+  fn push_raw(&mut self, sec: Sec) -> Result<(), String> {
+    if let Some(done) = self.last.replace(sec) {
       self.put(done)?;
     }
     self.pushed += 1;
@@ -333,8 +344,18 @@ impl ChangeMap {
       }
     }
   }
+  /// The sections of the inverse of this change, written out (`invertedDesc`).
+  pub fn inverted(&self, ctx: Option<&SpillCtx>) -> Result<ChangeMap, String> {
+    let mut out = Writer::new(ctx);
+    let mut cursor = Cursor::new(self, true);
+    while let Some(sec) = cursor.next()? {
+      out.push_raw(sec)?;
+    }
+    out.finish()
+  }
   /// `mapPos`: `pos` through this change, or through its inverse. `assoc` below
   /// zero keeps a position before text inserted at it.
+  #[cfg(test)]
   pub fn map_pos(&self, pos: u64, assoc: i8, inverted: bool) -> Result<u64, String> {
     let (mut pos_a, mut pos_b) = (0u64, 0u64);
     let mut cursor = Cursor::new(self, inverted);
@@ -362,6 +383,7 @@ impl ChangeMap {
   }
   /// `SelectionRange.map`: the two ends of a selection through this change, or
   /// through its inverse.
+  #[cfg(test)]
   pub fn map_selection(
     &self,
     anchor: u64,
@@ -389,14 +411,91 @@ impl ChangeMap {
     ChangeMap(Arc::new(Store::Mem(sections.to_vec())))
   }
   /// Whether the sections are in a spill file.
-  #[cfg(test)]
   pub fn spilled(&self) -> bool {
     matches!(*self.0, Store::File { .. })
+  }
+  /// Where the sections are, when in a spill file.
+  #[cfg(test)]
+  pub fn file_path(&self) -> Option<std::path::PathBuf> {
+    match &*self.0 {
+      Store::Mem(_) => None,
+      Store::File { file, .. } => Some(file.path().to_path_buf()),
+    }
+  }
+  /// A mapper of positions through this change, or through its inverse, for
+  /// queries that do not go back: a run of them reads the sections once.
+  pub fn mapper(&self, inverted: bool) -> Mapper<'_> {
+    Mapper {
+      map: self,
+      inverted,
+      cursor: Cursor::new(self, inverted),
+      cur: None,
+      pos_a: 0,
+      pos_b: 0,
+      last: 0,
+    }
+  }
+}
+/// `ChangeMap::map_pos` for positions asked in ascending order: the sections
+/// already passed are not read again. A position below the one before it starts
+/// over.
+pub struct Mapper<'a> {
+  map: &'a ChangeMap,
+  inverted: bool,
+  cursor: Cursor<'a>,
+  /// The section the last query stopped in.
+  cur: Option<Sec>,
+  pos_a: u64,
+  pos_b: u64,
+  last: u64,
+}
+
+impl Mapper<'_> {
+  pub fn map(&mut self, pos: u64, assoc: i8) -> Result<u64, String> {
+    if pos < self.last {
+      self.cursor = Cursor::new(self.map, self.inverted);
+      self.cur = None;
+      self.pos_a = 0;
+      self.pos_b = 0;
+    }
+    self.last = pos;
+    loop {
+      let sec = match self.cur {
+        Some(sec) => Some(sec),
+        None => {
+          self.cur = self.cursor.next()?;
+          self.cur
+        }
+      };
+      let Some((len, ins)) = sec else {
+        return Ok(self.pos_b);
+      };
+      let end_a = self.pos_a + len;
+      if ins < 0 {
+        if end_a > pos {
+          return Ok(self.pos_b + (pos - self.pos_a));
+        }
+        self.pos_b += len;
+      } else {
+        let ins = ins as u64;
+        if end_a > pos || (end_a == pos && assoc < 0 && len == 0) {
+          return Ok(if pos == self.pos_a || assoc < 0 {
+            self.pos_b
+          } else {
+            self.pos_b + ins
+          });
+        }
+        self.pos_b += ins;
+      }
+      self.pos_a = end_a;
+      self.cur = None;
+    }
   }
 }
 /// `SelectionRange.map` over any mapping of a position: an empty range maps its
 /// position with `assoc`; otherwise the lower end maps with +1 and the upper with
 /// -1, and each end keeps its role.
+#[cfg(test)]
 pub fn map_selection_with(
   anchor: u64,
   head: u64,
@@ -414,6 +513,46 @@ pub fn map_selection_with(
   } else {
     (to, from)
   })
+}
+/// The change that replaces each `(from, to, inserted_len)` pushed, in ascending
+/// order and not overlapping, built as they come (`ChangeSet.of`): for a command
+/// at many ranges, whose edits are not held in memory.
+pub struct Spans<'a> {
+  writer: Writer<'a>,
+  pos: u64,
+}
+
+impl<'a> Spans<'a> {
+  pub fn new(ctx: Option<&'a SpillCtx>) -> Self {
+    Spans {
+      writer: Writer::new(ctx),
+      pos: 0,
+    }
+  }
+  pub fn push(&mut self, from: u64, to: u64, ins: u64) -> Result<(), String> {
+    if from > to || from < self.pos {
+      return Err("edits overlap".to_string());
+    }
+    if from == to && ins == 0 {
+      return Ok(());
+    }
+    if from > self.pos {
+      self.writer.add(from - self.pos, -1, false)?;
+    }
+    self.writer.add(to - from, ins as i64, false)?;
+    self.pos = to;
+    Ok(())
+  }
+  /// The change over a text of `doc_len` bytes.
+  pub fn finish(mut self, doc_len: u64) -> Result<ChangeMap, String> {
+    if self.pos > doc_len {
+      return Err("edits overlap".to_string());
+    }
+    if self.pos < doc_len {
+      self.writer.add(doc_len - self.pos, -1, false)?;
+    }
+    self.writer.finish()
+  }
 }
 /// The change of an indent or outdent pass, built as its edits are found: the
 /// text it works on starts at `start` and each edit is given at its offset in the
@@ -655,6 +794,45 @@ mod tests {
       .unwrap()
       .count();
     assert!(after < left, "the files go with their owners");
+  }
+
+  #[test]
+  fn a_mapper_gives_what_map_pos_gives_whatever_the_order_of_the_queries() {
+    let dir = tempdir().unwrap();
+    let ctx = SpillCtx::new(dir.path().join("spills"), Some(64));
+    let mut edits = Vec::new();
+    for line in 0..40u64 {
+      edits.push((line * 5, line * 5 + (line % 3), line % 4));
+    }
+    let mem = ChangeMap::of_edits(&edits, 200, None).unwrap();
+    let file = ChangeMap::of_edits(&edits, 200, Some(&ctx)).unwrap();
+    assert!(file.spilled() && !mem.spilled());
+    assert!(file.file_path().is_some());
+    for map in [&mem, &file] {
+      for inverted in [false, true] {
+        let top = if inverted { 200 + 40 } else { 200 };
+        // Ascending, as a pass over a sorted set asks, with both associations.
+        let mut mapper = map.mapper(inverted);
+        for pos in 0..=top {
+          for assoc in [-1, 1] {
+            assert_eq!(
+              mapper.map(pos, assoc).unwrap(),
+              map.map_pos(pos, assoc, inverted).unwrap(),
+              "{pos} {assoc} {inverted}"
+            );
+          }
+        }
+        // A position below the one before it starts over.
+        assert_eq!(
+          mapper.map(3, 1).unwrap(),
+          map.map_pos(3, 1, inverted).unwrap()
+        );
+        assert_eq!(
+          mapper.map(top, -1).unwrap(),
+          map.map_pos(top, -1, inverted).unwrap()
+        );
+      }
+    }
   }
 
   #[derive(serde::Deserialize)]
