@@ -16,6 +16,7 @@ mod diag;
 #[cfg(target_os = "macos")]
 mod dock;
 mod dock_labels;
+mod edit_list;
 mod edition;
 mod encoding;
 mod file_drop;
@@ -49,11 +50,13 @@ mod privacy;
 mod project;
 mod range_edit;
 mod replace_layer;
+mod sel_set;
 mod settings;
 mod shortcut;
 mod shortcuts;
 mod snapshot_lock;
 mod spill;
+mod step_map;
 #[cfg_attr(not(all(target_os = "macos", feature = "storekit")), allow(dead_code))]
 mod store_state;
 #[cfg(all(target_os = "macos", feature = "storekit"))]
@@ -3245,6 +3248,11 @@ pub fn run() {
       windowed::windowed_offset_pos,
       windowed::windowed_pos_offset,
       windowed::windowed_apply,
+      windowed::windowed_note_selection,
+      windowed::windowed_sel_in,
+      windowed::windowed_sel_replace,
+      windowed::windowed_sel_set_one,
+      windowed::windowed_run,
       windowed::windowed_undo,
       windowed::windowed_redo,
       windowed::windowed_save,

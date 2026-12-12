@@ -335,7 +335,7 @@ close_windowed
 e2e_wait_until sp_count_is 0
 check "closing the tab removed the spill file" "$(sp_count)" "0"
 
-echo "=== 2. a click queued behind an undo is carried through the text the undo puts back ==="
+echo "=== 2. a click queued behind an undo is carried through the text the undo puts back and the typing that replaces it ==="
 cp "$WORK/doc2.log" "$WORK/doc2.orig"
 open_windowed "$WORK/doc2.log" 2
 delete_screenful 500
@@ -345,39 +345,44 @@ e2e_wait_until sp_count_is 1
 C=$((P + 5 * LINE_BYTES + 7))
 echo "click at byte $C of the file after the deletion"
 # One synchronous turn: the undo takes its hold, a is queued behind it as text,
-# the click joins the queue at its place, and b is queued behind the click.
+# the click joins the queue at its place, and b is queued behind the click. The
+# undo puts back the selection [P, P + L), which a replaces; the click, carried
+# through the undo and the replacement, lands at byte C + 1, where b goes in.
 QUEUED=$(e2e_read "$DL" "(()=>{__t.mod('z');__t.key('a');const ok=__auto.windowedPointerSelect($C);__t.key('b');return String(ok)+':'+String(__auto.windowedReplayLength());})()")
 check "the click was made and the queue holds a, the click and b" "$QUEUED" "true:3"
 e2e_wait_until _e2e_eval_equals "$DL" "$(js_idle)" "true"
 sleep 2
-check "the file grew by the two letters" "$(e2e_read "$DL" "$(js_total)")" "$((SIZE + 2))"
-save_active
+# The file the queue should leave: the original with [P, P + L) replaced by a,
+# then b put in at byte C + 1, and where byte C + 2 (after b) is.
 cat >"$WORK/check2.py" <<'PYEOF'
 import sys
 
-orig = open(sys.argv[1], 'rb').read()
-new = open(sys.argv[2], 'rb').read()
+mode = sys.argv[1]
+orig = open(sys.argv[2], 'rb').read()
 c = int(sys.argv[3])
 l = int(sys.argv[4])
 p = int(sys.argv[5])
-at = c + l + 1
-# Where the first differing byte is: the a, typed at the caret the undo left.
-k = next((i for i in range(min(len(orig), len(new))) if orig[i] != new[i]), len(orig))
-expect = orig[:k] + b'a' + orig[k:]
-expect = expect[:at] + b'b' + expect[at:]
-# Without the b at at and the a at k, the file must be the original.
-rest = new[:at] + new[at + 1:] if new[at:at + 1] == b'b' else b''
-rest = rest[:k] + rest[k + 1:] if rest[k:k + 1] == b'a' else b''
-print('length', 'true' if len(new) == len(orig) + 2 else 'false')
-print('b', 'true' if len(new) > at and new[at:at + 1] == b'b' else 'false')
-print('a', 'true' if rest == orig and p <= k <= p + l else 'false')
-print('whole', 'true' if new == expect else 'false')
+typed = orig[:p] + b'a' + orig[p + l:]
+expect = typed[:c + 1] + b'b' + typed[c + 1:]
+if mode == 'caret':
+    before = expect[:c + 2]
+    print(before.count(b'\n'), len(before) - (before.rfind(b'\n') + 1))
+else:
+    new = open(sys.argv[6], 'rb').read()
+    print('length', 'true' if len(new) == len(orig) - l + 2 else 'false')
+    print('b', 'true' if new[c + 1:c + 2] == b'b' else 'false')
+    print('a', 'true' if new[p:p + 1] == b'a' else 'false')
+    print('whole', 'true' if new == expect else 'false')
 PYEOF
-RESULT=$(python3 "$WORK/check2.py" "$WORK/doc2.orig" "$WORK/doc2.log" "$C" "$L" "$P")
-check "the saved file is $((SIZE + 2)) bytes" "$(printf '%s\n' "$RESULT" | awk '$1=="length"{print $2}')" "true"
-check "the byte at C + L + 1 is b (the click moved with the put-back text)" "$(printf '%s\n' "$RESULT" | awk '$1=="b"{print $2}')" "true"
-check "removing a and b leaves the original, and a lies within the span the undo put back" "$(printf '%s\n' "$RESULT" | awk '$1=="a"{print $2}')" "true"
-check "the saved file is the original with a and b added, nothing else" "$(printf '%s\n' "$RESULT" | awk '$1=="whole"{print $2}')" "true"
+read -r CARET_LINE CARET_COL <<<"$(python3 "$WORK/check2.py" caret "$WORK/doc2.orig" "$C" "$L" "$P")"
+check "the file is $((L - 2)) bytes shorter than the original" "$(e2e_read "$DL" "$(js_total)")" "$((SIZE - L + 2))"
+check "the selection is a caret after b" "$(e2e_read "$DL" "(()=>{const g=__auto.windowedGlobalSel();return g.anchor.line+':'+g.anchor.col+' '+g.head.line+':'+g.head.col;})()")" "$CARET_LINE:$CARET_COL $CARET_LINE:$CARET_COL"
+save_active
+RESULT=$(python3 "$WORK/check2.py" file "$WORK/doc2.orig" "$C" "$L" "$P" "$WORK/doc2.log")
+check "the saved file is $((SIZE - L + 2)) bytes" "$(printf '%s\n' "$RESULT" | awk '$1=="length"{print $2}')" "true"
+check "the byte at C + 1 is b (the click moved with the put-back text and the typing)" "$(printf '%s\n' "$RESULT" | awk '$1=="b"{print $2}')" "true"
+check "a stands at P, where the selection the undo put back began" "$(printf '%s\n' "$RESULT" | awk '$1=="a"{print $2}')" "true"
+check "the saved file is the original with [P, P + L) replaced by a and b put in at C + 1" "$(printf '%s\n' "$RESULT" | awk '$1=="whole"{print $2}')" "true"
 check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
 close_windowed
 e2e_wait_until sp_count_is 0

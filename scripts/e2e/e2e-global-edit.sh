@@ -251,6 +251,10 @@ total() {
 gsel() {
   e2e_read "$DL" "JSON.stringify(__auto.windowedGlobalSel())"
 }
+# The ends of the selection, as "line:col line:col".
+gends() {
+  gsel | jq -r '"\(.anchor.line):\(.anchor.col) \(.head.line):\(.head.col)"'
+}
 ginfo() {
   e2e_read "$DL" "String(__auto.windowedGlobalInfo().$1)"
 }
@@ -890,9 +894,6 @@ e2e_wait_eval "$DL" "String(__auto.getTabs()[$((WIN_TAB - 1))].active && __auto.
 echo "--- the syntax moves after Go To line 10000, and through a swap ---"
 # Without a language the syntax moves go to the start of the file, not of the
 # loaded part; a Select Line selection is turned toward the Shift key first.
-gends() {
-  gsel | jq -r '"\(.anchor.line):\(.anchor.col) \(.head.line):\(.head.col)"'
-}
 # Go To line 10000: a caret at line 9999 in a window that does not start the file.
 goto_10000() {
   evl "$DL" "__auto.windowedGoto(10000)" >/dev/null
@@ -1050,6 +1051,7 @@ release_reads
 settle
 e2e_wait_until 60 _e2e_eval_equals "$DL" "$(js_total)" "$BASE_SIZE"
 check "the undo ran after the indentation: the file is as it was" "$(total)" "$BASE_SIZE"
+check "the undo put back the selection Select All made before the indentation" "$(e2e_read "$DL" "String(__t.isAll($END_LINE,$END_COL))")" "true"
 close_windowed
 echo "--- a click in the window is carried through the indentation ---"
 begin_doc
@@ -1215,18 +1217,20 @@ check "the saved file is empty" "$(file_size "$DOC")" "0"
 
 echo "=== 13. type in the window, Select All, undo, Delete ==="
 begin_doc
+TYPED_AT=$(gends)
+check "the caret is at the start of the file before the typing" "$TYPED_AT" "0:0 0:0"
 evl "$DL" "__t.focus();document.execCommand('insertText',false,'abc')" >/dev/null
 e2e_wait_eval "$DL" "$(js_total)" "$((BASE_SIZE + 3))"
 select_all
 press_mod z
 e2e_wait_until 60 _e2e_eval_equals "$DL" "$(js_total)" "$BASE_SIZE"
 settle
-check "the selection still covers the file after the undo" "$(e2e_read "$DL" "String(__t.isAll($END_LINE,$END_COL))")" "true"
+check "the undo put the caret back where the typing began" "$(gends)" "$TYPED_AT"
 press Delete
 settle
-e2e_wait_until 60 _e2e_eval_equals "$DL" "$(js_total)" "0"
+e2e_wait_until 60 _e2e_eval_equals "$DL" "$(js_total)" "$((BASE_SIZE - 1))"
 close_windowed
-check "the saved file is empty" "$(file_size "$DOC")" "0"
+check "the saved file is the original without the character after the caret" "$(file_sha256 "$DOC")" "$(tail -c +2 "$WORK/base.log" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)"
 
 echo "=== 14. an undo queued before a composition runs in the shadow ==="
 # Select All, Shift+Up (a swap, held at its read), Cmd/Ctrl+Z (queued behind
@@ -1256,6 +1260,8 @@ diag_state() {
 shadow_run() {
   # $1 shadow or plain; sets SHADOW_SHA.
   begin_doc
+  local typed_at
+  typed_at=$(gends)
   evl "$DL" "__t.focus();document.execCommand('insertText',false,'abc')" >/dev/null
   e2e_wait_eval "$DL" "$(js_total)" "$((BASE_SIZE + 3))"
   select_all
@@ -1276,6 +1282,7 @@ shadow_run() {
     settle
     e2e_wait_until 60 _e2e_eval_equals "$DL" "$(js_total)" "$BASE_SIZE"
   fi
+  check "$1: the undo put back the selection held before the typing" "$(gends)" "$typed_at"
   diag_state "$1 before Delete"
   press Delete
   settle
