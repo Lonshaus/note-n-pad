@@ -66,6 +66,76 @@ export async function drainQueued<T>(
     left(0);
   }
 }
+/** Tasks that run one at a time, in the order they were given. A task that
+ *  fails is logged and the ones after it still run. */
+export class OpenChain {
+  #tail: Promise<void> = Promise.resolve();
+  #count = 0;
+  readonly #settled: () => Promise<void>;
+  readonly #waiting: (n: number) => void;
+  /** `settled` resolves once the confirm or message an earlier open left up is
+   *  answered. `waiting` reports how many `open` tasks have not started. */
+  constructor(settled: () => Promise<void>, waiting: (n: number) => void) {
+    this.#settled = settled;
+    this.#waiting = waiting;
+  }
+  /** Append `task` as it is. */
+  run(task: () => Promise<void>): Promise<void> {
+    const step = this.#tail.then(async () => {
+      try {
+        await task();
+      } catch (err) {
+        console.error('an open task failed', err);
+      }
+    });
+    this.#tail = step;
+    return step;
+  }
+  /** Append `task`, which starts once `settled` resolves. */
+  open(task: () => Promise<void>): Promise<void> {
+    this.#count += 1;
+    this.#waiting(this.#count);
+    return this.run(async () => {
+      await this.#settled();
+      this.#count -= 1;
+      this.#waiting(this.#count);
+      await task();
+    });
+  }
+  /** Resolves once every task appended so far, and every one appended while it
+   *  waits, has finished. */
+  async idle(): Promise<void> {
+    let tail: Promise<void>;
+    do {
+      tail = this.#tail;
+      await tail;
+    } while (tail !== this.#tail);
+  }
+}
+/** Whether a ready window that a routed open left should collapse: it has no
+ *  tab, nothing is on its way in, queued or waiting, and no confirm, failed-open
+ *  report or unreadable-restore report is up. */
+export function routedOpenLeftEmpty(window: {
+  tabCount: number;
+  incoming: number;
+  queuedLeft: number;
+  opensWaiting: number;
+  pendingLargeOpen: object | null;
+  pendingLongLineOpen: object | null;
+  openFailed: string | null;
+  restoreUnreadable: readonly string[];
+}): boolean {
+  return (
+    window.tabCount === 0 &&
+    window.incoming === 0 &&
+    window.queuedLeft === 0 &&
+    window.opensWaiting === 0 &&
+    window.pendingLargeOpen === null &&
+    window.pendingLongLineOpen === null &&
+    window.openFailed === null &&
+    window.restoreUnreadable.length === 0
+  );
+}
 /** Whether a window that was opened empty for picked files ended with nothing
  *  to show: files were queued for it, nothing else was, it has no initial path
  *  and no tab, and no confirm or failed-open report is up. */

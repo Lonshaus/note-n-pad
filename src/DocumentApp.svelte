@@ -50,8 +50,10 @@
   import { resolveLanguageId } from './lib/highlight/languages';
   import {
     drainQueued,
+    OpenChain,
     parseInitialTab,
     pickedWindowEmpty,
+    routedOpenLeftEmpty,
     shouldCollapseEmptyWindow,
   } from './lib/util/openDocuments';
   import { ENCODINGS } from './lib/util/text';
@@ -1967,38 +1969,65 @@
     }
     // Settles once the `open-file-here` listener below is registered.
     let openFileListening: Promise<unknown> = Promise.resolve();
+    // Files routed here after the window is ready open one after another, and
+    // only after the queued ones: the ready announcement below is the first task.
+    const chain = new OpenChain(
+      () => documentWindow.openSettled(),
+      (n) => {
+        documentWindow.opensWaiting = n;
+      },
+    );
     // Announce the window to the core and open the files it queued meanwhile.
     // Each path opens on its own, so one failure leaves the rest.
     const announceReady = async (): Promise<void> => {
-      const ready = await invoke<WindowReady>('doc_window_ready', {
-        label: win.label,
-      });
-      const openQueued = async (item: QueuedItem): Promise<void> => {
-        if (item.kind === 'handoff') {
-          await openHandoff(item.value);
-          return;
-        }
-        if (item.kind === QUEUED_TRANSFER) {
-          // The tab a tear-off was made for is the one the role lets through.
-          if (tearOff && documentWindow.tearOffFirst === null) {
-            documentWindow.tearOffFirst = item.value;
-          }
-          await incomingTransfers.take(item.value);
-          return;
-        }
-        await documentWindow.openTab(item.value).catch((err: unknown) => {
-          console.error('opening a queued file failed', err);
+      // Set once the whole queue was drained; a task that threw leaves it null.
+      let ready = null as WindowReady | null;
+      await chain.run(async () => {
+        const answer = await invoke<WindowReady>('doc_window_ready', {
+          label: win.label,
         });
-      };
-      // Each item waits for the confirm or message the one before it left up.
-      await drainQueued(
-        ready.queued,
-        openQueued,
-        () => documentWindow.openSettled(),
-        (n) => {
-          documentWindow.queuedLeft = n;
-        },
-      );
+        const openQueued = async (item: QueuedItem): Promise<void> => {
+          if (item.kind === 'handoff') {
+            await openHandoff(item.value);
+            return;
+          }
+          if (item.kind === QUEUED_TRANSFER) {
+            // The tab a tear-off was made for is the one the role lets through.
+            if (tearOff && documentWindow.tearOffFirst === null) {
+              documentWindow.tearOffFirst = item.value;
+            }
+            await incomingTransfers.take(item.value);
+            return;
+          }
+          await documentWindow.openTab(item.value).catch((err: unknown) => {
+            console.error('opening a queued file failed', err);
+          });
+        };
+        // Each item waits for the confirm or message the one before it left up.
+        await drainQueued(
+          answer.queued,
+          openQueued,
+          () => documentWindow.openSettled(),
+          (n) => {
+            documentWindow.queuedLeft = n;
+          },
+        );
+        ready = answer;
+      });
+      if (ready === null) {
+        return;
+      }
+      // The role ended before this page could hear of it: it ends now, with the
+      // tab in, and the window is shown as the core decided.
+      if (tearOff && ready.tearOffRoleEnded) {
+        documentWindow.endTearOffRole();
+        if (ready.revealed) {
+          await invoke('reveal_self');
+        }
+      }
+      // Files routed here meanwhile open after the queued ones; the decision
+      // below reads the window once they are done.
+      await chain.idle();
       const queuedPaths = ready.queued.filter(
         (item) => item.kind === 'path',
       ).length;
@@ -2015,14 +2044,6 @@
         )
       ) {
         void collapseWindow();
-      }
-      // The role ended before this page could hear of it: it ends now, with the
-      // tab in, and the window is shown as the core decided.
-      if (tearOff && ready.tearOffRoleEnded) {
-        documentWindow.endTearOffRole();
-        if (ready.revealed) {
-          await invoke('reveal_self');
-        }
       }
     };
     // The size the window last had; null until the mount-time read resolves, so
@@ -2342,7 +2363,28 @@
     // Open a path as a tab in this window. Two producers: the workspace project
     // tree, and the shell handing over a file when the open target is "tab".
     const unlistenOpenFile = win.listen<string>('open-file-here', (event) => {
-      void missing.openFile(event.payload);
+      void chain.open(async () => {
+        try {
+          await missing.openFile(event.payload);
+        } finally {
+          // The callers that collapse an empty window held off while this open
+          // waited, so it makes that decision itself.
+          if (
+            routedOpenLeftEmpty({
+              tabCount: documentWindow.tabs.length,
+              incoming: documentWindow.incoming.size,
+              queuedLeft: documentWindow.queuedLeft,
+              opensWaiting: documentWindow.opensWaiting,
+              pendingLargeOpen: documentWindow.pendingLargeOpen,
+              pendingLongLineOpen: documentWindow.pendingLongLineOpen,
+              openFailed: documentWindow.openFailed,
+              restoreUnreadable: documentWindow.restoreUnreadable,
+            })
+          ) {
+            void collapseWindow();
+          }
+        }
+      });
     });
     openFileListening = unlistenOpenFile;
     // The project this window's tabs belong to was folded into the one above it.

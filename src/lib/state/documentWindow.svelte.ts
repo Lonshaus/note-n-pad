@@ -1923,12 +1923,15 @@ export class DocumentWindowState {
   pendingSeeds = new Map<string, Seed>();
   /** Queued items `announceReady` has not started opening. */
   queuedLeft = $state(0);
+  /** Files routed to the ready window that have not started opening. */
+  opensWaiting = $state(0);
   /** Whether the window has no tab and none on its way in. */
   get isEmpty(): boolean {
     return (
       this.tabs.length === 0 &&
       this.incoming.size === 0 &&
-      this.queuedLeft === 0
+      this.queuedLeft === 0 &&
+      this.opensWaiting === 0
     );
   }
   /** The editor built the state of tab `id` from a seed: its document is the
