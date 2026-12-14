@@ -2718,7 +2718,7 @@ fn handle_second_launch(app: &tauri::AppHandle, argv: Vec<String>, cwd: &str) {
 /// raise anything, so it does nothing rather than activating.
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 fn handle_first_launch(app: &tauri::AppHandle) {
-  let argv: Vec<String> = std::env::args().collect();
+  let argv = cmdline::lossy_args(std::env::args_os());
   let cwd = std::env::current_dir().unwrap_or_default();
   let action = cmdline::absolute_files(cmdline::parse_args(&argv), &cwd);
   apply_launch_action(app, cmdline::for_edition(action, edition::is_lite()));
@@ -2728,7 +2728,7 @@ fn handle_first_launch(app: &tauri::AppHandle) {
 /// by the time `setup` runs, and that handler has opened their windows.
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 fn launch_carries_files_at_startup() -> bool {
-  let argv: Vec<String> = std::env::args().collect();
+  let argv = cmdline::lossy_args(std::env::args_os());
   launch_windows::launch_carries_files_in_argv(&argv)
 }
 
@@ -4130,6 +4130,19 @@ mod launch_working_directory_tests {
     assert!(body.contains("let cwd = std::env::current_dir().unwrap_or_default();"));
     assert!(body.contains("cmdline::absolute_files(cmdline::parse_args(&argv), &cwd)"));
     assert!(body.contains("cmdline::for_edition(action, edition::is_lite())"));
+  }
+
+  #[test]
+  fn both_launch_paths_read_the_arguments_lossily() {
+    let source = include_str!("lib.rs");
+    let needle = "cmdline::lossy_args(std::env::args_os())";
+    assert!(body_of(source, "fn handle_first_launch(").contains(needle));
+    let at = source
+      .find("fn launch_carries_files_at_startup() -> bool {\n  let argv")
+      .unwrap();
+    let body = &source[at..];
+    assert!(body[..body.find("\n}\n").unwrap()].contains(needle));
+    assert!(!source.contains(concat!("std::env::", "args()")));
   }
 
   #[test]
