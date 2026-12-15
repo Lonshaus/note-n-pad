@@ -25,6 +25,11 @@ import {
   type DocTab,
 } from './documentWindow.svelte';
 import { READ_ONLY_DESTINATION } from '../util/protocol';
+import {
+  drainQueued,
+  OpenChain,
+  routedOpenLeftEmpty,
+} from '../util/openDocuments';
 import { detectByFilename } from '../editor/language';
 // Mocked so the tests below drive `documentWindow`'s real
 // `setBounds`/`switchTo` against a fake Tauri backend instead of
@@ -3703,5 +3708,273 @@ describe('openSettled and isEmpty', () => {
     expect(w.isEmpty).toBe(false);
     w.queuedLeft = 0;
     expect(w.isEmpty).toBe(true);
+  });
+});
+
+describe('files routed to a ready window open one at a time', () => {
+  let w: DocumentWindowState;
+  let chain: OpenChain;
+  let notes: NoteSnapshot[];
+  let sizes: Record<string, number>;
+  let reads: Record<string, string>;
+  let failing: Set<string>;
+  let slow: Record<string, Promise<void>>;
+  let readySpy: ReturnType<typeof vi.spyOn>;
+  const A = '/tmp/a.txt';
+  const B = '/tmp/b.txt';
+  const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+  /** The paths `cmd` was invoked for, in order. */
+  const callsFor = (cmd: string): string[] =>
+    mockInvoke.mock.calls
+      .filter(([c]) => c === cmd)
+      .map(([, a]) => (a as { path: string }).path);
+  const started = (path: string): boolean =>
+    callsFor('stat_file').includes(path) ||
+    callsFor('read_file_auto').includes(path) ||
+    callsFor('read_file_as').includes(path);
+  /** What the open-file-here listener hands `routedOpenLeftEmpty`. */
+  const fields = (): Parameters<typeof routedOpenLeftEmpty>[0] => ({
+    tabCount: w.tabs.length,
+    incoming: w.incoming.size,
+    queuedLeft: w.queuedLeft,
+    opensWaiting: w.opensWaiting,
+    pendingLargeOpen: w.pendingLargeOpen,
+    pendingLongLineOpen: w.pendingLongLineOpen,
+    openFailed: w.openFailed,
+    restoreUnreadable: w.restoreUnreadable,
+  });
+  /** One routed open, as the listener appends it. */
+  const routed = (path: string): Promise<void> =>
+    chain.open(async () => {
+      await w.openTab(path);
+    });
+  /** A promise and the call that resolves it. */
+  function gate(): { opened: Promise<void>; release: () => void } {
+    let release: () => void = () => {};
+    const opened = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { opened, release };
+  }
+
+  beforeEach(async () => {
+    readySpy = vi.spyOn(editionState, 'ready').mockResolvedValue();
+    editionState.lite = false;
+    notes = [];
+    sizes = {};
+    reads = {};
+    failing = new Set();
+    slow = {};
+    mockInvoke.mockReset();
+    mockInvoke.mockImplementation(((cmd: string, args?: unknown) => {
+      const a = (args ?? {}) as Record<string, unknown>;
+      const path = a['path'] as string;
+      switch (cmd) {
+        case 'list_notes':
+          return Promise.resolve(notes);
+        case 'live_doc_groups':
+          return Promise.resolve(a['groups']);
+        case 'path_writable':
+          return Promise.resolve(true);
+        case 'stat_file':
+          return Promise.resolve({ size: sizes[path] ?? 10 });
+        case 'read_file_auto':
+        case 'read_file_as': {
+          if (failing.has(path)) {
+            return Promise.reject('unreadable');
+          }
+          const decoded = {
+            content: reads[path] ?? 'text',
+            encoding: 'UTF-8',
+            had_bom: false,
+            lossy: false,
+          };
+          return (slow[path] ?? Promise.resolve()).then(() => decoded);
+        }
+        default:
+          return Promise.resolve(null);
+      }
+    }) as typeof invoke);
+    settingsState.askLongLineOpen = true;
+    settingsState.largeOpenMode = 'ask';
+    await settingsState.init().catch(() => {});
+    settingsState.askLongLineOpen = true;
+    settingsState.largeOpenMode = 'ask';
+    w = new DocumentWindowState();
+    await w.init('g', null, null);
+    w.tabs.length = 0;
+    chain = new OpenChain(
+      () => w.openSettled(),
+      (n) => {
+        w.opensWaiting = n;
+      },
+    );
+  });
+
+  afterEach(async () => {
+    readySpy.mockRestore();
+    editionState.lite = true;
+    await w.flushAll();
+  });
+
+  it('adds a file to Open Recent although the file opened after it failed', async () => {
+    const hold = gate();
+    slow[A] = hold.opened;
+    failing.add(B);
+    void routed(A);
+    void routed(B);
+    await settle();
+    hold.release();
+    await chain.idle();
+    expect(callsFor('add_recent_file')).toEqual([A]);
+    expect(w.openFailed).toBe(B);
+  });
+
+  it('keeps a failed-open message up until it is closed, and opens the next file after', async () => {
+    failing.add(A);
+    void routed(A);
+    void routed(B);
+    await settle();
+    expect(w.openFailed).toBe(A);
+    expect(started(B)).toBe(false);
+    w.dismissOpenFailed();
+    await chain.idle();
+    expect(w.openFailed).toBeNull();
+    expect(w.tabs.map((t) => t.path)).toEqual([B]);
+  });
+
+  it('asks the open mode of each large file in turn', async () => {
+    sizes[A] = LARGE_FILE_THRESHOLD + 1;
+    sizes[B] = LARGE_FILE_THRESHOLD + 1;
+    void routed(A);
+    void routed(B);
+    await settle();
+    expect(w.pendingLargeOpen?.path).toBe(A);
+    expect(started(B)).toBe(false);
+    w.cancelLargeOpen();
+    await settle();
+    expect(w.pendingLargeOpen?.path).toBe(B);
+    w.cancelLargeOpen();
+    await chain.idle();
+    expect(w.pendingLargeOpen).toBeNull();
+  });
+
+  it('asks the open mode of each long-line file in turn', async () => {
+    reads[A] = 'x'.repeat(10_001);
+    reads[B] = 'y'.repeat(10_001);
+    void routed(A);
+    void routed(B);
+    await settle();
+    expect(w.pendingLongLineOpen?.path).toBe(A);
+    expect(started(B)).toBe(false);
+    w.confirmLongLineOpen('asis');
+    await settle();
+    expect(w.pendingLongLineOpen?.path).toBe(B);
+    w.confirmLongLineOpen('asis');
+    await chain.idle();
+    expect(w.tabs.map((t) => t.path)).toEqual([A, B]);
+  });
+
+  it('is not empty while an open waits behind a failed-open message', async () => {
+    failing.add(A);
+    failing.add(B);
+    void routed(A);
+    void routed(B);
+    await settle();
+    expect(w.openFailed).toBe(A);
+    expect(w.isEmpty).toBe(false);
+    w.dismissOpenFailed();
+    await settle();
+    expect(w.openFailed).toBe(B);
+    w.dismissOpenFailed();
+    expect(w.isEmpty).toBe(true);
+  });
+
+  it('starts the queued paths before a file routed during the ready call', async () => {
+    const answer = gate();
+    const Q1 = '/tmp/q1.txt';
+    const Q2 = '/tmp/q2.txt';
+    const held = '/tmp/held.txt';
+    notes = [baseNote({ file_path: held, window_group: 'other' })];
+    const samples: boolean[] = [];
+    const sample = (): void => {
+      samples.push(routedOpenLeftEmpty(fields()));
+    };
+    const order: string[] = [];
+    const base = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(((cmd: string, args?: unknown) => {
+      const path = (args as { path?: string } | undefined)?.path;
+      if (cmd === 'doc_window_ready') {
+        return answer.opened.then(() => ({ queued: [] }));
+      }
+      if (
+        cmd === 'stat_file' &&
+        (path === Q1 || path === Q2) &&
+        !order.includes(path)
+      ) {
+        order.push(path);
+        sample();
+      }
+      if (cmd === 'focus_doc_tab') {
+        order.push('focus');
+      }
+      return base(cmd, args as never);
+    }) as typeof invoke);
+    // The announcement is the first task, as in `announceReady`.
+    const announcing = chain.run(async () => {
+      await invoke('doc_window_ready', { label: 'g' });
+      await drainQueued(
+        [Q1, Q2],
+        (path) => w.openTab(path),
+        () => w.openSettled(),
+        (n) => {
+          w.queuedLeft = n;
+        },
+      );
+    });
+    // The routed open of a path another window holds is appended before the
+    // answer arrives.
+    void routed(held);
+    sample();
+    answer.release();
+    await announcing;
+    sample();
+    await chain.idle();
+    expect(order).toEqual([Q1, Q2, 'focus']);
+    expect(samples.slice(0, 3)).toEqual([false, false, false]);
+  });
+
+  describe('a routed open that leaves nothing', () => {
+    const held = '/tmp/held.txt';
+
+    beforeEach(() => {
+      notes = [baseNote({ file_path: held, window_group: 'other' })];
+      w.pendingLargeOpen = { path: '/tmp/big.log', size: 1 };
+    });
+
+    it('leaves the window empty when it ends clean', async () => {
+      void routed(held);
+      await settle();
+      expect(callsFor('focus_doc_tab')).toEqual([]);
+      w.cancelLargeOpen();
+      expect(w.isEmpty).toBe(false);
+      await chain.idle();
+      expect(mockInvoke).toHaveBeenCalledWith('focus_doc_tab', {
+        group: 'other',
+        tabIndex: 0,
+      });
+      expect(routedOpenLeftEmpty(fields())).toBe(true);
+    });
+
+    it('does not when the waiting open failed', async () => {
+      failing.add(A);
+      void routed(A);
+      await settle();
+      w.cancelLargeOpen();
+      expect(w.isEmpty).toBe(false);
+      await chain.idle();
+      expect(w.openFailed).toBe(A);
+      expect(routedOpenLeftEmpty(fields())).toBe(false);
+    });
   });
 });

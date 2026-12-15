@@ -459,6 +459,57 @@ describe('a tab torn off its bar', () => {
     expect(late).toContain("invoke('reveal_self')");
   });
 
+  it('opens a file routed to a ready window through the chain, after the queued ones', () => {
+    const listener = body(
+      app,
+      "const unlistenOpenFile = win.listen<string>('open-file-here', (event) => {",
+    );
+    expect(listener).toContain('chain.open(');
+    expect(listener).toContain('missing.openFile(event.payload)');
+    expect(listener).not.toContain('void missing.openFile(');
+    // The collapse decision is the routed open's own, made once it has ended.
+    const finallyAt = listener.indexOf('} finally {');
+    expect(finallyAt).toBeGreaterThan(listener.indexOf('openFile('));
+    const after = listener.slice(finallyAt);
+    expect(after).toContain('routedOpenLeftEmpty(');
+    expect(after).toContain('collapseWindow()');
+    expect(after.indexOf('routedOpenLeftEmpty(')).toBeLessThan(
+      after.indexOf('collapseWindow()'),
+    );
+    const ready = body(
+      app,
+      'const announceReady = async (): Promise<void> => {',
+    );
+    // The announcement is the first task, so every routed open follows it.
+    const task = ready.slice(ready.indexOf('chain.run('));
+    expect(ready.indexOf('chain.run(')).toBeGreaterThan(-1);
+    expect(ready.indexOf('chain.run(')).toBeLessThan(
+      ready.indexOf("invoke<WindowReady>('doc_window_ready'"),
+    );
+    const inTask = task.slice(0, task.indexOf('ready = answer;'));
+    expect(inTask).toContain("invoke<WindowReady>('doc_window_ready'");
+    expect(inTask).toContain('drainQueued(');
+    // The tear-off step runs right after the queued items, not after routed opens.
+    const taskEnd = ready.indexOf('if (ready === null) {');
+    for (const call of [
+      'documentWindow.endTearOffRole();',
+      "invoke('reveal_self')",
+    ]) {
+      expect(ready.indexOf(call)).toBeGreaterThan(taskEnd);
+      expect(ready.indexOf(call)).toBeLessThan(
+        ready.indexOf('await chain.idle();'),
+      );
+    }
+    expect(ready.indexOf('await chain.idle();')).toBeGreaterThan(-1);
+    expect(ready.indexOf('await chain.idle();')).toBeLessThan(
+      ready.indexOf('pickedWindowEmpty('),
+    );
+    expect(app).toMatch(
+      /new OpenChain\(\s+\(\) => documentWindow\.openSettled\(\),/,
+    );
+    expect(app).toContain('documentWindow.opensWaiting = n;');
+  });
+
   it('stamps the theme before it mounts, loads its chrome and never shows itself while it waits', () => {
     expect(
       main.indexOf('stampTearOff(document.documentElement'),
