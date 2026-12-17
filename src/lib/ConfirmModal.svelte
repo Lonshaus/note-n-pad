@@ -8,6 +8,15 @@
   let restoreTo: Element | null = null;
   // Callbacks waiting for the last dialog to close.
   let afterClose: (() => void)[] = [];
+  // The events refused over the window while any dialog is mounted.
+  const GUARDED_EVENTS = ['keydown', 'beforeinput', 'cut', 'paste'] as const;
+
+  function guard(e: Event): void {
+    if (refusedBehindDialog(e as GuardedEvent, platform.os)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
 
   function topmost(): HTMLElement | undefined {
     let top: HTMLElement | undefined;
@@ -62,6 +71,8 @@
   import { marquee } from './util/marquee';
   import { onMount } from 'svelte';
   import { modalActsOnEscape } from './util/popupEscape';
+  import { refusedBehindDialog, type GuardedEvent } from './util/dialogGuard';
+  import { platform } from './state/platform.svelte';
 
   interface BaseProps {
     message: string;
@@ -145,6 +156,9 @@
   onMount(() => {
     if (mounted.size === 0) {
       restoreTo = document.activeElement;
+      for (const type of GUARDED_EVENTS) {
+        window.addEventListener(type, guard, true);
+      }
     }
     mounted.add(root);
     if (topmost() === root) {
@@ -154,6 +168,9 @@
       mounted.delete(root);
       const next = topmost();
       if (next === undefined) {
+        for (const type of GUARDED_EVENTS) {
+          window.removeEventListener(type, guard, true);
+        }
         if (restoreTo instanceof HTMLElement) {
           restoreTo.focus();
         }

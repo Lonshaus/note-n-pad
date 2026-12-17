@@ -77,7 +77,8 @@
     selectionRows,
     type TreeClip,
   } from './lib/util/treeClipboard';
-  import ConfirmModal from './lib/ConfirmModal.svelte';
+  import ConfirmModal, { isModalOpen } from './lib/ConfirmModal.svelte';
+  import { menuActionAllowed } from './lib/util/menuActionGate';
   import type { NoteSnapshot } from './lib/state/stickyNote.svelte';
 
   interface StickyRow {
@@ -597,11 +598,14 @@
   let clip = $state.raw<TreeClip | null>(null);
   // The row clicked last: where the Paste key puts the clip.
   let lastClicked = $state<string | null>(null);
-
+  // A dialog is up, or queued and not yet mounted.
+  function dialogUp(): boolean {
+    return dialogs.length > 0 || isModalOpen();
+  }
   // Read at each call: `dropBusy` is a plain variable, so a derived would not
   // follow it. Same conditions under which a drag may start.
   function canPaste(): boolean {
-    return clip !== null && !dropBusy && dialogs.length === 0;
+    return clip !== null && !dropBusy && !dialogUp();
   }
 
   function itemOf(row: VisibleRow): DragItem {
@@ -672,7 +676,7 @@
       row.root ||
       row.isError ||
       inlineEdit !== null ||
-      dialogs.length > 0 ||
+      dialogUp() ||
       dropBusy
     ) {
       return;
@@ -753,6 +757,10 @@
   }
 
   function showDialogs(models: DropDialog[]): void {
+    if (models.length === 0) {
+      return;
+    }
+    abortDrag();
     dialogs = [...dialogs, ...models];
   }
 
@@ -918,7 +926,7 @@
       inTextField(e.target) ||
       inTextField(document.activeElement) ||
       inlineEdit !== null ||
-      dialogs.length > 0 ||
+      dialogUp() ||
       drag !== null
     ) {
       return;
@@ -958,6 +966,7 @@
 
   function reveal(path: string): void {
     void invoke('reveal_in_finder', { path }).catch(() => {
+      abortDrag();
       revealFailed = path;
     });
   }
@@ -1263,6 +1272,14 @@
     // longer native): the inline rename field keeps its own history and
     // selection.
     const unlistenMenuAction = win.listen<string>('menu-action', (event) => {
+      if (
+        !menuActionAllowed(event.payload, {
+          transferring: false,
+          dialog: dialogUp(),
+        })
+      ) {
+        return;
+      }
       if (event.payload === 'open') {
         void pickAndOpen();
       } else if (event.payload === 'undo' || event.payload === 'redo') {

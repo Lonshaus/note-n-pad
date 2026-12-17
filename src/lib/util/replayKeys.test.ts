@@ -28,6 +28,7 @@ import {
   EDGE_COMMANDS,
   HIDDEN_EDGE_COMMANDS,
   inputWhileSelectAll,
+  historyInput,
   isSelectAllKey,
   keptScrollAfter,
   keyGuardPasses,
@@ -1482,5 +1483,21 @@ describe('bracketKeyAction', () => {
   it('takes the key without the focus only when the replay takes the input', () => {
     expect(act({ editorFocused: false })).toBe('leave');
     expect(act({ editorFocused: false, wanted: true })).toBe('queue');
+  });
+});
+
+describe('historyInput', () => {
+  it('names the undo and redo the browser asks for', () => {
+    expect(historyInput('historyUndo')).toBe('undo');
+    expect(historyInput('historyRedo')).toBe('redo');
+  });
+  it('is null for any other input', () => {
+    for (const type of [
+      'insertText',
+      'insertCompositionText',
+      'deleteContentBackward',
+    ]) {
+      expect(historyInput(type), type).toBeNull();
+    }
   });
 });

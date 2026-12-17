@@ -9,6 +9,8 @@
   import EditorShell from './lib/editor/EditorShell.svelte';
   import ConfirmModal, { isModalOpen } from './lib/ConfirmModal.svelte';
   import { popupClosesOnEscape } from './lib/util/popupEscape';
+  import { menuActionAllowed } from './lib/util/menuActionGate';
+  import { strayHistoryKey } from './lib/util/overlayKeys';
   import { marquee } from './lib/util/marquee';
   import {
     stickyNote,
@@ -308,6 +310,12 @@
   // windows and Go to Line opens CodeMirror's box. New Tab, Find and Find and
   // Replace never reach an enabled sticky menu item, so they are ignored here.
   function runMenuAction(action: string): void {
+    // A dialog over the note leaves it alone.
+    if (
+      !menuActionAllowed(action, { transferring: false, dialog: isModalOpen() })
+    ) {
+      return;
+    }
     // The find field keeps its own undo history.
     if (
       (action === 'undo' || action === 'redo') &&
@@ -371,8 +379,15 @@
   // this is the only source of its Quit/Close/Save shortcuts. Windows
   // shortcuts go through the global listener in `main.ts`, and macOS through
   // the system menu bar, so `matchStickyShortcut` returns null on both.
+  // On Windows it also takes undo and redo with the focus outside the note.
   function onStickyKeydown(event: KeyboardEvent): void {
     if ((!platform.isLinux && !platform.isWindows) || event.defaultPrevented) {
+      return;
+    }
+    const stray = strayHistoryKey(event, platform.os, document.activeElement);
+    if (stray !== null) {
+      event.preventDefault();
+      runMenuAction(stray);
       return;
     }
     const shortcut = matchStickyShortcut(event, platform.os);

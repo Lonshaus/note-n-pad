@@ -67,7 +67,7 @@
     nativeFieldHistory,
     nativeSelectAll,
   } from './lib/util/menuBar';
-  import { overlayKeyAction } from './lib/util/overlayKeys';
+  import { overlayKeyAction, strayHistoryKey } from './lib/util/overlayKeys';
   import {
     editorCopy,
     editorCut,
@@ -804,13 +804,23 @@
   // skip those. A windowed tab owns its own Cmd+Z (routed to the Rust journal
   // by the editor's keymap), so this fallback must never steal it. Select All
   // leaves a focused text field (a cell being edited) to select its own text.
+  // Without an overlay, or on a windowed tab, only an undo or redo key pressed
+  // outside the editor is taken, as the menu action.
   function onWindowKeydown(e: KeyboardEvent): void {
     if (e.key === 'Escape' && dragState.phase !== 'idle') {
       e.preventDefault();
       cancelDrag('escape');
       return;
     }
-    if (!overlayShown || e.defaultPrevented || active?.windowed !== undefined) {
+    if (e.defaultPrevented) {
+      return;
+    }
+    if (!overlayShown || active?.windowed !== undefined) {
+      const stray = strayHistoryKey(e, platform.os, document.activeElement);
+      if (stray !== null) {
+        e.preventDefault();
+        runMenuAction(stray);
+      }
       return;
     }
     const action = overlayKeyAction(e, platform.os);
@@ -1275,8 +1285,13 @@
   // to its handler. Parameterized Format actions (set-line-ending / set-encoding
   // / set-language) carry their argument after a colon. Unknown actions ignored.
   function runMenuAction(action: string): void {
-    // A tab on its way to another window is not changed from the menu.
-    if (!menuActionAllowed(action, active?.transferring === true)) {
+    // Neither a tab on its way nor a dialog's window is changed from the menu.
+    if (
+      !menuActionAllowed(action, {
+        transferring: active?.transferring === true,
+        dialog: isModalOpen(),
+      })
+    ) {
       return;
     }
     // The range edit box is modal: only the actions below act while it is open.
@@ -1314,7 +1329,6 @@
           active.windowed === undefined &&
           !boxOpen,
         fieldFocused: isNativeUndoField(document.activeElement),
-        modalOpen: isModalOpen(),
       });
       if (surface === 'field') {
         if (action === 'select-all') {
