@@ -399,7 +399,8 @@ export const ja = {
   'edition.row.stickyPinApp': '付箋をアプリにピン留め',
   'edition.row.documents': '文書の編集',
   'edition.row.markdown': 'Markdown プレビュー',
-  'edition.row.table': 'CSV / TSV 表モード',
+  'edition.row.tableView': 'CSV / TSV 表モードの閲覧',
+  'edition.row.tableEdit': 'CSV / TSV 表モードの編集',
   'edition.row.interfaceMode':
     'インターフェイスのモード（システムに従う・ライト・ダーク）',
   'edition.row.languageEdit': '言語の編集と初期状態への復元',

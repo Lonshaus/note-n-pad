@@ -210,7 +210,7 @@ pub fn pick_window_skipping(point: Point, stack: &[StackWindow], following: &str
       window
         .owner
         .as_ref()
-        .map_or(true, |(label, _)| label != following)
+        .is_none_or(|(label, _)| label != following)
     })
     .cloned()
     .collect();

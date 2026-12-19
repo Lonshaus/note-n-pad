@@ -1146,6 +1146,19 @@ describe('fieldPaste', () => {
     return { h, deps, insertText };
   }
 
+  it('takes no paste into a read-only field', async () => {
+    const f = { ...field(0, 0), readOnly: true };
+    const clipPasteMark = vi.fn(() => Promise.resolve(4));
+    const { deps, insertText } = fieldDeps({ clipPasteMark }, f);
+    const ev = pasteEvent('web side');
+    await fieldPaste(ev.e, f, deps);
+    expect(ev.preventDefault).toHaveBeenCalledTimes(1);
+    expect(clipPasteMark).not.toHaveBeenCalled();
+    expect(f.setRangeText).not.toHaveBeenCalled();
+    expect(insertText).not.toHaveBeenCalled();
+    expect(f.dispatched).toEqual([]);
+  });
+
   it('refuses a clip: the event is prevented and nothing is read or inserted', async () => {
     const f = field(0, 0);
     const { h, deps } = fieldDeps({}, f);

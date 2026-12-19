@@ -60,6 +60,7 @@
   import {
     splitMenuAction,
     languageArg,
+    readOnlyTableShown,
     tabReportEntry,
     isEditAction,
     editActionSurface,
@@ -309,6 +310,12 @@
         lineEnding: tb.lineEnding,
         encoding: tb.encoding,
         language: effectiveLanguage(tb.language),
+        readOnlyTable: readOnlyTableShown({
+          isActive: tb === documentWindow.activeTab,
+          ordinary: activeOrdinary,
+          showTable,
+          tableEditable,
+        }),
       }),
     );
     const active = documentWindow.activeTab?.tabIndex ?? null;
@@ -606,7 +613,7 @@
           IMPLEMENTED_MODES.includes(m),
         ),
   );
-  // A mode the edition no longer offers (JSON or XML after a switch to lite)
+  // A mode the edition no longer offers (a JSON, XML or Markdown view after a switch to lite)
   // gives way to the file's default one.
   const activeViewMode = $derived.by<ViewMode>(() => {
     if (active === null || viewsUnavailable) {
@@ -763,10 +770,14 @@
     }
     view.dispatch({ changes });
   }
+  const tableEditable = $derived(editionUi(isLite()).tableEdit);
   // Table-view undo/redo drive CM's history so table edits and source edits
   // share one timeline. Selection indices may be stale after the doc changes, so
   // clear any selection first (the deselect convention used by every mutation).
   function tableUndo(): void {
+    if (!tableEditable) {
+      return;
+    }
     const view = liveView();
     if (view === null) {
       return;
@@ -776,6 +787,9 @@
   }
 
   function tableRedo(): void {
+    if (!tableEditable) {
+      return;
+    }
     const view = liveView();
     if (view === null) {
       return;
@@ -1329,6 +1343,8 @@
           active.windowed === undefined &&
           !boxOpen,
         fieldFocused: isNativeUndoField(document.activeElement),
+        tableEditable,
+        tableFocused: document.activeElement?.closest('.table-view') != null,
       });
       if (surface === 'field') {
         if (action === 'select-all') {
@@ -3164,6 +3180,7 @@
               content={active.content}
               delimiter={activeDelimiter}
               dark={settingsState.isDark}
+              editable={tableEditable}
               onchange={(changes) => applyTableEdit(changes)}
               onundo={tableUndo}
               onredo={tableRedo}

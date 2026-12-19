@@ -35,6 +35,7 @@ mod linux_clipboard;
 mod linux_desktop_actions;
 mod locale_store;
 mod mac_bookmark;
+mod mac_edit_menu;
 #[cfg(target_os = "macos")]
 mod mac_single_instance;
 mod name_variant;
@@ -81,7 +82,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{
+  CheckMenuItem, IsMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu,
+};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager, Wry};
 use tauri_plugin_global_shortcut::ShortcutState;
@@ -349,6 +352,10 @@ struct MenuItemRefs {
   show_in_finder: MenuItem<Wry>,
   copy_path: MenuItem<Wry>,
   open_recent: Submenu<Wry>,
+  undo: Option<MenuItem<Wry>>,
+  redo: Option<MenuItem<Wry>>,
+  cut: Option<MenuItem<Wry>>,
+  paste: Option<MenuItem<Wry>>,
   find: MenuItem<Wry>,
   find_replace: MenuItem<Wry>,
   find_next: MenuItem<Wry>,
@@ -448,6 +455,16 @@ impl MenuItems {
     // even while the Format/View submenus are disabled (non-document focus).
     let _ = items.word_wrap.set_checked(s.editor_word_wrap);
     let _ = items.line_numbers.set_checked(s.editor_line_numbers);
+    // Undo, Redo, Cut and Paste do nothing over a read-only table, so grey them.
+    let edit_enabled = edit_items_enabled(kind, active.as_ref());
+    for item in [&items.undo, &items.redo, &items.cut, &items.paste]
+      .into_iter()
+      .flatten()
+    {
+      let _ = item.set_enabled(edit_enabled);
+    }
+    mac_edit_menu::set_cut_paste_enabled(app, edit_enabled);
+    win_menu_gray::set_edit_items_enabled(app, edit_enabled);
     drop(items);
     // If the focused tab's syntax differs from what's pinned at the top of the
     // Format > Syntax submenu, rebuild the menu so the submenu reorders. The
@@ -492,6 +509,11 @@ pub(crate) fn reapply_focus_menu_for_group(app: &tauri::AppHandle, group: &str) 
   if items.focused.lock().unwrap().as_deref() == Some(&format!("doc-{group}")) {
     reapply_focus_menu(app);
   }
+}
+/// Whether Undo, Redo, Cut and Paste are available: not while the focused
+/// document window's active tab shows a read-only table.
+fn edit_items_enabled(kind: FocusKind, active: Option<&windows::DocTabInfo>) -> bool {
+  !(kind == FocusKind::Doc && active.is_some_and(|t| t.read_only_table))
 }
 /// The focused window's kind, which decides menu-item availability.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1548,6 +1570,14 @@ fn build_menu(
       &help_menu,
     ],
   )?;
+  let as_custom = |item: Box<dyn IsMenuItem<Wry>>| match item.kind() {
+    MenuItemKind::MenuItem(item) => Some(item),
+    _ => None,
+  };
+  let undo = as_custom(undo_item);
+  let redo = as_custom(redo_item);
+  let cut = as_custom(cut_item);
+  let paste = as_custom(paste_item);
   Ok((
     MenuItemRefs {
       new_sticky,
@@ -1563,6 +1593,10 @@ fn build_menu(
       find_replace,
       find_next,
       find_prev,
+      undo,
+      redo,
+      cut,
+      paste,
       goto_line,
       format_menu,
       line_ending_lf,
@@ -3866,6 +3900,69 @@ mod edit_menu_route_tests {
       assert_eq!(edit_menu_route(id, false), EditMenuRoute::Frontend);
       assert_eq!(edit_menu_route(id, true), EditMenuRoute::Frontend);
     }
+  }
+}
+#[cfg(test)]
+mod edit_items_enabled_tests {
+  use super::{edit_items_enabled, FocusKind};
+  use crate::windows::DocTabInfo;
+
+  fn tab(read_only_table: bool) -> DocTabInfo {
+    serde_json::from_str(&format!(
+      r#"{{"tabIndex":0,"name":"x","readOnlyTable":{read_only_table}}}"#
+    ))
+    .unwrap()
+  }
+
+  #[test]
+  fn a_read_only_table_in_a_document_window_disables_the_items() {
+    assert!(!edit_items_enabled(FocusKind::Doc, Some(&tab(true))));
+  }
+
+  #[test]
+  fn a_document_window_otherwise_keeps_them_enabled() {
+    assert!(edit_items_enabled(FocusKind::Doc, Some(&tab(false))));
+    assert!(edit_items_enabled(FocusKind::Doc, None));
+  }
+
+  #[test]
+  fn other_windows_keep_them_enabled_even_with_a_tab() {
+    for kind in [
+      FocusKind::Sticky,
+      FocusKind::Workspace,
+      FocusKind::Settings,
+      FocusKind::About,
+      FocusKind::None,
+    ] {
+      assert!(edit_items_enabled(kind, Some(&tab(true))));
+    }
+  }
+
+  #[test]
+  fn the_edit_menu_keeps_the_positions_the_windows_code_uses() {
+    let source = include_str!("lib.rs");
+    let bar = &source[source.find("let menu = Menu::with_items(").unwrap()..];
+    let bar = &bar[..bar.find("],").unwrap()];
+    let names: Vec<&str> = bar
+      .lines()
+      .map(str::trim)
+      .filter(|l| l.starts_with('&') && l.ends_with(','))
+      .collect();
+    assert_eq!(names[2], "&edit_menu,");
+    let edit = &source[source.find("let edit_menu = Submenu::with_items(").unwrap()..];
+    let edit = &edit[..edit.find("],").unwrap()];
+    let items: Vec<&str> = edit
+      .lines()
+      .map(str::trim)
+      .filter(|l| l.ends_with(',') && !l.starts_with("tr("))
+      .skip_while(|l| !l.starts_with("undo_item"))
+      .collect();
+    assert_eq!(items[0], "undo_item.as_ref(),");
+    assert_eq!(items[1], "redo_item.as_ref(),");
+    assert!(items[2].contains("separator"));
+    assert_eq!(items[3], "cut_item.as_ref(),");
+    assert_eq!(items[4], "copy_item.as_ref(),");
+    assert_eq!(items[5], "paste_item.as_ref(),");
   }
 }
 /// Regression guard for the Content-Security-Policy declared in the committed
