@@ -27,8 +27,10 @@
 //! Position of hit `i` in the post-replace frame is its pre-replace offset plus
 //! `i * (replacement_len - needle_len)` plus the `\n` bytes inserted before it.
 
+use crate::edit_list::{Ck as EditCk, EditLayer, EditList};
 use crate::line_rule::BreakCounter;
 use crate::piece_table::{OriginalIndex, OriginalSource, PieceTable};
+use crate::spill::SpillFile;
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -59,6 +61,7 @@ thread_local! {
 #[cfg(test)]
 fn count_list_read() {
   LIST_READS.with(|c| c.set(c.get() + 1));
+  crate::edit_list::probe::count(crate::edit_list::probe::Kind::List);
 }
 #[cfg(test)]
 fn count_layer_read() {
@@ -107,6 +110,11 @@ pub enum Src {
   File(File),
   /// A replace layer, which owns the table underneath it.
   Layer(Box<Layer>),
+  /// The layer of an edit list (a command at many ranges), which owns the table
+  /// underneath it.
+  Edits(Box<EditLayer>),
+  /// A whole text in one spill file.
+  Flat(Arc<SpillFile>),
 }
 
 impl OriginalSource for Src {
@@ -115,6 +123,8 @@ impl OriginalSource for Src {
       Src::Empty => Err("table is being replaced".to_string()),
       Src::File(file) => file.read_into(offset, len, out),
       Src::Layer(layer) => layer.read_into(offset, len, out),
+      Src::Edits(layer) => layer.read_into(offset, len, out),
+      Src::Flat(file) => file.read_into(offset, len, out),
     }
   }
 }
@@ -193,6 +203,8 @@ pub struct ChangeList {
   repl: Vec<u8>,
   data_start: u64,
   hits: u64,
+  /// Pre-replace offset of the first hit, 0 without one.
+  first_hit: u64,
   /// `\n` bytes inserted over the whole pass (CRLF junctions).
   extras: u64,
   cks: Vec<Ck>,
@@ -287,9 +299,10 @@ impl ChangeList {
       Ok(self.extras)
     }
   }
-  /// Pre-replace byte offset of the first hit (the same in both frames).
-  pub fn first_hit_offset(&self) -> Result<u64, String> {
-    Ok(self.hit_at(0)?.offset)
+  /// Pre-replace byte offset of the first hit (the same in both frames), taken
+  /// while the pass found it, so asking reads nothing.
+  pub fn first_hit_offset(&self) -> u64 {
+    self.first_hit
   }
   /// `n` consecutive run records starting at run `from`, into `buf`, replacing
   /// its contents.
@@ -466,6 +479,7 @@ pub fn stack(id: u64, dir: Dir, under: Table, list: Arc<ChangeList>) -> Table {
 pub fn top_forward_layer(table: &Table) -> Option<u64> {
   match table.source() {
     Src::Layer(layer) if layer.dir == Dir::Forward && table.is_pristine() => Some(layer.id),
+    Src::Edits(layer) if layer.dir() == Dir::Forward && table.is_pristine() => Some(layer.id()),
     _ => None,
   }
 }
@@ -474,7 +488,45 @@ pub fn top_forward_layer(table: &Table) -> Option<u64> {
 pub fn unstack(table: Table) -> Result<Table, String> {
   match table.into_source() {
     Src::Layer(layer) => Ok(layer.under),
+    Src::Edits(layer) => Ok(layer.into_under()),
     _ => Err("table is not a layer".to_string()),
+  }
+}
+/// Build a table over a layer of an edit list that maps `under` through `list`;
+/// `cks` are the list's checkpoints, resident while the layer is in the table.
+pub fn stack_edits(
+  id: u64,
+  dir: Dir,
+  under: Table,
+  list: Arc<EditList>,
+  cks: Arc<Vec<EditCk>>,
+) -> Table {
+  let layer = EditLayer::new(id, dir, under, list, cks);
+  let (len, newlines, index) = layer.out_index();
+  PieceTable::new(OriginalIndex::new(
+    Src::Edits(Box::new(layer)),
+    len,
+    newlines,
+    index,
+  ))
+}
+/// A table of one piece over a whole text kept in a spill file.
+pub fn flat_table(file: Arc<SpillFile>) -> Table {
+  let (len, newlines, checkpoints) = file.index_parts();
+  PieceTable::new(OriginalIndex::new(
+    Src::Flat(file),
+    len,
+    newlines,
+    checkpoints,
+  ))
+}
+/// Number of layers a table is stacked on, counting through the tables under
+/// them.
+pub fn depth(table: &Table) -> usize {
+  match table.source() {
+    Src::Layer(layer) => 1 + depth(&layer.under),
+    Src::Edits(layer) => 1 + depth(layer.under()),
+    _ => 0,
   }
 }
 /// Which way the layer `table` is exactly over maps, if it is over one. For
@@ -483,6 +535,7 @@ pub fn unstack(table: Table) -> Result<Table, String> {
 pub fn top_layer_dir(table: &Table) -> Option<Dir> {
   match table.source() {
     Src::Layer(layer) => Some(layer.dir),
+    Src::Edits(layer) => Some(layer.dir()),
     _ => None,
   }
 }
@@ -490,10 +543,7 @@ pub fn top_layer_dir(table: &Table) -> Option<Dir> {
 /// them. For tests.
 #[cfg(test)]
 pub fn layer_depth(table: &Table) -> usize {
-  match table.source() {
-    Src::Layer(layer) => 1 + layer_depth(&layer.under),
-    _ => 0,
-  }
+  depth(table)
 }
 /// Paths of the change lists of every layer a table is stacked on. For tests.
 #[cfg(test)]
@@ -504,6 +554,7 @@ pub fn list_paths(table: &Table) -> Vec<PathBuf> {
       paths.extend(list_paths(&layer.under));
       paths
     }
+    Src::Edits(layer) => list_paths(layer.under()),
     _ => Vec::new(),
   }
 }
@@ -515,6 +566,7 @@ pub fn resident_units(table: &Table) -> usize {
   let own = table.piece_count() + table.add_len() + table.checkpoint_count();
   match table.source() {
     Src::Layer(layer) => own + layer.list.checkpoint_count() + resident_units(&layer.under),
+    Src::Edits(layer) => own + layer.checkpoint_count() + resident_units(layer.under()),
     _ => own,
   }
 }
@@ -996,6 +1048,7 @@ impl Builder {
       repl: repl.to_vec(),
       data_start: HEADER_FIXED + repl.len() as u64,
       hits: 0,
+      first_hit: 0,
       extras: 0,
       cks: Vec::new(),
       pre_len: 0,
@@ -1259,6 +1312,9 @@ impl Builder {
       self.place();
     }
     self.flush_pending();
+    if self.hits == 0 {
+      self.list.first_hit = self.cur_pre;
+    }
     self.pending = Some((self.cur_pre, self.extra, sep));
     self.pending_text.clear();
     self.pending_text.extend_from_slice(original);
@@ -1336,7 +1392,9 @@ pub fn cleanup_tmp(dir: &Path) {
   for entry in entries.flatten() {
     let name = entry.file_name();
     let name = name.to_string_lossy();
-    let list = name.starts_with(FILE_PREFIX) || name.starts_with(crate::spill::FILE_PREFIX);
+    let list = name.starts_with(FILE_PREFIX)
+      || name.starts_with(crate::spill::FILE_PREFIX)
+      || name.starts_with(crate::edit_list::FILE_PREFIX);
     let ours = (list && name.ends_with(FILE_SUFFIX))
       || (name.starts_with(crate::convert::FILE_PREFIX)
         && name.ends_with(crate::convert::FILE_SUFFIX));
@@ -1397,6 +1455,21 @@ mod tests {
     assert!(!ours.exists());
     assert!(wrong_suffix.exists());
     assert!(theirs.exists());
+  }
+
+  #[test]
+  fn cleanup_removes_edit_lists_and_the_files_a_pass_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = dir.path().join("el-1-2-3.bin");
+    let recs = dir.path().join("el-1-2-3-recs.bin");
+    let wrong_suffix = dir.path().join("el-1-2-3.txt");
+    let theirs = dir.path().join("elm.bin");
+    for p in [&list, &recs, &wrong_suffix, &theirs] {
+      fs::write(p, b"x").unwrap();
+    }
+    cleanup_tmp(dir.path());
+    assert!(!list.exists() && !recs.exists());
+    assert!(wrong_suffix.exists() && theirs.exists());
   }
 
   #[test]

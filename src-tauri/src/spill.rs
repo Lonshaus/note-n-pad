@@ -264,7 +264,11 @@ impl SpillFile {
       last,
     })
   }
-
+  /// What an index over the whole file takes: its length, its markers and its
+  /// checkpoints.
+  pub fn index_parts(&self) -> (u64, u64, Vec<(u64, u64)>) {
+    (self.len, self.newlines, self.checkpoints.clone())
+  }
   /// Markers in the whole file.
   #[cfg(test)]
   pub fn total_newlines(&self) -> u64 {

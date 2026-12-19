@@ -40,6 +40,7 @@ import {
   afterShadowStop,
   bracketOf,
   classifyCommand,
+  cutRemoveArgs,
   dequeueStep,
   docEdgeOutside,
   docEdgeSelect,
@@ -48,11 +49,16 @@ import {
   globalSelectAction,
   globalStartAction,
   groupDecision,
+  groupPlan,
   inputOutside,
   isReindentChain,
   joinAfterStep,
   keepsInput,
   needsEndPos,
+  NOTE_IDLE,
+  noteArm,
+  noteEnd,
+  noteWrite,
   normalizeBreaks,
   opText,
   reindentAction,
@@ -63,9 +69,11 @@ import {
   trackReason,
   undoJump,
   undoSelection,
+  writeClass,
   type GlobalAction,
   type OwnCommands,
   type RoutedItem,
+  type SelWriteTag,
   type SelectSpec,
   type WindowLines,
 } from './globalRouting';
@@ -3520,5 +3528,265 @@ describe('docEdgeOutside with the window ending the file or not', () => {
       false,
     );
     expect(selectionOutside(caret(2000, 3), reaching)).toBe(false);
+  });
+});
+
+describe('undoJump with the selection a step put back', () => {
+  const tracked: [LinePos, LinePos] = [
+    { line: 50, col: 1 },
+    { line: 60, col: 2 },
+  ];
+  const restored: LineSelection = {
+    anchor: { line: 7, col: 1 },
+    head: { line: 9, col: 4 },
+  };
+  it('reveals it, not the tracked one, for a selection tracked for a core operation', () => {
+    expect(undoJump(tracked, 'core-op', restored)).toEqual({
+      sel: restored,
+      mode: 'reveal',
+    });
+  });
+  it('keeps it for a selection tracked only for a hidden end, and reveals it', () => {
+    expect(undoJump(tracked, 'hidden', restored)).toEqual({
+      sel: restored,
+      mode: 'reveal',
+    });
+    expect(undoJump(undefined, null, restored)).toEqual({
+      sel: restored,
+      mode: 'reveal',
+    });
+  });
+  it('is the selection after the undo in every branch', () => {
+    for (const branch of ['mirror', 'reload_only', 'goto'] as const) {
+      expect(undoSelection({ tracked, branch, restored }).sel, branch).toBe(
+        restored,
+      );
+    }
+    expect(undoSelection({ tracked, branch: 'mirror' }).sel).toEqual({
+      anchor: tracked[0],
+      head: tracked[1],
+    });
+  });
+});
+
+describe('groupPlan', () => {
+  const prev = { time: 1000, kind: 'input', composing: false };
+  const current = {
+    time: 1100,
+    kind: 'input',
+    composing: false,
+    compositionStart: false,
+  };
+  const plan = (
+    over: Partial<typeof current>,
+    joinNextApply = false,
+    forceNewGroup = false,
+  ) =>
+    groupPlan({
+      joinNextApply,
+      forceNewGroup,
+      prev,
+      current: { ...current, ...over },
+    });
+  it('composes the edits of a composition after its first, and no other', () => {
+    expect(plan({ composing: true, compositionStart: true })).toEqual({
+      newGroup: true,
+      compose: false,
+      fuse: false,
+    });
+    expect(plan({ composing: true })).toEqual({
+      newGroup: false,
+      compose: true,
+      fuse: false,
+    });
+    expect(plan({})).toEqual({ newGroup: false, compose: false, fuse: false });
+  });
+  it('fuses the text typed after a global delete with the delete', () => {
+    expect(plan({}, true)).toEqual({
+      newGroup: false,
+      compose: false,
+      fuse: true,
+    });
+    expect(plan({ kind: 'delete' }, true).fuse).toBe(true);
+    expect(plan({ kind: 'delete' }, false).fuse).toBe(false);
+  });
+  it('opens a step for a Replace, whatever the time', () => {
+    expect(plan({}, false, true).newGroup).toBe(true);
+  });
+});
+
+describe('the core call that removes what a cut took', () => {
+  const route = (from: LineSelection, totalLines: number): GlobalAction =>
+    globalItemAction({
+      item: { kind: 'cut', clip: true },
+      sel: from,
+      commands: [],
+      panelOpen: false,
+      own,
+      totalLines,
+      win: WIN,
+    });
+  it('carries the selection the cut acted on, not the line it removes', () => {
+    const at = caret(3, 5);
+    const action = route(at, 10);
+    if (action.type !== 'op' || action.op !== 'clipCut') {
+      throw new Error('not a clip cut');
+    }
+    const { remove } = action.cut;
+    if (remove.head === 'end') {
+      throw new Error('not the last line');
+    }
+    expect(
+      cutRemoveArgs({
+        sessionId: 7,
+        remove,
+        head: remove.head,
+        sel: at,
+        sep: '\r\n',
+      }),
+    ).toEqual({
+      sessionId: 7,
+      anchor: { line: 3, col: 0 },
+      head: { line: 4, col: 0 },
+      text: '',
+      insertSep: '\r\n',
+      newGroup: true,
+      selBefore: at,
+    });
+  });
+  it('carries a range as it is', () => {
+    const from = sel(2, 1, 6, 3);
+    const action = route(from, 10);
+    if (action.type !== 'op' || action.op !== 'clipCut') {
+      throw new Error('not a clip cut');
+    }
+    const { remove } = action.cut;
+    if (remove.head === 'end') {
+      throw new Error('not the last line');
+    }
+    const args = cutRemoveArgs({
+      sessionId: 1,
+      remove,
+      head: remove.head,
+      sel: from,
+      sep: '\n',
+    });
+    expect([args.anchor, args.head, args.selBefore]).toEqual([
+      from.anchor,
+      from.head,
+      from,
+    ]);
+  });
+});
+
+describe('the selection a step records after its change', () => {
+  const A = caret(1, 1);
+  const B = caret(2, 2);
+  const C = caret(3, 3);
+  // Every writer of the selection the editor holds, by class. The shadow's are
+  // the ones of `sh.sel`: the line of its assignment is named.
+  const classes: [SelWriteTag, ReturnType<typeof writeClass>, object?][] = [
+    ['listener', 'user'],
+    ['listener', 'part', { docChanged: true }],
+    ['listenerHeld', 'part'],
+    ['endSwapFold', 'user'],
+    ['swapFold', 'user'],
+    ['swapFold', 'history', { docChanged: true }],
+    ['undoJump', 'history'],
+    ['undoReload', 'history'],
+    ['undoMirror', 'history'],
+    ['bracket', 'user'],
+    ['runSelectA', 'user'],
+    ['runSelectB', 'user'],
+    ['restoreMain', 'twoWrites'],
+    ['globalResult', 'part'],
+    ['keySelect', 'user'],
+    ['keySelect', 'start', { replay: true }],
+    ['drainClamp', 'window'],
+    ['shadow', 'window'],
+    ['gotoLoad', 'user'],
+    ['selectionAfterSwap', 'window'],
+    ['clickCaret', 'user'],
+    ['runSelectAll', 'user'],
+    ['findHit', 'user'],
+    ['findHit', 'part', { replacing: true }],
+    ['replaceAll', 'part'],
+    ['gotoPanelA', 'user'],
+    ['gotoPanelB', 'user'],
+    ['mount', 'window'],
+    // sh.sel: the selection-only update (3548), and its document change
+    ['shadowUpdate', 'user'],
+    ['shadowUpdate', 'part', { docChanged: true }],
+    ['shadowUpdate', 'history', { docChanged: true, remote: true }],
+    // placeShadow after an undo's jump (3631), and on every read (3641)
+    ['shadowGoto', 'history'],
+    ['shadowSwap', 'window'],
+    // shadowUndo: reload (3824), jump (3839), refused mirror (3852), mirror (3888)
+    ['shadowUndoReload', 'history'],
+    ['shadowUndoJump', 'history'],
+    ['shadowUndoMirror', 'history'],
+    // shadowSelect (3935, 3937), shadowBracket (3989)
+    ['shadowSelect', 'user'],
+    ['shadowBracket', 'user'],
+    // the shadow's key select (4111) and its replay restore (4149)
+    ['shadowKeySelect', 'user'],
+    ['shadowKeySelect', 'start', { replay: true }],
+    ['shadowRestore', 'twoWrites'],
+  ];
+  it('classes every writer', () => {
+    for (const [tag, want, ctx] of classes) {
+      expect(writeClass(tag, ctx), `${tag} ${JSON.stringify(ctx)}`).toBe(want);
+    }
+    expect(new Set(classes.map(([tag]) => tag)).size).toBe(34);
+  });
+  it('notes the selection before the first move after a journaled call, once', () => {
+    let state = noteArm();
+    let step = noteWrite(state, 'user', A, B);
+    expect(step.note).toBe(A);
+    state = step.state;
+    expect(state).toEqual(NOTE_IDLE);
+    step = noteWrite(state, 'user', B, C);
+    expect(step.note).toBeNull();
+  });
+  it('notes nothing before a call, for a move that leaves the selection, or for a write that is no move of the user', () => {
+    expect(noteWrite(NOTE_IDLE, 'user', A, B).note).toBeNull();
+    expect(noteWrite(noteArm(), 'user', A, A).note).toBeNull();
+    for (const cls of ['part', 'history', 'window', 'twoWrites'] as const) {
+      const step = noteWrite(noteArm(), cls, A, B);
+      expect(step.note, cls).toBeNull();
+      expect(step.state, cls).toEqual(noteArm());
+    }
+  });
+  it('compares a change in two writes once, at its end', () => {
+    let state = noteArm();
+    // The key sets the selection, the replay on the window moves it again, and
+    // the restore puts the first back.
+    let step = noteWrite(state, 'start', A, B);
+    expect(step).toEqual({ state: { armed: true, held: A }, note: null });
+    state = step.state;
+    step = noteWrite(state, 'user', B, C);
+    expect(step.note).toBeNull();
+    step = noteWrite(step.state, 'twoWrites', C, B);
+    expect(step.note).toBeNull();
+    step = noteEnd(step.state, C);
+    expect(step.note).toBe(A);
+    expect(step.state).toEqual(NOTE_IDLE);
+  });
+  it('notes nothing for a change in two writes that leaves the selection', () => {
+    let step = noteWrite(noteArm(), 'start', A, B);
+    step = noteEnd(step.state, A);
+    expect(step.note).toBeNull();
+    expect(step.state).toEqual({ armed: true, held: null });
+    expect(noteEnd(noteArm(), B)).toEqual({ state: noteArm(), note: null });
+  });
+  it('does not hold a change of the user before a call is armed', () => {
+    const step = noteWrite(NOTE_IDLE, 'start', A, B);
+    expect(step.state).toEqual(NOTE_IDLE);
+    expect(noteWrite(step.state, 'user', B, C).note).toBeNull();
+  });
+  it('is armed again by the next call, which drops a change left open', () => {
+    const open = noteWrite(noteArm(), 'start', A, B).state;
+    expect(open.held).toEqual(A);
+    expect(noteArm().held).toBeNull();
   });
 });
