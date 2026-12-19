@@ -133,7 +133,7 @@ impl Handoffs {
       .ok_or_else(|| REFUSED.to_string())?;
     let fits = item.phase == Phase::Pending
       && now.saturating_duration_since(item.started) < CLAIM_TIMEOUT
-      && item.window.as_deref().map_or(true, |sent| sent == window);
+      && item.window.as_deref().is_none_or(|sent| sent == window);
     if !fits {
       return Err(REFUSED.to_string());
     }
