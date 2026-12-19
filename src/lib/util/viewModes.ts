@@ -35,8 +35,8 @@ export function previewCharLimit(mode: ViewMode): number {
 /** Modes offered for `path`, in the order the switcher should list them. The
  *  first entry is the mode a freshly opened tab starts in. A path with no
  *  alternative rendering gets `['source']`, which the caller reads as "no
- *  switcher at all". The Lite edition has no JSON or XML tree view; the table
- *  and the Markdown preview stay. */
+ *  switcher at all". The Lite edition has no JSON or XML tree view and no
+ *  Markdown preview; the table stays. */
 export function viewModesFor(path: string | null, lite: boolean): ViewMode[] {
   if (path === null) {
     return ['source'];
@@ -60,7 +60,7 @@ export function viewModesFor(path: string | null, lite: boolean): ViewMode[] {
       return lite ? ['source'] : ['source', 'xml'];
     case 'md':
     case 'markdown':
-      return ['source', 'markdown'];
+      return lite ? ['source'] : ['source', 'markdown'];
     default:
       return ['source'];
   }

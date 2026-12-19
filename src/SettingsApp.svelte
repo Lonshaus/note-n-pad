@@ -1416,15 +1416,17 @@
         </label>
       {/if}
 
-      <label class="toggle">
-        <input
-          type="checkbox"
-          checked={settingsState.previewLocalResources}
-          onchange={(e) =>
-            settingsState.setPreviewLocalResources(e.currentTarget.checked)}
-        />
-        <span>{t('settings.general.previewLocalResources')}</span>
-      </label>
+      {#if ui.markdownPreview}
+        <label class="toggle">
+          <input
+            type="checkbox"
+            checked={settingsState.previewLocalResources}
+            onchange={(e) =>
+              settingsState.setPreviewLocalResources(e.currentTarget.checked)}
+          />
+          <span>{t('settings.general.previewLocalResources')}</span>
+        </label>
+      {/if}
 
       {#if ui.largeFileSettings}
         <label class="toggle">

@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest';
 import {
   splitMenuAction,
   languageArg,
+  readOnlyTableShown,
   tabReportEntry,
   isEditAction,
   editActionSurface,
@@ -63,6 +64,7 @@ describe('tabReportEntry', () => {
     lineEnding: 'LF' as const,
     encoding: 'UTF-8',
     language: 'Markdown' as string | null,
+    readOnlyTable: false,
   };
 
   it('derives hasPath true for a saved tab and passes fields through', () => {
@@ -73,13 +75,50 @@ describe('tabReportEntry', () => {
       lineEnding: 'LF',
       encoding: 'UTF-8',
       language: 'Markdown',
+      readOnlyTable: false,
     });
+  });
+
+  it('passes readOnlyTable through, true and false', () => {
+    expect(tabReportEntry({ ...base, readOnlyTable: true }).readOnlyTable).toBe(
+      true,
+    );
+    expect(tabReportEntry(base).readOnlyTable).toBe(false);
   });
 
   it('derives hasPath false for an untitled (empty-path) tab', () => {
     const untitled = { ...base, path: '', language: null };
     expect(tabReportEntry(untitled).hasPath).toBe(false);
     expect(tabReportEntry(untitled).language).toBeNull();
+  });
+});
+
+describe('readOnlyTableShown', () => {
+  const shown = {
+    isActive: true,
+    ordinary: true,
+    showTable: true,
+    tableEditable: false,
+  };
+
+  it('is true for an active, ordinary tab showing the table in the free edition', () => {
+    expect(readOnlyTableShown(shown)).toBe(true);
+  });
+
+  it('is false for a non-active tab', () => {
+    expect(readOnlyTableShown({ ...shown, isActive: false })).toBe(false);
+  });
+
+  it('is false for a large or windowed tab', () => {
+    expect(readOnlyTableShown({ ...shown, ordinary: false })).toBe(false);
+  });
+
+  it('is false in the full edition', () => {
+    expect(readOnlyTableShown({ ...shown, tableEditable: true })).toBe(false);
+  });
+
+  it('is false in source mode', () => {
+    expect(readOnlyTableShown({ ...shown, showTable: false })).toBe(false);
   });
 });
 
@@ -113,6 +152,32 @@ describe('editActionSurface', () => {
   it('routes undo/redo to the table when the table view is active', () => {
     expect(editActionSurface('undo', table)).toBe('table');
     expect(editActionSurface('redo', table)).toBe('table');
+  });
+
+  it('does nothing for undo/redo in a read-only table', () => {
+    const ro = { ...table, tableEditable: false };
+    for (const action of ['undo', 'redo'] as const) {
+      expect(editActionSurface(action, ro)).toBe('none');
+      expect(
+        editActionSurface(action, {
+          ...ro,
+          fieldFocused: true,
+          tableFocused: true,
+        }),
+      ).toBe('none');
+      expect(
+        editActionSurface(action, {
+          ...ro,
+          fieldFocused: true,
+          tableFocused: false,
+        }),
+      ).toBe('field');
+    }
+    expect(editActionSurface('copy', ro)).toBe('table');
+    expect(editActionSurface('select-all', ro)).toBe('table');
+    expect(editActionSurface('undo', { ...table, tableEditable: true })).toBe(
+      'table',
+    );
   });
 
   it('routes undo/redo to the windowed editor, even without a CM view', () => {
