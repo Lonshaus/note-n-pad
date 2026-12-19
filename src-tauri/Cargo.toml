@@ -6,7 +6,7 @@ authors = ["Lonshaus"]
 license = "GPL-3.0-only"
 repository = "https://github.com/Lonshaus/note-n-pad"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.94"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
@@ -86,7 +86,7 @@ objc2-foundation = { version = "0.3.2", features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",

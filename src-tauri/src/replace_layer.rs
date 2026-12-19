@@ -415,7 +415,7 @@ impl ChangeList {
         Dir::Forward => (ck.post, ck.post_nl),
         Dir::Inverse => (ck.pre, ck.pre_nl),
       };
-      let fresh = cks.last().map_or(true, |&(prev, _)| off > prev);
+      let fresh = cks.last().is_none_or(|&(prev, _)| off > prev);
       if fresh && (off < len || cks.is_empty()) {
         cks.push((off, nl));
       }
