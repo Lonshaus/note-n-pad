@@ -69,9 +69,18 @@ export function editActionSurface(
     isViewer?: boolean;
     fieldFocused?: boolean;
     modalOpen?: boolean;
+    tableEditable?: boolean;
+    tableFocused?: boolean;
   },
 ): 'table' | 'overlay' | 'viewer' | 'editor' | 'windowed' | 'field' | 'none' {
   if (action === 'undo' || action === 'redo') {
+    if (
+      ctx.isTable &&
+      ctx.tableEditable === false &&
+      (ctx.tableFocused === true || ctx.fieldFocused !== true)
+    ) {
+      return 'none';
+    }
     if (ctx.fieldFocused === true) {
       return 'field';
     }
@@ -164,6 +173,7 @@ export interface TabReportEntry {
   lineEnding: LineEnding;
   encoding: string;
   language: string | null;
+  readOnlyTable: boolean;
 }
 
 /** Shape one document tab into its report entry. `hasPath` is derived from the
@@ -176,6 +186,7 @@ export function tabReportEntry(tab: {
   lineEnding: LineEnding;
   encoding: string;
   language: string | null;
+  readOnlyTable: boolean;
 }): TabReportEntry {
   return {
     tabIndex: tab.tabIndex,
@@ -184,5 +195,17 @@ export function tabReportEntry(tab: {
     lineEnding: tab.lineEnding,
     encoding: tab.encoding,
     language: tab.language,
+    readOnlyTable: tab.readOnlyTable,
   };
+}
+/** Whether a tab shows a table the user cannot change: the active, ordinary
+ *  tab in table mode of the free edition. A large-file or windowed tab is
+ *  excluded because its viewer, not the table, is what is drawn. */
+export function readOnlyTableShown(s: {
+  isActive: boolean;
+  ordinary: boolean;
+  showTable: boolean;
+  tableEditable: boolean;
+}): boolean {
+  return s.isActive && s.ordinary && s.showTable && !s.tableEditable;
 }

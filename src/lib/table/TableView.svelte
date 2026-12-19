@@ -48,10 +48,20 @@
     onredo: () => void;
     oncursor: (row: number, col: number) => void;
     dark: boolean;
+    /** Whether the table may change the document; false in the free edition. */
+    editable: boolean;
   }
 
-  let { content, delimiter, onchange, onundo, onredo, oncursor, dark }: Props =
-    $props();
+  let {
+    content,
+    delimiter,
+    onchange,
+    onundo,
+    onredo,
+    oncursor,
+    dark,
+    editable,
+  }: Props = $props();
 
   const index = $derived(indexDsv(content, delimiter));
   const colCount = $derived(index.colCount);
@@ -302,13 +312,13 @@
   }
 
   function emit(change: DsvChange | null): void {
-    if (change !== null) {
+    if (editable && change !== null) {
       onchange([change]);
     }
   }
 
   function emitAll(changes: DsvChange[]): void {
-    if (changes.length > 0) {
+    if (editable && changes.length > 0) {
       onchange(changes);
     }
   }
@@ -367,6 +377,9 @@
     y: number,
     variant: 'row' | 'col' | 'cell',
   ): void {
+    if (!editable) {
+      return;
+    }
     // Opening the menu invalidates any selection (a mutation may follow).
     selection = null;
     const w = 200;
@@ -476,6 +489,9 @@
     const keyAction = overlayKeyAction(e, platform.os);
     if (keyAction === 'undo' || keyAction === 'redo') {
       e.preventDefault();
+      if (!editable) {
+        return;
+      }
       const focused = document.activeElement;
       if (
         focused instanceof HTMLInputElement &&
@@ -499,7 +515,7 @@
     } else if ((e.metaKey || e.ctrlKey) && (e.key === 'c' || e.key === 'C')) {
       e.preventDefault();
       copySelection();
-    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+    } else if (editable && (e.key === 'Delete' || e.key === 'Backspace')) {
       e.preventDefault();
       clearSelection();
     }
@@ -544,7 +560,7 @@
   // Clear the selected row's/column's cell CONTENTS (never removes the line);
   // the selection stays valid since indices do not shift.
   export function clearSelection(): void {
-    if (selection === null) {
+    if (!editable || selection === null) {
       return;
     }
     if (selection.kind === 'row') {
@@ -656,7 +672,7 @@
     </label>
   </div>
   <div class="grid-scroll" bind:this={scrollEl} onscroll={onGridScroll}>
-    <div class="grid-shell">
+    <div class="grid-shell" class:readonly={!editable}>
       <table class="grid" bind:this={gridEl}>
         <tbody>
           {#if !headerRow}
@@ -707,36 +723,40 @@
               <td colspan={colCount + 1}></td>
             </tr>
           {/if}
-          <tr class="append-row">
-            <td class="append-cell" colspan={colCount + 1}>
-              <button
-                class="ins wide"
-                tabindex="-1"
-                title={t('table.addRow.title')}
-                aria-label={t('table.addRow.aria')}
-                onclick={() => {
-                  selection = null;
-                  emit(insertRowChange(content, index, rowCount, delimiter));
-                }}
-              >
-                {@render plusIcon()}
-              </button>
-            </td>
-          </tr>
+          {#if editable}
+            <tr class="append-row">
+              <td class="append-cell" colspan={colCount + 1}>
+                <button
+                  class="ins wide"
+                  tabindex="-1"
+                  title={t('table.addRow.title')}
+                  aria-label={t('table.addRow.aria')}
+                  onclick={() => {
+                    selection = null;
+                    emit(insertRowChange(content, index, rowCount, delimiter));
+                  }}
+                >
+                  {@render plusIcon()}
+                </button>
+              </td>
+            </tr>
+          {/if}
         </tbody>
       </table>
-      <button
-        class="ins col-strip"
-        tabindex="-1"
-        title={t('table.addCol.title')}
-        aria-label={t('table.addCol.aria')}
-        onclick={() => {
-          selection = null;
-          emitAll(insertColChange(content, index, colCount, delimiter));
-        }}
-      >
-        {@render plusIcon()}
-      </button>
+      {#if editable}
+        <button
+          class="ins col-strip"
+          tabindex="-1"
+          title={t('table.addCol.title')}
+          aria-label={t('table.addCol.aria')}
+          onclick={() => {
+            selection = null;
+            emitAll(insertColChange(content, index, colCount, delimiter));
+          }}
+        >
+          {@render plusIcon()}
+        </button>
+      {/if}
     </div>
   </div>
 </div>
@@ -789,6 +809,7 @@
           data-r={r}
           data-c={c}
           value={row[c] ?? ''}
+          readonly={!editable}
           spellcheck="false"
           onfocus={() => onCellFocus(r, c)}
           onmousedown={(e) => {
@@ -797,6 +818,9 @@
             }
           }}
           oninput={(e) => {
+            if (!editable) {
+              return;
+            }
             pendingEdit = {
               r,
               c,
@@ -814,7 +838,7 @@
   </tr>
 {/snippet}
 
-{#if menu !== null}
+{#if editable && menu !== null}
   <div
     class="menu-backdrop"
     role="presentation"
@@ -1016,6 +1040,9 @@
     display: inline-block;
     /* Reserve the lane for the vertical append strip on the right. */
     padding-right: 21px;
+  }
+  .grid-shell.readonly {
+    padding-right: 0;
   }
   .ins.col-strip {
     position: absolute;
