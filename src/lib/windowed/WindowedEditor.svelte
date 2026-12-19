@@ -117,6 +117,7 @@
     copiedRange,
     coreKeyBindings,
     decideKey,
+    historyInput,
     inputWhileSelectAll,
     isSelectAllKey,
     keptScrollAfter,
@@ -859,6 +860,15 @@
           currentKeydown = undefined;
         });
         return false;
+      },
+      beforeinput(event) {
+        const dir = historyInput(event.inputType);
+        if (dir === null) {
+          return false;
+        }
+        event.preventDefault();
+        runUndo(dir);
+        return true;
       },
     }),
     EditorState.transactionFilter.of(narrowNativeSelectAll),

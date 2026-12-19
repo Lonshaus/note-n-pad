@@ -68,7 +68,6 @@ export function editActionSurface(
     isOverlay?: boolean;
     isViewer?: boolean;
     fieldFocused?: boolean;
-    modalOpen?: boolean;
     tableEditable?: boolean;
     tableFocused?: boolean;
   },
@@ -96,9 +95,7 @@ export function editActionSurface(
     return ctx.hasEditorView ? 'editor' : 'none';
   }
   if (action === 'select-all') {
-    // A dialog on top owns the page: select-all stays native there, as it was
-    // before the custom item, and never reaches the tab behind it.
-    if (ctx.fieldFocused === true || ctx.modalOpen === true) {
+    if (ctx.fieldFocused === true) {
       return 'field';
     }
     if (ctx.isWindowed) {
