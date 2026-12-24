@@ -45,7 +45,7 @@ export const ja = {
   'skipped.snapshotHeading':
     '{count} 件の付箋・書類のスナップショットを読み込めませんでした',
   'skipped.windowHint':
-    'Note&Pad の起動時にこれらのファイルを読み込めなかったため、その内容はどのウィンドウにも表示されていません。',
+    '{app} の起動時にこれらのファイルを読み込めなかったため、その内容はどのウィンドウにも表示されていません。',
   'skipped.reason.notJson': 'JSON ファイルではありません',
   'skipped.reason.unreadable': '読み取れませんでした',
   'skipped.reason.unparsable': '有効な JSON ではありません',
@@ -112,7 +112,7 @@ export const ja = {
   'settings.general.snapshotReset': '既定の場所に戻す',
   'settings.general.snapshotMoveTitle': '既存の付箋を移動しますか？',
   'settings.general.snapshotMoveBody':
-    '現在のフォルダーには{count}件の付箋と未保存の文書内容があります。移動しない場合、それらはNote&Padに表示されなくなり、元のフォルダーに残ります。',
+    '現在のフォルダーには{count}件の付箋と未保存の文書内容があります。移動しない場合、それらは{app}に表示されなくなり、元のフォルダーに残ります。',
   'settings.general.snapshotMoveConfirm': '移動する',
   'settings.general.snapshotMoveSkip': '移動しない',
   'settings.general.snapshotCollisionTitle':
@@ -294,7 +294,7 @@ export const ja = {
   'about.license': 'GNU General Public License v3.0 のもとで公開。',
   // Acknowledgements
   'acknowledgements.intro':
-    'Note&Pad は以下のオープンソースパッケージを使用して構築されています。作者および貢献者の皆様に感謝します。',
+    '{app} は以下のオープンソースパッケージを使用して構築されています。作者および貢献者の皆様に感謝します。',
   'acknowledgements.canonicalNote':
     'パッケージ自体にライセンスファイルが同梱されていない場合は、宣言されたライセンスの正規テキストを代わりに表示します。',
   'acknowledgements.loadError': 'ライセンス一覧の読み込みに失敗：{detail}',

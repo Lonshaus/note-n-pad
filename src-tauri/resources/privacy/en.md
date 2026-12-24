@@ -2,7 +2,7 @@
 
 Last updated: 30 August 2026
 
-**Note&Pad collects nothing.** It has no accounts, no sign-in, no analytics, and no telemetry. It makes no network requests of its own, so no information about you or what you write ever leaves your computer.
+**{app} collects nothing.** It has no accounts, no sign-in, no analytics, and no telemetry. It makes no network requests of its own, so no information about you or what you write ever leaves your computer.
 
 ## What the app stores, and where
 
@@ -55,7 +55,7 @@ The app sends nothing anywhere, about anyone, children included. The only thing 
 
 ## Where you got the app
 
-If you installed Note&Pad from a store, that store may collect its own information about the download, the purchase, or crashes, under its own policy. That collection is the store's, not ours, and we receive no personal information from it.
+If you installed {app} from a store, that store may collect its own information about the download, the purchase, or crashes, under its own policy. That collection is the store's, not ours, and we receive no personal information from it.
 
 ## Changes
 

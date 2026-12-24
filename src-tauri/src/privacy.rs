@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::i18n::Locale;
-use std::path::{Path, PathBuf};
+use crate::name_variant::{full_name, PLACEHOLDER};
+use std::path::Path;
 use tauri::{AppHandle, Manager};
 
 /// The bundled policy is written in three languages. Every other interface
@@ -14,16 +15,6 @@ fn document_for(locale: Locale) -> &'static str {
     Locale::Ja => "ja.md",
     _ => "en.md",
   }
-}
-
-/// The folder holding the policies: the name variant's when it ships its own
-/// (see `scripts/gen-privacy.mjs` for the bundled ones).
-fn policy_dir(app: &AppHandle) -> Result<PathBuf, String> {
-  let resources = app.path().resource_dir().map_err(|e| e.to_string())?;
-  Ok(crate::name_variant::privacy_dir(
-    crate::name_variant::global(),
-    &resources,
-  ))
 }
 
 /// Read `path`, falling back to the English document when the chosen language's
@@ -39,14 +30,20 @@ fn read_with_fallback(dir: &Path, name: &str) -> Result<String, String> {
   }
 }
 
+/// The policy `name` in `dir`, with the app's full name where it is named (see
+/// `scripts/gen-privacy.mjs`).
+fn read_policy(dir: &Path, name: &str, app_name: &str) -> Result<String, String> {
+  Ok(read_with_fallback(dir, name)?.replace(PLACEHOLDER, &full_name(app_name)))
+}
+
 /// The privacy policy in the current interface language, read from inside the
 /// app so it needs no network.
 #[tauri::command]
 pub fn read_privacy_policy(app: AppHandle) -> Result<String, String> {
   let locale = crate::i18n::current_locale(&crate::settings::app_settings(&app).language);
   let name = document_for(locale);
-  let dir = policy_dir(&app)?;
-  read_with_fallback(&dir, name)
+  let resources = app.path().resource_dir().map_err(|e| e.to_string())?;
+  read_policy(&resources.join("privacy"), name, crate::edition::app_name())
 }
 
 #[cfg(test)]
@@ -54,12 +51,32 @@ mod tests {
   use super::*;
 
   #[test]
-  fn both_policy_folders_ship_every_document_a_language_can_choose() {
+  fn the_policy_folder_ships_every_document_a_language_can_choose() {
     let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
     for name in ["en.md", "zh-TW.md", "ja.md"] {
       assert!(
         resources.join("privacy").join(name).is_file(),
         "privacy/{name} is missing"
+      );
+    }
+  }
+
+  #[test]
+  fn every_bundled_policy_is_read_with_the_full_name() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join("resources")
+      .join("privacy");
+    for name in ["en.md", "zh-TW.md", "ja.md"] {
+      let bundled = std::fs::read_to_string(dir.join(name)).unwrap();
+      assert!(bundled.contains("{app}"), "{name}");
+      assert!(!bundled.contains("Note&Pad"), "{name}");
+      let base = read_policy(&dir, name, "Note&Pad").unwrap();
+      assert_eq!(base, bundled.replace("{app}", "Note&Pad"), "{name}");
+      let other = read_policy(&dir, name, "Memo&Pin").unwrap();
+      assert_eq!(
+        other,
+        bundled.replace("{app}", "Memo&Pin (Note&Pad)"),
+        "{name}"
       );
     }
   }

@@ -42,7 +42,7 @@ export const zhTW = {
   'skipped.heading': '有 {count} 個檔案無法載入',
   'skipped.snapshotHeading': '有 {count} 個便利貼或文件的快照無法載入',
   'skipped.windowHint':
-    '這些檔案在開啟 Note&Pad 時無法載入，裡面的內容沒有顯示在任何視窗。',
+    '這些檔案在開啟 {app} 時無法載入，裡面的內容沒有顯示在任何視窗。',
   'skipped.reason.notJson': '不是 JSON 檔',
   'skipped.reason.unreadable': '讀取失敗',
   'skipped.reason.unparsable': '內容不是有效的 JSON',
@@ -108,7 +108,7 @@ export const zhTW = {
     '指定在雲端硬碟時，便利貼可以跨裝置同步。文件的未儲存內容也存放在這裡，但不會跨裝置，因為檔案本身不一定在另一台裝置上。',
   'settings.general.snapshotMoveTitle': '要把現有的便利貼搬過去嗎？',
   'settings.general.snapshotMoveBody':
-    '目前的資料夾裡有 {count} 張便利貼和未儲存的文件內容。不搬過去的話，它們不會再出現在 Note&Pad 裡，只會留在原本的資料夾。',
+    '目前的資料夾裡有 {count} 張便利貼和未儲存的文件內容。不搬過去的話，它們不會再出現在 {app} 裡，只會留在原本的資料夾。',
   'settings.general.snapshotMoveConfirm': '搬過去',
   'settings.general.snapshotMoveSkip': '不搬',
   'settings.general.snapshotCollisionTitle':
@@ -275,7 +275,7 @@ export const zhTW = {
   'about.license': '以 GNU General Public License v3.0 授權釋出。',
   // Acknowledgements
   'acknowledgements.intro':
-    'Note&Pad 使用下列開放原始碼套件建置而成，感謝其作者與貢獻者。',
+    '{app} 使用下列開放原始碼套件建置而成，感謝其作者與貢獻者。',
   'acknowledgements.canonicalNote':
     '若套件本身未附授權條款檔案，則改為顯示其宣告授權條款的標準文字。',
   'acknowledgements.loadError': '無法載入授權清單：{detail}',

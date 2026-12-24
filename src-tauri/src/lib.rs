@@ -3543,6 +3543,7 @@ mod tests {
   #[test]
   fn escapes_menu_label_on_every_platform() {
     assert_eq!(escape_menu_label("Note&Pad"), "Note&&Pad");
+    assert_eq!(escape_menu_label("Memo&Pin"), "Memo&&Pin");
     assert_eq!(escape_menu_label("no ampersand"), "no ampersand");
     assert_eq!(escape_menu_label(""), "");
   }

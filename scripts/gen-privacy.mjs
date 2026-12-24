@@ -14,7 +14,8 @@
 //
 // The language-switching header each root file carries is stripped: inside the
 // app the language follows the interface setting, and those links point at
-// files that are not there.
+// files that are not there. The app's name is written as `{app}`, which the app
+// fills in when it shows a document.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -50,6 +51,11 @@ export function stripLanguageSwitcher(markdown) {
   return lines.join('\n');
 }
 
+/** The bundled copy of a root document. */
+export function bundledText(markdown) {
+  return stripLanguageSwitcher(markdown).replaceAll('Note&Pad', '{app}');
+}
+
 function copyAll(documents, outDir) {
   fs.mkdirSync(outDir, { recursive: true });
   for (const [source, target] of documents) {
@@ -59,7 +65,7 @@ function copyAll(documents, outDir) {
     }
     fs.writeFileSync(
       path.join(outDir, target),
-      stripLanguageSwitcher(fs.readFileSync(from, 'utf8')),
+      bundledText(fs.readFileSync(from, 'utf8')),
     );
   }
   console.log(`wrote ${documents.length} documents into ${outDir}`);
