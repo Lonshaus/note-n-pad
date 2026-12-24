@@ -161,7 +161,10 @@
 <div class="editor">
   <div class="toolbar">
     <button class="btn" disabled={!dirty} onclick={() => void save()}>
-      <span class="marquee" use:marquee={t('settings.language.save')}>
+      <span
+        class="marquee"
+        {@attach marquee(() => t('settings.language.save'))}
+      >
         <span>{t('settings.language.save')}</span>
       </span>
     </button>
@@ -169,7 +172,7 @@
       <button class="btn" onclick={() => void updateFromJson()}>
         <span
           class="marquee"
-          use:marquee={t('settings.language.updateFromJson')}
+          {@attach marquee(() => t('settings.language.updateFromJson'))}
         >
           <span>{t('settings.language.updateFromJson')}</span>
         </span>
@@ -177,13 +180,19 @@
     {/if}
     {#if ui.localeExport}
       <button class="btn" onclick={() => void exportDraft()}>
-        <span class="marquee" use:marquee={t('settings.language.export')}>
+        <span
+          class="marquee"
+          {@attach marquee(() => t('settings.language.export'))}
+        >
           <span>{t('settings.language.export')}</span>
         </span>
       </button>
     {/if}
     <button class="btn" disabled={!canReset} onclick={() => void reset()}>
-      <span class="marquee" use:marquee={t('settings.language.reset')}>
+      <span
+        class="marquee"
+        {@attach marquee(() => t('settings.language.reset'))}
+      >
         <span>{t('settings.language.reset')}</span>
       </span>
     </button>
@@ -199,8 +208,8 @@
       <div class="group">
         <div class="group-label">{group.name}</div>
         {#each group.keys as key (key)}
-          {@const reference = englishText(key)}
-          {@const marks = placeholdersOf(reference)}
+          {const reference = $derived(englishText(key))}
+          {const marks = $derived(placeholdersOf(reference))}
           <div class="row">
             <div class="meta">
               <span class="key">{key}</span>

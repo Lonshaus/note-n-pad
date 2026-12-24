@@ -69,12 +69,12 @@
     </div>
     <div class="actions">
       <button class="btn primary" onclick={() => void onsave()}>
-        <span class="marquee" use:marquee={t('common.save')}>
+        <span class="marquee" {@attach marquee(() => t('common.save'))}>
           <span>{t('common.save')}</span>
         </span>
       </button>
       <button class="btn" onclick={oncancel}>
-        <span class="marquee" use:marquee={t('common.cancel')}>
+        <span class="marquee" {@attach marquee(() => t('common.cancel'))}>
           <span>{t('common.cancel')}</span>
         </span>
       </button>

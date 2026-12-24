@@ -154,7 +154,9 @@ const LEFT_ALONE = /class="(?:twisty|gutter)"/;
 /** The text a button shows outside its marquee elements, trimmed. */
 function strayText(inner: string): string {
   let rest = inner;
-  rest = withoutElements(rest, 'span', (el) => el.open.includes('use:marquee'));
+  rest = withoutElements(rest, 'span', (el) =>
+    el.open.includes('{@attach marquee'),
+  );
   rest = withoutElements(
     rest,
     'span',
@@ -193,18 +195,18 @@ describe('buttons that show text run it as a marquee', () => {
         const stray = strayText(button.inner);
         expect(
           isWords(stray) ? stray : '',
-          `${button.open} shows text outside use:marquee`,
+          `${button.open} shows text outside {@attach marquee}`,
         ).toBe('');
       }
     });
   }
 
-  it('gives every use:marquee element one child element and no text of its own', () => {
+  it('gives every {@attach marquee} element one child element and no text of its own', () => {
     let seen = 0;
     for (const file of FILES) {
       const source = template(file);
       for (const el of elements(source, 'span')) {
-        if (!el.open.includes('use:marquee')) {
+        if (!el.open.includes('{@attach marquee')) {
           continue;
         }
         seen += 1;
@@ -397,7 +399,7 @@ describe('the rules the buttons rely on', () => {
       'max-width: calc(100vw - 12px - 6px);',
     );
     const table = read('src/lib/table/TableView.svelte');
-    expect(table).toContain('use:fitMenu');
+    expect(table).toContain('{@attach fitMenu}');
     expect(table).toContain('function fitMenu(');
   });
 });

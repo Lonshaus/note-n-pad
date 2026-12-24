@@ -1,5 +1,7 @@
 // Copyright © 2026 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
+
+import { fromAction, type Attachment } from 'svelte/attachments';
 /** Marquee speed in px per second. */
 export const MARQUEE_SPEED = 30;
 /** Pause at the end of the text, in ms. */
@@ -274,14 +276,32 @@ export function attachMarquee(
     },
   };
 }
-/** Svelte action for a `.marquee` element inside a button; `key` is its text. */
-export function marquee(
-  node: HTMLElement,
-  _key: string,
-): { update(key: string): void; destroy(): void } {
-  const handle = attachMarquee(node, node.closest('button') ?? node);
+/** Restarts `handle` when `update` brings a text other than the current one. */
+export function restartOnNewText(
+  handle: MarqueeHandle,
+  text: string,
+): { update(next: string): void; destroy(): void } {
+  let shown = text;
   return {
-    update: () => handle.update(),
+    update(next: string): void {
+      if (next !== shown) {
+        shown = next;
+        handle.update();
+      }
+    },
     destroy: () => handle.destroy(),
   };
+}
+function marqueeAction(
+  node: HTMLElement,
+  text: string,
+): { update(next: string): void; destroy(): void } {
+  return restartOnNewText(
+    attachMarquee(node, node.closest('button') ?? node),
+    text,
+  );
+}
+/** Attachment for a `.marquee` element inside a button; `text` reads its text. */
+export function marquee(text: () => string): Attachment<HTMLElement> {
+  return fromAction(marqueeAction, text);
 }

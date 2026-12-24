@@ -3,6 +3,7 @@
   // SPDX-License-Identifier: GPL-3.0-only
 
   import { onMount } from 'svelte';
+  import type { Attachment } from 'svelte/attachments';
   import { invoke } from '@tauri-apps/api/core';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { open, save } from '@tauri-apps/plugin-dialog';
@@ -99,29 +100,26 @@
     stickyNote.setPaper(name);
   }
   // Popover dismissal: a press outside `node` (its trigger included) or Escape.
-  function dismissOn(
-    node: HTMLElement,
-    close: () => void,
-  ): { destroy: () => void } {
-    const onPointer = (e: PointerEvent): void => {
-      if (!node.contains(e.target as Node)) {
-        close();
-      }
-    };
-    const onKey = (e: KeyboardEvent): void => {
-      // A dialog on top owns the Esc it acts on; the popup closes on the next
-      // one, or at once on an Esc the dialog ignores.
-      if (popupClosesOnEscape(e, isModalOpen())) {
-        close();
-      }
-    };
-    document.addEventListener('pointerdown', onPointer, true);
-    document.addEventListener('keydown', onKey, true);
-    return {
-      destroy() {
+  function dismissOn(close: () => void): Attachment<HTMLElement> {
+    return (node) => {
+      const onPointer = (e: PointerEvent): void => {
+        if (!node.contains(e.target as Node)) {
+          close();
+        }
+      };
+      const onKey = (e: KeyboardEvent): void => {
+        // A dialog on top owns the Esc it acts on; the popup closes on the next
+        // one, or at once on an Esc the dialog ignores.
+        if (popupClosesOnEscape(e, isModalOpen())) {
+          close();
+        }
+      };
+      document.addEventListener('pointerdown', onPointer, true);
+      document.addEventListener('keydown', onKey, true);
+      return () => {
         document.removeEventListener('pointerdown', onPointer, true);
         document.removeEventListener('keydown', onKey, true);
-      },
+      };
     };
   }
   // Reflect the resolved theme onto the document root. The sticky card itself
@@ -567,16 +565,21 @@
 <svelte:window ondragovercapture={onFileDragOver} ondropcapture={onFileDrop} />
 <div class="sticky paper-{paper}">
   <div
-    class="toolbar"
-    class:active={sliderActive || showSwatches || showPinMenu}
-    class:mac={platform.isMacOS}
+    class={[
+      'toolbar',
+      {
+        active: sliderActive || showSwatches || showPinMenu,
+        mac: platform.isMacOS,
+      },
+    ]}
     data-tauri-drag-region
   >
-    <span class="pin-group" use:dismissOn={() => (showPinMenu = false)}>
+    <span class="pin-group" {@attach dismissOn(() => (showPinMenu = false))}>
       <button
-        class="tool pin"
-        class:pinned={pinMode === 'top'}
-        class:app-pinned={pinMode === 'app'}
+        class={[
+          'tool pin',
+          { pinned: pinMode === 'top', 'app-pinned': pinMode === 'app' },
+        ]}
         title={pinMode === 'top'
           ? t('sticky.pin.unpin')
           : pinMode === 'app'
@@ -627,11 +630,13 @@
       {#if showPinMenu}
         <div class="pin-menu">
           <button
-            class="pin-item"
-            class:current={pinMode === 'top'}
+            class={['pin-item', { current: pinMode === 'top' }]}
             onclick={() => applyPin('top')}
           >
-            <span class="marquee" use:marquee={t('sticky.pin.alwaysOnTop')}>
+            <span
+              class="marquee"
+              {@attach marquee(() => t('sticky.pin.alwaysOnTop'))}
+            >
               <span>{t('sticky.pin.alwaysOnTop')}</span>
             </span>
           </button>
@@ -640,11 +645,13 @@
             <div class="pin-heading">{t('sticky.pin.toApp')}</div>
             {#each runningApps as app (app.id)}
               <button
-                class="pin-item"
-                class:current={pinMode === 'app' && pinApp === app.id}
+                class={[
+                  'pin-item',
+                  { current: pinMode === 'app' && pinApp === app.id },
+                ]}
                 onclick={() => applyPin('app', app.id)}
               >
-                <span class="marquee" use:marquee={app.name}>
+                <span class="marquee" {@attach marquee(() => app.name)}>
                   <span>{app.name}</span>
                 </span>
               </button>
@@ -652,18 +659,23 @@
           {/if}
           <div class="pin-sep"></div>
           <button
-            class="pin-item"
-            class:current={pinMode === 'none'}
+            class={['pin-item', { current: pinMode === 'none' }]}
             onclick={() => applyPin('none')}
           >
-            <span class="marquee" use:marquee={t('sticky.pin.unpin')}>
+            <span
+              class="marquee"
+              {@attach marquee(() => t('sticky.pin.unpin'))}
+            >
               <span>{t('sticky.pin.unpin')}</span>
             </span>
           </button>
         </div>
       {/if}
     </span>
-    <span class="palette-group" use:dismissOn={() => (showSwatches = false)}>
+    <span
+      class="palette-group"
+      {@attach dismissOn(() => (showSwatches = false))}
+    >
       <button
         class="tool palette"
         title={t('sticky.paperColor')}
@@ -692,8 +704,7 @@
         <div class="swatches">
           {#each PAPERS as name (name)}
             <button
-              class="swatch paper-{name}"
-              class:current={paper === name}
+              class={[`swatch paper-${name}`, { current: paper === name }]}
               title={name}
               aria-label={name}
               onclick={() => pickPaper(name)}

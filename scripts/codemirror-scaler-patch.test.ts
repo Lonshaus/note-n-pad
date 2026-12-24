@@ -130,6 +130,116 @@ describe('patchViewScaler', () => {
   );
 });
 
+describe('isAtDocEnd', () => {
+  const STEP_LIMIT = 100;
+
+  interface StandInTile {
+    isWidget: () => boolean;
+    overrideDOMText: { length: number } | null;
+  }
+
+  interface StandInNode {
+    tile: StandInTile;
+    parentNode: StandInNode | null;
+    nextSibling: StandInNode | null;
+  }
+
+  type IsAtDocEnd = (this: { top: StandInNode }, node: StandInNode) => boolean;
+  // Every step of the walk asks Tile.get once, so counting there stops a loop.
+  function loadIsAtDocEnd(source: string) {
+    const start = source.indexOf('    isAtDocEnd(node) {');
+    const end = source.indexOf('\n    }\n', start);
+    expect(start).toBeGreaterThan(-1);
+    const method = source.slice(start, end + '\n    }'.length);
+    const seen: StandInNode[] = [];
+    const Tile = {
+      get(node: StandInNode) {
+        seen.push(node);
+        if (seen.length > STEP_LIMIT) {
+          throw new Error('step limit exceeded');
+        }
+        return node.tile;
+      },
+    };
+    const isAtDocEnd = new Function(
+      'Tile',
+      `return ({\n${method}\n}).isAtDocEnd;`,
+    )(Tile) as IsAtDocEnd;
+    return { isAtDocEnd, seen };
+  }
+
+  function standIn(
+    widget: boolean,
+    overrideDOMText: { length: number } | null = null,
+  ): StandInNode {
+    return {
+      tile: { isWidget: () => widget, overrideDOMText },
+      parentNode: null,
+      nextSibling: null,
+    };
+  }
+
+  function siblings(parent: StandInNode, ...nodes: StandInNode[]) {
+    nodes.forEach((node, i) => {
+      node.parentNode = parent;
+      node.nextSibling = nodes[i + 1] ?? null;
+    });
+  }
+
+  function run(node: StandInNode, top: StandInNode) {
+    const { isAtDocEnd, seen } = loadIsAtDocEnd(patchViewScaler(VIEW_SOURCE));
+    return { result: isAtDocEnd.call({ top }, node), seen };
+  }
+
+  it('ends after one widget', () => {
+    const [top, node, widget] = [standIn(false), standIn(false), standIn(true)];
+    siblings(top, node, widget);
+    expect(run(node, top).result).toBe(true);
+  });
+
+  it('looks at both of two widgets', () => {
+    const top = standIn(false);
+    const node = standIn(false);
+    const first = standIn(true);
+    const second = standIn(true);
+    siblings(top, node, first, second);
+    const { result, seen } = run(node, top);
+    expect(result).toBe(true);
+    expect(seen).toEqual([first, second]);
+  });
+
+  it('is false for a widget with text of its own', () => {
+    const top = standIn(false);
+    const node = standIn(false);
+    siblings(top, node, standIn(true, { length: 3 }));
+    expect(run(node, top).result).toBe(false);
+  });
+
+  it('is false for a widget followed by another node', () => {
+    const top = standIn(false);
+    const node = standIn(false);
+    siblings(top, node, standIn(true), standIn(false));
+    expect(run(node, top).result).toBe(false);
+  });
+
+  it('ends after a widget that follows the parent', () => {
+    const top = standIn(false);
+    const parent = standIn(false);
+    const node = standIn(false);
+    siblings(top, parent, standIn(true));
+    siblings(parent, node);
+    expect(run(node, top).result).toBe(true);
+  });
+
+  it('exceeds the step limit without the patch', () => {
+    const top = standIn(false);
+    const node = standIn(false);
+    siblings(top, node, standIn(true));
+    const { isAtDocEnd } = loadIsAtDocEnd(VIEW_SOURCE);
+    expect(() => isAtDocEnd.call({ top }, node)).toThrow('step limit exceeded');
+  });
+});
+
 describe('wrappedGapHeight', () => {
   const lineHeight = 18;
   const lineLength = 88.3;

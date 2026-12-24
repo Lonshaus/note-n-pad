@@ -189,7 +189,7 @@ describe('the document window', () => {
   });
 
   it('dims a tab on its way', () => {
-    expect(app).toContain('class:dim={tab.transferring === true');
+    expect(app).toMatch(/\bdim:\s+tab\.transferring === true/);
   });
 
   it('sends every release to the window state, which asks the core', () => {

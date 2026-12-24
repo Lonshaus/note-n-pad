@@ -291,7 +291,7 @@
   });
 </script>
 
-<div class="editor" class:minimal bind:this={container}></div>
+<div class={['editor', { minimal }]} bind:this={container}></div>
 
 <style>
   .editor {

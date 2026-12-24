@@ -1417,8 +1417,7 @@
   onkeydown={onClipKey}
 />
 <div
-  class="workspace"
-  class:dragging={drag !== null}
+  class={['workspace', { dragging: drag !== null }]}
   style:--drag-cursor={drag?.cursor}
 >
   <div class="content">
@@ -1436,8 +1435,7 @@
           onclick={() => (secOpen.stickies = !secOpen.stickies)}
         >
           <span
-            class="sec-chevron"
-            class:open={secOpen.stickies}
+            class={['sec-chevron', { open: secOpen.stickies }]}
             aria-hidden="true"
           >
             <svg
@@ -1453,7 +1451,10 @@
               <path d="M9 6l6 6-6 6" />
             </svg>
           </span>
-          <span class="marquee" use:marquee={t('workspace.section.stickies')}>
+          <span
+            class="marquee"
+            {@attach marquee(() => t('workspace.section.stickies'))}
+          >
             <span>{t('workspace.section.stickies')}</span>
           </span>
         </button>
@@ -1481,12 +1482,15 @@
                 {#if row.preview === ''}
                   <span
                     class="label marquee muted"
-                    use:marquee={t('workspace.sticky.blank')}
+                    {@attach marquee(() => t('workspace.sticky.blank'))}
                   >
                     <span>{t('workspace.sticky.blank')}</span>
                   </span>
                 {:else}
-                  <span class="label marquee" use:marquee={row.preview}>
+                  <span
+                    class="label marquee"
+                    {@attach marquee(() => row.preview)}
+                  >
                     <span>{row.preview}</span>
                   </span>
                 {/if}
@@ -1552,8 +1556,7 @@
           onclick={() => (secOpen.docs = !secOpen.docs)}
         >
           <span
-            class="sec-chevron"
-            class:open={secOpen.docs}
+            class={['sec-chevron', { open: secOpen.docs }]}
             aria-hidden="true"
           >
             <svg
@@ -1569,7 +1572,10 @@
               <path d="M9 6l6 6-6 6" />
             </svg>
           </span>
-          <span class="marquee" use:marquee={t('workspace.section.docs')}>
+          <span
+            class="marquee"
+            {@attach marquee(() => t('workspace.section.docs'))}
+          >
             <span>{t('workspace.section.docs')}</span>
           </span>
         </button>
@@ -1596,7 +1602,7 @@
                   class="row"
                   onclick={() => void focusDoc(row.group, row.tabIndex)}
                 >
-                  <span class="label marquee" use:marquee={row.name}>
+                  <span class="label marquee" {@attach marquee(() => row.name)}>
                     <span>{row.name}</span>
                   </span>
                   {#if row.dirty}
@@ -1619,8 +1625,7 @@
             onclick={() => (secOpen.project = !secOpen.project)}
           >
             <span
-              class="sec-chevron"
-              class:open={secOpen.project}
+              class={['sec-chevron', { open: secOpen.project }]}
               aria-hidden="true"
             >
               <svg
@@ -1636,7 +1641,10 @@
                 <path d="M9 6l6 6-6 6" />
               </svg>
             </span>
-            <span class="marquee" use:marquee={t('workspace.section.project')}>
+            <span
+              class="marquee"
+              {@attach marquee(() => t('workspace.section.project'))}
+            >
               <span>{t('workspace.section.project')}</span>
             </span>
           </button>
@@ -1732,8 +1740,7 @@
             </span>
             <!-- svelte-ignore a11y_autofocus -->
             <input
-              class="inline-input"
-              class:error={inlineError !== null}
+              class={['inline-input', { error: inlineError !== null }]}
               title={inlineError ?? undefined}
               bind:value={inlineEdit!.value}
               onkeydown={onInlineKeydown}
@@ -1746,8 +1753,7 @@
         <ul class="list tree">
           {#each visibleRows as row (row.path)}
             <li
-              class="tree-li"
-              class:drop-target={drag?.target === row.path}
+              class={['tree-li', { 'drop-target': drag?.target === row.path }]}
               data-path={row.path}
               oncontextmenu={(e) => {
                 if (row.isError) {
@@ -1765,10 +1771,14 @@
                 </p>
               {:else if row.isDir}
                 <button
-                  class="row"
-                  class:root={row.root}
-                  class:cut={isCut(clip, row.path, caseInsensitive)}
-                  class:selected={selectedPaths.has(row.path)}
+                  class={[
+                    'row',
+                    {
+                      root: row.root,
+                      cut: isCut(clip, row.path, caseInsensitive),
+                      selected: selectedPaths.has(row.path),
+                    },
+                  ]}
                   style="padding-left: {0.4 + row.depth * 0.85}rem;"
                   title={row.root ? row.project : undefined}
                   onpointerdown={(e) => onRowPointerDown(e, row)}
@@ -1789,8 +1799,7 @@
                 >
                   {#if row.expandable}
                     <span
-                      class="chevron"
-                      class:open={row.expanded}
+                      class={['chevron', { open: row.expanded }]}
                       aria-hidden="true"
                     >
                       <svg
@@ -1825,7 +1834,7 @@
                       />
                     </svg>
                   </span>
-                  <span class="label marquee" use:marquee={row.name}>
+                  <span class="label marquee" {@attach marquee(() => row.name)}>
                     <span>{row.name}</span>
                   </span>
                 </button>
@@ -1895,12 +1904,16 @@
                   </button>
                 {/if}
               {:else}
-                {@const dirty = openDocs.get(row.path)}
+                {const dirty = $derived(openDocs.get(row.path))}
                 <button
-                  class="row"
-                  class:open={dirty !== undefined}
-                  class:cut={isCut(clip, row.path, caseInsensitive)}
-                  class:selected={selectedPaths.has(row.path)}
+                  class={[
+                    'row',
+                    {
+                      open: dirty !== undefined,
+                      cut: isCut(clip, row.path, caseInsensitive),
+                      selected: selectedPaths.has(row.path),
+                    },
+                  ]}
                   style="padding-left: {0.4 + row.depth * 0.85}rem;"
                   title={row.path}
                   onpointerdown={(e) => onRowPointerDown(e, row)}
@@ -1934,7 +1947,7 @@
                       <path d="M13 3v6h6" />
                     </svg>
                   </span>
-                  <span class="label marquee" use:marquee={row.name}>
+                  <span class="label marquee" {@attach marquee(() => row.name)}>
                     <span>{row.name}</span>
                   </span>
                   {#if dirty}
@@ -1955,7 +1968,7 @@
   </div>
 
   {#if dialogs[0] !== undefined}
-    {@const dialog = dialogs[0]}
+    {const dialog = $derived(dialogs[0])}
     {#key dialog}
       <ConfirmModal
         message={dialog.message}

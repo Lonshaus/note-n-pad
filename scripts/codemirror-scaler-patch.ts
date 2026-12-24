@@ -12,6 +12,7 @@
 // Upstream reads the scroll offset before the scroll target is applied, so the
 // next anchor is picked away from the target and a centered jump drifts.
 // Upstream merges a point that starts before the redraw into the previous widget whatever its widget; remove 'widget continuation only for the same widget' once @codemirror/view fixes that: its match then fails.
+// Upstream 6.44.4 never moves past a widget in isAtDocEnd; remove 'document end walk moves on' once a release has the fix: its match then fails.
 const E1_OLD = `        if (viewportChange) {
             if (result & 2 /* UpdateFlag.Height */)
                 result |= this.updateScaler();
@@ -115,6 +116,24 @@ export const REPLACEMENTS: Replacement[] = [
                     if (openStart > active.length && prevWidget && prevWidget.isWidget() &&
                         prevWidget.widget.compare(deco.widget || (deco.block ? NullWidget.block : NullWidget.inline))) {
                         b.continueWidget(to - from);
+`,
+  },
+  {
+    name: 'document end walk moves on',
+    old: `            let tile = Tile.get(next);
+            if (!(tile === null || tile === void 0 ? void 0 : tile.isWidget()))
+                return false;
+            if (tile)
+                (widgets || (widgets = [])).push(tile);
+        }
+`,
+    new: `            let tile = Tile.get(next);
+            if (!(tile === null || tile === void 0 ? void 0 : tile.isWidget()))
+                return false;
+            if (tile)
+                (widgets || (widgets = [])).push(tile);
+            cur = next;
+        }
 `,
   },
 ];

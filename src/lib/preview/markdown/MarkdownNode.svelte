@@ -93,9 +93,9 @@
     {#each node.children as child, i (i)}<MarkdownNode node={child} />{/each}
   </blockquote>
 {:else if node.kind === 'list'}
-  <ul class:ordered={node.ordered}>
+  <ul class={{ ordered: node.ordered }}>
     {#each node.items as item, i (i)}
-      <li class:task={item.checked !== null}>
+      <li class={{ task: item.checked !== null }}>
         {#if item.checked !== null}
           <input type="checkbox" checked={item.checked} disabled />
         {:else if node.ordered}
