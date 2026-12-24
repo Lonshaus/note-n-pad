@@ -11,6 +11,7 @@
   import { themeRegistry } from './lib/theme/themeRegistry.svelte';
   import { localeRegistry } from './lib/i18n/localeRegistry.svelte';
   import { t } from './lib/i18n';
+  import { fullName, nameVariant } from './lib/state/nameVariant.svelte';
   import { nativeSelectAll } from './lib/util/menuBar';
 
   /** One third-party package entry, mirroring the Rust `LicensedPackage`.
@@ -85,7 +86,9 @@
 </script>
 
 <main class="acknowledgements">
-  <p class="intro">{t('acknowledgements.intro')}</p>
+  <p class="intro">
+    {t('acknowledgements.intro', { app: fullName(nameVariant.name) })}
+  </p>
   <p class="canonical-note">{t('acknowledgements.canonicalNote')}</p>
   {#if loadError !== null}
     <p class="error">

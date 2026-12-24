@@ -3,8 +3,11 @@
 // Rust-side localization for native menus (app menu, tray, context menus). The
 // frontend has its own typed dictionary; this module mirrors the same locales
 // for strings the WebView never renders. Missing a translation is a compile
-// error: `strings` is exhaustive over `Key` and `tr` is exhaustive over
+// error: `strings` is exhaustive over `Key` and `column` is exhaustive over
 // `Locale`, matching the frontend's `satisfies` guarantee.
+
+use crate::name_variant::PLACEHOLDER;
+use std::sync::OnceLock;
 
 /// A concrete UI language the native menus render in. Mirrors the frontend
 /// `Locale` union. Every variant has its own native-menu translation.
@@ -225,21 +228,21 @@ pub enum Key {
 fn strings(key: Key) -> [&'static str; 15] {
   match key {
     Key::About => [
-      "關於 Note&Pad",
-      "关于 Note&Pad",
-      "Note&Pad について",
-      "About Note&Pad",
-      "О приложении Note&Pad",
-      "Acerca de Note&Pad",
-      "Sobre o Note&Pad",
-      "Über Note&Pad",
-      "À propos de Note&Pad",
-      "Note&Pad 정보",
-      "O programie Note&Pad",
-      "Note&Pad Hakkında",
-      "Informazioni su Note&Pad",
-      "เกี่ยวกับ Note&Pad",
-      "Giới thiệu Note&Pad",
+      "關於 {app}",
+      "关于 {app}",
+      "{app} について",
+      "About {app}",
+      "О приложении {app}",
+      "Acerca de {app}",
+      "Sobre o {app}",
+      "Über {app}",
+      "À propos de {app}",
+      "{app} 정보",
+      "O programie {app}",
+      "{app} Hakkında",
+      "Informazioni su {app}",
+      "เกี่ยวกับ {app}",
+      "Giới thiệu {app}",
     ],
     Key::Settings => [
       "設定…",
@@ -259,21 +262,21 @@ fn strings(key: Key) -> [&'static str; 15] {
       "Cài đặt…",
     ],
     Key::Quit => [
-      "結束 Note&Pad",
-      "退出 Note&Pad",
-      "Note&Pad を終了",
-      "Quit Note&Pad",
-      "Завершить Note&Pad",
-      "Salir de Note&Pad",
-      "Sair do Note&Pad",
-      "Note&Pad beenden",
-      "Quitter Note&Pad",
-      "Note&Pad 종료",
-      "Zakończ Note&Pad",
-      "Note&Pad’ten Çık",
-      "Esci da Note&Pad",
-      "ออกจาก Note&Pad",
-      "Thoát Note&Pad",
+      "結束 {app}",
+      "退出 {app}",
+      "{app} を終了",
+      "Quit {app}",
+      "Завершить {app}",
+      "Salir de {app}",
+      "Sair do {app}",
+      "{app} beenden",
+      "Quitter {app}",
+      "{app} 종료",
+      "Zakończ {app}",
+      "{app} Uygulamasından Çık",
+      "Esci da {app}",
+      "ออกจาก {app}",
+      "Thoát {app}",
     ],
     Key::FileMenu => [
       "檔案",
@@ -888,21 +891,21 @@ fn strings(key: Key) -> [&'static str; 15] {
       "Trợ giúp",
     ],
     Key::Documentation => [
-      "Note&Pad 說明",
-      "Note&Pad 帮助",
-      "Note&Pad ヘルプ",
-      "Note&Pad Help",
-      "Справка Note&Pad",
-      "Ayuda de Note&Pad",
-      "Ajuda do Note&Pad",
-      "Note&Pad-Hilfe",
-      "Aide Note&Pad",
-      "Note&Pad 도움말",
-      "Pomoc Note&Pad",
-      "Note&Pad Yardımı",
-      "Guida di Note&Pad",
-      "วิธีใช้ Note&Pad",
-      "Trợ giúp Note&Pad",
+      "{app} 說明",
+      "{app} 帮助",
+      "{app} ヘルプ",
+      "{app} Help",
+      "Справка {app}",
+      "Ayuda de {app}",
+      "Ajuda do {app}",
+      "{app}-Hilfe",
+      "Aide {app}",
+      "{app} 도움말",
+      "Pomoc {app}",
+      "{app} Yardımı",
+      "Guida di {app}",
+      "วิธีใช้ {app}",
+      "Trợ giúp {app}",
     ],
     Key::ReportIssue => [
       "回報問題",
@@ -2385,21 +2388,21 @@ fn strings(key: Key) -> [&'static str; 15] {
       "Thiếu WebView2 Runtime",
     ],
     Key::WebView2MissingBody => [
-      "Note&Pad 需要 Microsoft Edge WebView2 執行環境才能顯示視窗，但這台電腦上找不到它。請從下列網址安裝，然後重新開啟 Note&Pad。",
-      "Note&Pad 需要 Microsoft Edge WebView2 运行时才能显示窗口，但这台电脑上找不到它。请从下列网址安装，然后重新打开 Note&Pad。",
-      "Note&Pad のウィンドウ表示には Microsoft Edge WebView2 ランタイムが必要ですが、このコンピューターで見つかりませんでした。下記からインストールして、Note&Pad を開き直してください。",
-      "Note&Pad needs the Microsoft Edge WebView2 Runtime to show its windows, and it was not found on this computer. Install it from the address below, then open Note&Pad again.",
-      "Для отображения окон Note&Pad требуется среда выполнения Microsoft Edge WebView2, но она не найдена на этом компьютере. Установите её по адресу ниже и снова откройте Note&Pad.",
-      "Note&Pad necesita el entorno de ejecución Microsoft Edge WebView2 para mostrar sus ventanas y no se encontró en este equipo. Instálelo desde la dirección siguiente y vuelva a abrir Note&Pad.",
-      "O Note&Pad precisa do runtime do Microsoft Edge WebView2 para exibir suas janelas, e ele não foi encontrado neste computador. Instale-o pelo endereço abaixo e abra o Note&Pad novamente.",
-      "Note&Pad benötigt die Microsoft Edge WebView2-Runtime, um seine Fenster anzuzeigen; sie wurde auf diesem Computer nicht gefunden. Installieren Sie sie über die untenstehende Adresse und öffnen Sie Note&Pad erneut.",
-      "Note&Pad a besoin de l’environnement d’exécution Microsoft Edge WebView2 pour afficher ses fenêtres, et il est introuvable sur cet ordinateur. Installez-le depuis l’adresse ci-dessous, puis rouvrez Note&Pad.",
-      "Note&Pad에서 창을 표시하려면 Microsoft Edge WebView2 런타임이 필요하지만 이 컴퓨터에서 찾을 수 없습니다. 아래 주소에서 설치한 후 Note&Pad를 다시 여세요.",
-      "Note&Pad potrzebuje środowiska uruchomieniowego Microsoft Edge WebView2, aby wyświetlać okna, a nie znaleziono go na tym komputerze. Zainstaluj je spod poniższego adresu, a następnie ponownie otwórz Note&Pad.",
-      "Note&Pad pencerelerini göstermek için Microsoft Edge WebView2 Çalışma Zamanı gerekir, ancak bu bilgisayarda bulunamadı. Aşağıdaki adresten yükleyin ve Note&Pad’i yeniden açın.",
-      "Note&Pad ha bisogno del runtime di Microsoft Edge WebView2 per mostrare le sue finestre e non è stato trovato su questo computer. Installalo dall’indirizzo qui sotto, poi riapri Note&Pad.",
-      "Note&Pad ต้องใช้ Microsoft Edge WebView2 Runtime เพื่อแสดงหน้าต่าง แต่ไม่พบบนคอมพิวเตอร์เครื่องนี้ โปรดติดตั้งจากที่อยู่ด้านล่าง แล้วเปิด Note&Pad อีกครั้ง",
-      "Note&Pad cần Microsoft Edge WebView2 Runtime để hiển thị cửa sổ, nhưng không tìm thấy trên máy tính này. Hãy cài đặt từ địa chỉ bên dưới rồi mở lại Note&Pad.",
+      "{app} 需要 Microsoft Edge WebView2 執行環境才能顯示視窗，但這台電腦上找不到它。請從下列網址安裝，然後重新開啟 {app}。",
+      "{app} 需要 Microsoft Edge WebView2 运行时才能显示窗口，但这台电脑上找不到它。请从下列网址安装，然后重新打开 {app}。",
+      "{app} のウィンドウ表示には Microsoft Edge WebView2 ランタイムが必要ですが、このコンピューターで見つかりませんでした。下記からインストールして、{app} を開き直してください。",
+      "{app} needs the Microsoft Edge WebView2 Runtime to show its windows, and it was not found on this computer. Install it from the address below, then open {app} again.",
+      "Для отображения окон {app} требуется среда выполнения Microsoft Edge WebView2, но она не найдена на этом компьютере. Установите её по адресу ниже и снова откройте {app}.",
+      "{app} necesita el entorno de ejecución Microsoft Edge WebView2 para mostrar sus ventanas y no se encontró en este equipo. Instálelo desde la dirección siguiente y vuelva a abrir {app}.",
+      "O {app} precisa do runtime do Microsoft Edge WebView2 para exibir suas janelas, e ele não foi encontrado neste computador. Instale-o pelo endereço abaixo e abra o {app} novamente.",
+      "{app} benötigt die Microsoft Edge WebView2-Runtime, um seine Fenster anzuzeigen; sie wurde auf diesem Computer nicht gefunden. Installieren Sie sie über die untenstehende Adresse und öffnen Sie {app} erneut.",
+      "{app} a besoin de l’environnement d’exécution Microsoft Edge WebView2 pour afficher ses fenêtres, et il est introuvable sur cet ordinateur. Installez-le depuis l’adresse ci-dessous, puis rouvrez {app}.",
+      "{app}에서 창을 표시하려면 Microsoft Edge WebView2 런타임이 필요하지만 이 컴퓨터에서 찾을 수 없습니다. 아래 주소에서 설치한 후 {app} 앱을 다시 여세요.",
+      "{app} potrzebuje środowiska uruchomieniowego Microsoft Edge WebView2, aby wyświetlać okna, a nie znaleziono go na tym komputerze. Zainstaluj je spod poniższego adresu, a następnie ponownie otwórz {app}.",
+      "{app} pencerelerini göstermek için Microsoft Edge WebView2 Çalışma Zamanı gerekir, ancak bu bilgisayarda bulunamadı. Aşağıdaki adresten yükleyin ve {app}’i yeniden açın.",
+      "{app} ha bisogno del runtime di Microsoft Edge WebView2 per mostrare le sue finestre e non è stato trovato su questo computer. Installalo dall’indirizzo qui sotto, poi riapri {app}.",
+      "{app} ต้องใช้ Microsoft Edge WebView2 Runtime เพื่อแสดงหน้าต่าง แต่ไม่พบบนคอมพิวเตอร์เครื่องนี้ โปรดติดตั้งจากที่อยู่ด้านล่าง แล้วเปิด {app} อีกครั้ง",
+      "{app} cần Microsoft Edge WebView2 Runtime để hiển thị cửa sổ, nhưng không tìm thấy trên máy tính này. Hãy cài đặt từ địa chỉ bên dưới rồi mở lại {app}.",
     ],
   }
 }
@@ -2471,16 +2474,36 @@ fn show_in_file_browser_strings() -> [&'static str; 15] {
   }
 }
 
-/// Translate `key` into `locale`, using the name variant's text when it has one.
-pub fn tr(locale: Locale, key: Key) -> &'static str {
-  crate::name_variant::lookup(crate::name_variant::global(), locale, key)
+/// The texts that name the app, in the row order of `NamedTexts`.
+const NAMED: [Key; 4] = [
+  Key::About,
+  Key::Quit,
+  Key::Documentation,
+  Key::WebView2MissingBody,
+];
+
+type NamedTexts = [[String; 15]; 4];
+/// The `NAMED` texts with `name` where they hold the placeholder.
+fn named_texts(name: &str) -> NamedTexts {
+  NAMED.map(|key| strings(key).map(|text| text.replace(PLACEHOLDER, name)))
 }
 
-/// The built-in text of `key` in `locale`. Exhaustive over `Locale`, so adding a
-/// language forces every call site to account for it.
-pub fn base_text(locale: Locale, key: Key) -> &'static str {
-  let s = strings(key);
-  let idx = match locale {
+static NAMED_TEXTS: OnceLock<NamedTexts> = OnceLock::new();
+/// Translate `key` into `locale`, naming the app where the text does.
+pub fn tr(locale: Locale, key: Key) -> &'static str {
+  match NAMED.iter().position(|named| *named == key) {
+    Some(row) => {
+      let texts = NAMED_TEXTS.get_or_init(|| named_texts(crate::edition::app_name()));
+      &texts[row][column(locale)]
+    }
+    None => strings(key)[column(locale)],
+  }
+}
+
+/// Where `locale` sits in a row of `strings`. Exhaustive over `Locale`, so
+/// adding a language forces every call site to account for it.
+fn column(locale: Locale) -> usize {
+  match locale {
     Locale::ZhTw => 0,
     Locale::ZhCn => 1,
     Locale::Ja => 2,
@@ -2496,8 +2519,7 @@ pub fn base_text(locale: Locale, key: Key) -> &'static str {
     Locale::It => 12,
     Locale::Th => 13,
     Locale::Vi => 14,
-  };
-  s[idx]
+  }
 }
 
 /// Resolve a stored `language` preference into a concrete locale. Mirrors the
@@ -2583,7 +2605,6 @@ pub fn current_locale(language: &str) -> Locale {
 mod tests {
   use super::*;
 
-  const NAMED: [Key; 3] = [Key::About, Key::Quit, Key::Documentation];
   const LOCALES: [Locale; 15] = [
     Locale::ZhTw,
     Locale::ZhCn,
@@ -2603,14 +2624,85 @@ mod tests {
   ];
 
   #[test]
-  fn the_full_build_says_quit_in_turkish_as_before() {
-    assert_eq!(tr(Locale::Tr, Key::Quit), "Note&Pad’ten Çık");
+  fn quit_in_turkish_does_not_bend_the_name() {
+    assert_eq!(tr(Locale::Tr, Key::Quit), "Note&Pad Uygulamasından Çık");
+  }
+
+  #[test]
+  fn the_named_texts_hold_the_name_once_per_place() {
+    for name in ["Note&Pad", "Memo&Pin"] {
+      let texts = named_texts(name);
+      for (row, key) in NAMED.iter().enumerate() {
+        let places = if *key == Key::WebView2MissingBody {
+          2
+        } else {
+          1
+        };
+        for locale in LOCALES {
+          let template = strings(*key)[column(locale)];
+          assert_eq!(
+            template.matches(PLACEHOLDER).count(),
+            places,
+            "{locale:?} {key:?}"
+          );
+          let text = &texts[row][column(locale)];
+          assert_eq!(text.matches(name).count(), places, "{locale:?} {key:?}");
+          assert!(!text.contains(PLACEHOLDER), "{locale:?} {key:?}: {text}");
+        }
+      }
+    }
+  }
+  // `Key` cannot be iterated, so the keys and their texts are read from this
+  // file. A placeholder outside a `Key::X => [` block fails as well.
+  #[test]
+  fn every_key_with_the_placeholder_is_named_once() {
+    let named: std::collections::BTreeSet<String> =
+      NAMED.iter().map(|key| format!("{key:?}")).collect();
+    assert_eq!(named.len(), NAMED.len(), "NAMED lists a key twice");
+    let source = include_str!("i18n.rs");
+    let texts = source.split("#[cfg(test)]").next().unwrap();
+    let mut block = None;
+    for (number, line) in texts.lines().map(str::trim).enumerate() {
+      let start = line.strip_prefix("Key::");
+      if let Some(key) = start.and_then(|rest| rest.strip_suffix(" => [")) {
+        block = Some(key);
+      } else if line == "]," {
+        block = None;
+      } else if line.contains(PLACEHOLDER) && !line.starts_with("//") {
+        assert!(
+          block.is_some_and(|key| named.contains(key)),
+          "line {}: {block:?} holds the placeholder and is not in NAMED",
+          number + 1
+        );
+      }
+    }
+  }
+  // The name and the table are process-wide and set once, so this test runs
+  // itself again in a child process that sets another name.
+  #[test]
+  fn tr_names_the_variant() {
+    const CHILD: &str = "NOTEPAD_TEST_VARIANT_NAME";
+    if let Ok(name) = std::env::var(CHILD) {
+      crate::name_variant::set_for_test(&name);
+      assert_eq!(tr(Locale::En, Key::About), format!("About {name}"));
+      return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+      .args(["--exact", "i18n::tests::tr_names_the_variant"])
+      .env(CHILD, "Memo&Pin")
+      .output()
+      .unwrap();
+    let report = String::from_utf8_lossy(&out.stdout);
+    assert!(
+      out.status.success() && report.contains("1 passed"),
+      "{report}"
+    );
   }
 
   #[test]
   fn the_full_build_never_says_lite() {
     for locale in LOCALES {
-      for key in NAMED {
+      for key in [Key::About, Key::Quit, Key::Documentation] {
         let text = tr(locale, key);
         assert_eq!(text.matches("Note&Pad").count(), 1, "{locale:?} {key:?}");
         assert!(!text.contains("Lite"), "{locale:?} {key:?}: {text}");
@@ -2672,8 +2764,8 @@ mod tests {
     assert_eq!(tr(Locale::It, Key::WindowMenu), "Finestra");
     assert_eq!(tr(Locale::Th, Key::Close), "ปิด");
     assert_eq!(tr(Locale::Vi, Key::CtxOpen), "Mở");
-    // Turkish apostrophe (U+2019) and French apostrophe are preserved verbatim.
-    assert_eq!(tr(Locale::Tr, Key::Quit), "Note&Pad’ten Çık");
+    // Turkish letters and the French apostrophe are preserved verbatim.
+    assert_eq!(tr(Locale::Tr, Key::Quit), "Note&Pad Uygulamasından Çık");
     assert_eq!(tr(Locale::Fr, Key::CtxCloseTab), "Fermer l’onglet");
   }
 

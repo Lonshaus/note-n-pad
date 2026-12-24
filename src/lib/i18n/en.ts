@@ -45,7 +45,7 @@ export const en = {
   'skipped.snapshotHeading':
     '{count} sticky or document snapshot(s) could not be loaded',
   'skipped.windowHint':
-    'These files could not be read when Note&Pad started, so nothing they hold is showing in any window.',
+    'These files could not be read when {app} started, so nothing they hold is showing in any window.',
   'skipped.reason.notJson': 'Not a JSON file',
   'skipped.reason.unreadable': 'Could not be read',
   'skipped.reason.unparsable': 'Not valid JSON',
@@ -111,7 +111,7 @@ export const en = {
   'settings.general.snapshotReset': 'Reset to default',
   'settings.general.snapshotMoveTitle': 'Move the existing sticky notes over?',
   'settings.general.snapshotMoveBody':
-    "The current folder has {count} sticky note(s) and unsaved document content. If you don't move them, they won't show up in Note&Pad anymore — they'll stay in the original folder.",
+    "The current folder has {count} sticky note(s) and unsaved document content. If you don't move them, they won't show up in {app} anymore — they'll stay in the original folder.",
   'settings.general.snapshotMoveConfirm': 'Move',
   'settings.general.snapshotMoveSkip': "Don't move",
   'settings.general.snapshotCollisionTitle':
@@ -297,7 +297,7 @@ export const en = {
   'about.license': 'Released under the GNU General Public License v3.0.',
   // Acknowledgements
   'acknowledgements.intro':
-    'Note&Pad is built with the open-source packages listed below. Thanks to their authors and contributors.',
+    '{app} is built with the open-source packages listed below. Thanks to their authors and contributors.',
   'acknowledgements.canonicalNote':
     'Where a package ships no licence file of its own, the canonical text of its declared licence is shown instead.',
   'acknowledgements.loadError': 'Couldn’t load the licence list: {detail}',

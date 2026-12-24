@@ -1,14 +1,15 @@
 // Copyright © 2026 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
-// Shipped values replaced by the count-neutral rewording. Mirrors REWORDED in
-// src-tauri/src/locale_store.rs (pluralWording.test.ts keeps the two in step).
+// Shipped values replaced by a count-neutral or name-neutral rewording. Mirrors
+// REWORDED in src-tauri/src/locale_store.rs (pluralWording.test.ts keeps the two
+// in step).
 export const OLD_SHIPPED: Record<string, Record<string, string>> = {
   en: {
     'skipped.heading': '{count} files could not be loaded',
     'skipped.snapshotHeading':
       '{count} sticky or document snapshots could not be loaded',
     'settings.general.snapshotMoveBody':
-      "The current folder has {count} sticky notes and unsaved document content. If you don't move them, they won't show up in Note&Pad anymore — they'll stay in the original folder.",
+      "The current folder has {count} sticky notes and unsaved document content. If you don't move them, they won't show up in {app} anymore — they'll stay in the original folder.",
     'settings.general.snapshotCollisionTitle':
       'The chosen folder already has {count} matching snapshots',
     'large.range.info': 'Lines {start}–{end} ({count} lines, ~{size})',
@@ -38,7 +39,7 @@ export const OLD_SHIPPED: Record<string, Record<string, string>> = {
     'skipped.snapshotHeading':
       '{count} instantanés de notes ou de documents n’ont pas pu être chargés',
     'settings.general.snapshotMoveBody':
-      "Le dossier actuel contient {count} pense-bêtes et du contenu de document non enregistré. Si vous ne les déplacez pas, ils n'apparaîtront plus dans Note&Pad et resteront uniquement dans le dossier d'origine.",
+      "Le dossier actuel contient {count} pense-bêtes et du contenu de document non enregistré. Si vous ne les déplacez pas, ils n'apparaîtront plus dans {app} et resteront uniquement dans le dossier d'origine.",
     'settings.general.snapshotCollisionTitle':
       'Le dossier choisi contient déjà {count} instantanés identiques',
     'large.range.info': 'Lignes {start}–{end} ({count} lignes, ~{size})',
@@ -54,7 +55,7 @@ export const OLD_SHIPPED: Record<string, Record<string, string>> = {
     'skipped.snapshotHeading':
       'No se pudieron cargar {count} instantáneas de notas o documentos',
     'settings.general.snapshotMoveBody':
-      'La carpeta actual tiene {count} notas adhesivas y contenido de documentos sin guardar. Si no las mueve, dejarán de aparecer en Note&Pad y solo permanecerán en la carpeta original.',
+      'La carpeta actual tiene {count} notas adhesivas y contenido de documentos sin guardar. Si no las mueve, dejarán de aparecer en {app} y solo permanecerán en la carpeta original.',
     'settings.general.snapshotCollisionTitle':
       'La carpeta seleccionada ya tiene {count} instantáneas iguales',
     'large.range.info': 'Líneas {start}–{end} ({count} líneas, ~{size})',
@@ -85,7 +86,7 @@ export const OLD_SHIPPED: Record<string, Record<string, string>> = {
     'skipped.snapshotHeading':
       'Não foi possível carregar {count} instantâneos de notas ou documentos',
     'settings.general.snapshotMoveBody':
-      'A pasta atual tem {count} notas adesivas e conteúdo de documentos não salvo. Se você não movê-las, elas deixarão de aparecer no Note&Pad e permanecerão apenas na pasta original.',
+      'A pasta atual tem {count} notas adesivas e conteúdo de documentos não salvo. Se você não movê-las, elas deixarão de aparecer no {app} e permanecerão apenas na pasta original.',
     'settings.general.snapshotCollisionTitle':
       'A pasta escolhida já tem {count} instantâneos iguais',
     'large.range.info': 'Linhas {start}–{end} ({count} linhas, ~{size})',
@@ -99,7 +100,7 @@ export const OLD_SHIPPED: Record<string, Record<string, string>> = {
   },
   ru: {
     'settings.general.snapshotMoveBody':
-      'В текущей папке находится {count} стикеров и несохранённое содержимое документов. Если их не переместить, они больше не будут отображаться в Note&Pad и останутся только в исходной папке.',
+      'В текущей папке находится {count} стикеров и несохранённое содержимое документов. Если их не переместить, они больше не будут отображаться в {app} и останутся только в исходной папке.',
     'settings.general.snapshotCollisionTitle':
       'В выбранной папке уже есть {count} таких же снимков',
     'large.range.info': 'Строки {start}–{end} ({count} строк, ~{size})',
@@ -110,7 +111,7 @@ export const OLD_SHIPPED: Record<string, Record<string, string>> = {
   },
   pl: {
     'settings.general.snapshotMoveBody':
-      'Bieżący folder zawiera {count} karteczek i niezapisaną zawartość dokumentów. Jeśli ich nie przeniesiesz, nie będą już widoczne w Note&Pad i pozostaną tylko w pierwotnym folderze.',
+      'Bieżący folder zawiera {count} karteczek i niezapisaną zawartość dokumentów. Jeśli ich nie przeniesiesz, nie będą już widoczne w {app} i pozostaną tylko w pierwotnym folderze.',
     'settings.general.snapshotCollisionTitle':
       'Wybrany folder zawiera już {count} takich samych migawek',
     'large.range.info': 'Wiersze {start}–{end} ({count} wierszy, ~{size})',
@@ -132,6 +133,10 @@ export const OLD_SHIPPED: Record<string, Record<string, string>> = {
   },
   ko: {
     'settings.editor.fontCustom': '사용자 지정…',
+    'skipped.windowHint':
+      '{app} 를 시작할 때 이 파일들을 읽지 못해, 그 내용이 어느 창에도 표시되지 않았습니다.',
+    'acknowledgements.intro':
+      '{app}는 아래에 나열된 오픈소스 패키지로 제작되었습니다. 작성자와 기여자 여러분께 감사드립니다.',
   },
   th: {
     'settings.editor.fontCustom': 'กำหนดเอง…',
