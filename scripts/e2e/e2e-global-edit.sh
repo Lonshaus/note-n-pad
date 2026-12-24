@@ -665,6 +665,47 @@ e2e_wait_until 60 _e2e_eval_equals "$DL" "$(js_total)" "1"
 close_windowed
 check "the file holds the typed text and nothing else" "$(cat "$DOC")" "Q"
 check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
+
+echo "=== 3c. typing right after the file is emptied ==="
+LETTERS="abcdefghijklmnopqrst"
+trace_len() {
+  e2e_read "$DL" "String(__auto.windowedTrace().length)"
+}
+# The letters one by one from a timer in the page, without giving the focus back
+# in between.
+type_letters() {
+  evl "$DL" "window.__ty=undefined;__t.focus();(()=>{const s='$LETTERS';let i=0;const n=()=>{document.execCommand('insertText',false,s[i]);i+=1;if(i<s.length){setTimeout(n,10);}else{window.__ty=1;}};n();})();1" >/dev/null
+  e2e_wait_eval "$DL" "String(window.__ty===1)" "true"
+  settle
+}
+# junctionMismatch entries in the trace from index $1 on.
+mismatches_from() {
+  e2e_read "$DL" "String(__auto.windowedTrace().slice($1).filter((e)=>e.at==='junctionMismatch').length)"
+}
+begin_doc
+select_all
+press Delete
+settle
+e2e_wait_until 60 _e2e_eval_equals "$DL" "$(js_total)" "0"
+check "the file is empty" "$(total)" "0"
+FROM=$(trace_len)
+type_letters
+check "no mismatch while typing into the emptied file" "$(mismatches_from "$FROM")" "0"
+save_active
+check "the file holds exactly the typed letters" "$(cat "$DOC")" "$LETTERS"
+FROM=$(trace_len)
+UNDOS=0
+while [ "$(total)" != "0" ] && [ "$UNDOS" -lt 20 ]; do
+  evl "$DL" "__auto.windowedUndo()" >/dev/null
+  settle
+  UNDOS=$((UNDOS + 1))
+done
+check "undo reaches the empty file" "$(total)" "0"
+type_letters
+check "no mismatch from the undo on" "$(mismatches_from "$FROM")" "0"
+close_windowed
+check "the file holds exactly the letters typed after the undo" "$(cat "$DOC")" "$LETTERS"
+check "no exception thrown" "$(e2e_read "$DL" "$(js_errors)")" "0"
 fi
 if [ "$GLOBAL_EDIT_PART" = keys ]; then
 echo "=== 4. the selection keys, against CodeMirror in a small ordinary tab ==="

@@ -59,6 +59,7 @@
     byteLength,
     byteToChar,
     charToByte,
+    coreLineDelta,
     detectBreakStyle,
     fullyVisibleLineSpan,
     globalFilters,
@@ -1380,8 +1381,9 @@
           res.clean,
           res.generation,
         );
-        if (res.total_lines - linesBefore !== lineDelta) {
-          junctionMismatch(res.total_lines - linesBefore, lineDelta);
+        const coreDelta = coreLineDelta(linesBefore, res.total_lines);
+        if (coreDelta !== lineDelta) {
+          junctionMismatch(coreDelta, lineDelta);
           void reloadWindow({ noKeep: true });
         }
         reportSelection();
@@ -1665,14 +1667,9 @@
       setGlobalSel(mirrored.sel, 'undoMirror');
       alignViewToGlobal(view);
     }
-    if (
-      res.total_lines - linesBefore !==
-      g.endLine - g.startLine - windowLines
-    ) {
-      junctionMismatch(
-        res.total_lines - linesBefore,
-        g.endLine - g.startLine - windowLines,
-      );
+    const coreDelta = coreLineDelta(linesBefore, res.total_lines);
+    if (coreDelta !== g.endLine - g.startLine - windowLines) {
+      junctionMismatch(coreDelta, g.endLine - g.startLine - windowLines);
       void reloadWindow({ noKeep: true });
     }
     reportSelection();
@@ -3874,7 +3871,7 @@
       }
     }
     const windowDelta = sh.g.endLine - sh.g.startLine - windowLines;
-    const coreDelta = res.total_lines - out.linesBefore;
+    const coreDelta = coreLineDelta(out.linesBefore, res.total_lines);
     const mismatch = landed === res.edits.length && coreDelta !== windowDelta;
     if (mismatch) {
       junctionMismatch(coreDelta, windowDelta);
