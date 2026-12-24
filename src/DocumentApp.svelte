@@ -2786,7 +2786,7 @@
   onkeydown={onWindowKeydown}
   onblur={() => cancelDrag('blur')}
 />
-<div class="app" class:tab-held={dragState.phase !== 'idle'}>
+<div class={['app', { 'tab-held': dragState.phase !== 'idle' }]}>
   <div
     class="tabbar"
     role="tablist"
@@ -2794,26 +2794,33 @@
     bind:offsetHeight={tabbarHeight}
   >
     {#each documentWindow.tabs as tab, i (tab.id)}
-      {@const lock = largeLock(tab)}
+      {const lock = $derived(largeLock(tab))}
       <div
-        class="tab"
-        class:active={i === documentWindow.activeIndex}
+        class={[
+          'tab',
+          {
+            active: i === documentWindow.activeIndex,
+            dragged:
+              dragState.phase === 'dragging' &&
+              i === dragState.index &&
+              dragState.overBar,
+            dim:
+              tab.transferring === true ||
+              (dragState.phase === 'dragging' &&
+                i === dragState.index &&
+                !dragState.overBar),
+            sliding:
+              hoverShown ||
+              (dragState.phase === 'dragging' &&
+                dragState.overBar &&
+                i !== dragState.index),
+          },
+        ]}
         role="tab"
         tabindex="-1"
         aria-selected={i === documentWindow.activeIndex}
         title={tab.path}
         style:transform={tabTransform(i)}
-        class:dragged={dragState.phase === 'dragging' &&
-          i === dragState.index &&
-          dragState.overBar}
-        class:dim={tab.transferring === true ||
-          (dragState.phase === 'dragging' &&
-            i === dragState.index &&
-            !dragState.overBar)}
-        class:sliding={hoverShown ||
-          (dragState.phase === 'dragging' &&
-            dragState.overBar &&
-            i !== dragState.index)}
         onpointerdown={(e) => onTabPointerDown(e, i)}
         onpointermove={onTabPointerMove}
         onpointerup={onTabPointerUp}
@@ -2835,8 +2842,9 @@
                no such action to offer -- that lock is lifted outside the app.
                Carries its own tooltip so hovering it never surfaces the tab's
                file-path title. -->
-          {@const readonlyLabel =
-            lock !== null ? t('doc.tab.readonly') : t('doc.lock.readOnlyFile')}
+          {const readonlyLabel = $derived(
+            lock !== null ? t('doc.tab.readonly') : t('doc.lock.readOnlyFile'),
+          )}
           <span
             class="tab-readonly"
             title={readonlyLabel}
@@ -2864,8 +2872,7 @@
         {/if}
         {#if lock !== null && editionUi(isLite()).largeUnlock}
           <button
-            class="tab-lock"
-            class:disabled={lock.disabled}
+            class={['tab-lock', { disabled: lock.disabled }]}
             title={lock.title}
             aria-label={lock.title}
             disabled={lock.disabled}
@@ -3077,11 +3084,10 @@
          scroll and undo history; its props follow the held tab, never the
          active one. -->
     {#if heldTab !== null}
-      {@const held = heldTab}
+      {const held = $derived(heldTab)}
       <div
         bind:this={editorSlot}
-        class="editor-slot"
-        class:hidden={!activeOrdinary}
+        class={['editor-slot', { hidden: !activeOrdinary }]}
         inert={!activeOrdinary}
       >
         <DocumentEditor

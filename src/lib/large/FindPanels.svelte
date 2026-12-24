@@ -135,7 +135,7 @@
         {...TEXT_FIELD_ATTRS}
       />
       <button class="cm-button" onclick={onsearch}>
-        <span class="marquee" use:marquee={t('large.search.label')}>
+        <span class="marquee" {@attach marquee(() => t('large.search.label'))}>
           <span>{t('large.search.label')}</span>
         </span>
       </button>
@@ -158,12 +158,12 @@
           {...TEXT_FIELD_ATTRS}
         />
         <button class="cm-button" onclick={onreplace}>
-          <span class="marquee" use:marquee={t('cm.replace')}>
+          <span class="marquee" {@attach marquee(() => t('cm.replace'))}>
             <span>{t('cm.replace')}</span>
           </span>
         </button>
         <button class="cm-button" onclick={onreplaceall}>
-          <span class="marquee" use:marquee={t('cm.replaceAll')}>
+          <span class="marquee" {@attach marquee(() => t('cm.replaceAll'))}>
             <span>{t('cm.replaceAll')}</span>
           </span>
         </button>
@@ -177,15 +177,14 @@
         {#each results as r, i (i)}
           <button
             type="button"
-            class="search-result"
-            class:active={i === cursor}
+            class={['search-result', { active: i === cursor }]}
             onclick={() => onjump(i)}
             onkeydown={onsearchkeydown}
           >
             <span class="rline">{r.line}</span>
             <span
               class="rprev marquee"
-              use:marquee={r.preview + resultQuery + resultCase}
+              {@attach marquee(() => r.preview + resultQuery + resultCase)}
             >
               <span>
                 {#each matchSegments(r.preview, resultQuery, resultCase) as seg, j (j)}{#if seg.hit}<mark

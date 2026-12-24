@@ -113,7 +113,7 @@
     <div class="store">
       <p class="message">{t('edition.store.unreachable')}</p>
       <button class="action" disabled={busy} onclick={() => void retry()}>
-        <span class="marquee" use:marquee={t('edition.store.retry')}>
+        <span class="marquee" {@attach marquee(() => t('edition.store.retry'))}>
           <span>{t('edition.store.retry')}</span>
         </span>
       </button>
@@ -125,7 +125,7 @@
         disabled={busy}
         onclick={() => void run('store_purchase')}
       >
-        <span class="marquee" use:marquee={buyText}>
+        <span class="marquee" {@attach marquee(() => buyText)}>
           <span>{buyText}</span>
         </span>
       </button>
@@ -134,7 +134,10 @@
         disabled={busy}
         onclick={() => void run('store_restore')}
       >
-        <span class="marquee" use:marquee={t('edition.store.restore')}>
+        <span
+          class="marquee"
+          {@attach marquee(() => t('edition.store.restore'))}
+        >
           <span>{t('edition.store.restore')}</span>
         </span>
       </button>

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   attachMarquee,
   marqueeStep,
+  restartOnNewText,
   type MarqueeHandle,
   type MarqueeState,
 } from './marquee';
@@ -491,5 +492,28 @@ describe('attachMarquee', () => {
     rig.button.listeners.get('pointerenter')?.();
     runFrames(0, 500);
     expect(rig.inner.style.transform).not.toBe('');
+  });
+});
+
+describe('restartOnNewText', () => {
+  const stand = (): MarqueeHandle => ({ update: vi.fn(), destroy: vi.fn() });
+
+  it('restarts on a different text, not on an equal one', () => {
+    const handle = stand();
+    const keyed = restartOnNewText(handle, 'one');
+    keyed.update('one');
+    expect(handle.update).toHaveBeenCalledTimes(0);
+    keyed.update('two');
+    expect(handle.update).toHaveBeenCalledTimes(1);
+    keyed.update('two');
+    expect(handle.update).toHaveBeenCalledTimes(1);
+    keyed.update('one');
+    expect(handle.update).toHaveBeenCalledTimes(2);
+  });
+
+  it('destroys the handle', () => {
+    const handle = stand();
+    restartOnNewText(handle, 'one').destroy();
+    expect(handle.destroy).toHaveBeenCalledTimes(1);
   });
 });
