@@ -12,6 +12,7 @@ import {
   byteToCharAt,
   charToByte,
   COALESCE_MS,
+  coreLineDelta,
   decideNewGroup,
   detectBreakStyle,
   editorIdle,
@@ -189,6 +190,32 @@ describe('swapTarget', () => {
     const down = swap(99_700, 99_730, 97_900);
     expect(down).toEqual({ startLine: 98_000, endLine: TOTAL });
     expect(triggers(99_700, 99_730, down!)).toBe(false);
+  });
+});
+
+describe('coreLineDelta', () => {
+  it('counts N lines to empty as N - 1 lines gone', () => {
+    expect(coreLineDelta(100, 0)).toBe(-99);
+  });
+  it('counts empty to one line as no change', () => {
+    expect(coreLineDelta(0, 1)).toBe(0);
+  });
+  it('counts empty to several lines from one line', () => {
+    expect(coreLineDelta(0, 5)).toBe(4);
+  });
+  it('counts empty to empty as no change', () => {
+    expect(coreLineDelta(0, 0)).toBe(0);
+  });
+  it('counts one line to one line as no change', () => {
+    expect(coreLineDelta(1, 1)).toBe(0);
+  });
+  it('is the difference of the counts for an ordinary change', () => {
+    expect(coreLineDelta(10, 13)).toBe(3);
+    expect(coreLineDelta(13, 10)).toBe(-3);
+  });
+  it('still differs from the window when the core is a line off', () => {
+    const windowDelta = 0;
+    expect(coreLineDelta(100, 99)).not.toBe(windowDelta);
   });
 });
 
