@@ -1,0 +1,3996 @@
+[
+  {
+    "name": "type at a caret, then more typing and a pause",
+    "input": "hello world\nsecond line\nthird",
+    "anchor": {
+      "line": 0,
+      "col": 5
+    },
+    "head": {
+      "line": 0,
+      "col": 5
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": "x"
+          }
+        ],
+        "txSections": [5, -1, 0, 1, 24, -1],
+        "stepSections": [5, -1, 0, 1, 24, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 5
+          },
+          "head": {
+            "line": 0,
+            "col": 5
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 6
+          }
+        },
+        "lines": ["hellox world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "edit",
+        "t": 1100,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 6,
+            "to": 6,
+            "insert": "y"
+          }
+        ],
+        "txSections": [6, -1, 0, 1, 24, -1],
+        "stepSections": [5, -1, 0, 2, 24, -1],
+        "split": false,
+        "newGroup": false,
+        "compose": false,
+        "joined": true,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 6
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 7
+          },
+          "head": {
+            "line": 0,
+            "col": 7
+          }
+        },
+        "lines": ["helloxy world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "edit",
+        "t": 5000,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 7,
+            "to": 7,
+            "insert": "z"
+          }
+        ],
+        "txSections": [7, -1, 0, 1, 24, -1],
+        "stepSections": [7, -1, 0, 1, 24, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 7
+          },
+          "head": {
+            "line": 0,
+            "col": 7
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 8
+          },
+          "head": {
+            "line": 0,
+            "col": 8
+          }
+        },
+        "lines": ["helloxyz world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 7
+            },
+            "head": {
+              "line": 0,
+              "col": 7
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 7,
+            "to": 8,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 8
+          },
+          "head": {
+            "line": 0,
+            "col": 8
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 7
+          },
+          "head": {
+            "line": 0,
+            "col": 7
+          }
+        },
+        "lines": ["helloxy world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 7,
+            "to": 7,
+            "insert": "z"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 7
+          },
+          "head": {
+            "line": 0,
+            "col": 7
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 8
+          },
+          "head": {
+            "line": 0,
+            "col": 8
+          }
+        },
+        "lines": ["helloxyz world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 7
+            },
+            "head": {
+              "line": 0,
+              "col": 7
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 7,
+            "to": 8,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 8
+          },
+          "head": {
+            "line": 0,
+            "col": 8
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 7
+          },
+          "head": {
+            "line": 0,
+            "col": 7
+          }
+        },
+        "lines": ["helloxy world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      }
+    ]
+  },
+  {
+    "name": "select and Delete",
+    "input": "hello world\nsecond line\nthird",
+    "anchor": {
+      "line": 0,
+      "col": 3
+    },
+    "head": {
+      "line": 0,
+      "col": 8
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "delete.selection",
+        "changes": [
+          {
+            "from": 3,
+            "to": 8,
+            "insert": ""
+          }
+        ],
+        "txSections": [3, -1, 5, 0, 21, -1],
+        "stepSections": [3, -1, 5, 0, 21, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 0,
+            "col": 8
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 0,
+            "col": 3
+          }
+        },
+        "lines": ["helrld", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 3
+            },
+            "head": {
+              "line": 0,
+              "col": 8
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 3,
+            "to": 3,
+            "insert": "lo wo"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 0,
+            "col": 3
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 0,
+            "col": 8
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 3,
+            "to": 8,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 0,
+            "col": 8
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 0,
+            "col": 3
+          }
+        },
+        "lines": ["helrld", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 8
+            },
+            "head": {
+              "line": 0,
+              "col": 8
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 3,
+            "to": 3,
+            "insert": "lo wo"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 0,
+            "col": 3
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 8
+          },
+          "head": {
+            "line": 0,
+            "col": 8
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      }
+    ]
+  },
+  {
+    "name": "select a word and type",
+    "input": "hello world\nsecond line\nthird",
+    "anchor": {
+      "line": 0,
+      "col": 6
+    },
+    "head": {
+      "line": 0,
+      "col": 11
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 6,
+            "to": 11,
+            "insert": "x"
+          }
+        ],
+        "txSections": [6, -1, 5, 1, 18, -1],
+        "stepSections": [6, -1, 5, 1, 18, -1],
+        "split": true,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 7
+          },
+          "head": {
+            "line": 0,
+            "col": 7
+          }
+        },
+        "lines": ["hello x", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 6
+            },
+            "head": {
+              "line": 0,
+              "col": 11
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 6,
+            "to": 7,
+            "insert": "world"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 7
+          },
+          "head": {
+            "line": 0,
+            "col": 7
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 6,
+            "to": 11,
+            "insert": "x"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 7
+          }
+        },
+        "lines": ["hello x", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 6
+            },
+            "head": {
+              "line": 0,
+              "col": 11
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 6,
+            "to": 7,
+            "insert": "world"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 7
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      }
+    ]
+  },
+  {
+    "name": "type, move, type",
+    "input": "hello world\nsecond line\nthird",
+    "anchor": {
+      "line": 0,
+      "col": 5
+    },
+    "head": {
+      "line": 0,
+      "col": 5
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": "a"
+          }
+        ],
+        "txSections": [5, -1, 0, 1, 24, -1],
+        "stepSections": [5, -1, 0, 1, 24, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 5
+          },
+          "head": {
+            "line": 0,
+            "col": 5
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 6
+          }
+        },
+        "lines": ["helloa world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "select",
+        "t": 1200,
+        "userEvent": "select",
+        "changes": [],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 6
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 0,
+            "col": 0
+          }
+        },
+        "lines": ["helloa world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": {
+            "anchor": {
+              "line": 0,
+              "col": 6
+            },
+            "head": {
+              "line": 0,
+              "col": 6
+            }
+          }
+        }
+      },
+      {
+        "kind": "edit",
+        "t": 1300,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 0,
+            "to": 0,
+            "insert": "b"
+          }
+        ],
+        "txSections": [0, 1, 30, -1],
+        "stepSections": [0, 1, 30, -1],
+        "split": false,
+        "newGroup": false,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 0,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 0,
+            "col": 1
+          }
+        },
+        "lines": ["bhelloa world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 0
+            },
+            "head": {
+              "line": 0,
+              "col": 0
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 1,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 0,
+            "col": 1
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 0,
+            "col": 0
+          }
+        },
+        "lines": ["helloa world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": {
+            "anchor": {
+              "line": 0,
+              "col": 6
+            },
+            "head": {
+              "line": 0,
+              "col": 6
+            }
+          }
+        }
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 0,
+            "insert": "b"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 0,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 0,
+            "col": 1
+          }
+        },
+        "lines": ["bhelloa world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 0
+            },
+            "head": {
+              "line": 0,
+              "col": 0
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 1,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 0,
+            "col": 1
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 0,
+            "col": 0
+          }
+        },
+        "lines": ["helloa world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": {
+            "anchor": {
+              "line": 0,
+              "col": 6
+            },
+            "head": {
+              "line": 0,
+              "col": 6
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "Select All then type",
+    "input": "hello world\nsecond line\nthird",
+    "anchor": {
+      "line": 0,
+      "col": 0
+    },
+    "head": {
+      "line": 0,
+      "col": 0
+    },
+    "rows": [
+      {
+        "kind": "select",
+        "t": 1000,
+        "userEvent": "select",
+        "changes": [],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 0,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 5
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      },
+      {
+        "kind": "edit",
+        "t": 1500,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 0,
+            "to": 29,
+            "insert": "x"
+          }
+        ],
+        "txSections": [29, 1],
+        "stepSections": [29, 1],
+        "split": true,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 5
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 0,
+            "col": 1
+          }
+        },
+        "lines": ["x"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 0
+            },
+            "head": {
+              "line": 2,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 1,
+            "insert": "hello world\nsecond line\nthird"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 0,
+            "col": 1
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 5
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 29,
+            "insert": "x"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 5
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 0,
+            "col": 1
+          }
+        },
+        "lines": ["x"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 0
+            },
+            "head": {
+              "line": 2,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 1,
+            "insert": "hello world\nsecond line\nthird"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 0,
+            "col": 1
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 5
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      }
+    ]
+  },
+  {
+    "name": "a cut at a caret",
+    "input": "hello world\nsecond line\nthird",
+    "anchor": {
+      "line": 1,
+      "col": 2
+    },
+    "head": {
+      "line": 1,
+      "col": 2
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "delete.cut",
+        "changes": [
+          {
+            "from": 12,
+            "to": 24,
+            "insert": ""
+          }
+        ],
+        "txSections": [12, -1, 12, 0, 5, -1],
+        "stepSections": [12, -1, 12, 0, 5, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 1,
+            "col": 2
+          },
+          "head": {
+            "line": 1,
+            "col": 2
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "lines": ["hello world", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 1,
+              "col": 2
+            },
+            "head": {
+              "line": 1,
+              "col": 2
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 12,
+            "to": 12,
+            "insert": "second line\n"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 1,
+            "col": 2
+          },
+          "head": {
+            "line": 1,
+            "col": 2
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 12,
+            "to": 24,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 1,
+            "col": 2
+          },
+          "head": {
+            "line": 1,
+            "col": 2
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "lines": ["hello world", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 2,
+              "col": 0
+            },
+            "head": {
+              "line": 2,
+              "col": 0
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 12,
+            "to": 12,
+            "insert": "second line\n"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 2,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 0
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      }
+    ]
+  },
+  {
+    "name": "a composition joined after a selection move",
+    "input": "hello world\nsecond line\nthird",
+    "anchor": {
+      "line": 0,
+      "col": 5
+    },
+    "head": {
+      "line": 0,
+      "col": 5
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "input.type.compose.start",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": "k"
+          }
+        ],
+        "txSections": [5, -1, 0, 1, 24, -1],
+        "stepSections": [5, -1, 0, 1, 24, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 5
+          },
+          "head": {
+            "line": 0,
+            "col": 5
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 6
+          }
+        },
+        "lines": ["hellok world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "select",
+        "t": 1200,
+        "userEvent": "select",
+        "changes": [],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 6
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 0,
+            "col": 0
+          }
+        },
+        "lines": ["hellok world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": {
+            "anchor": {
+              "line": 0,
+              "col": 6
+            },
+            "head": {
+              "line": 0,
+              "col": 6
+            }
+          }
+        }
+      },
+      {
+        "kind": "edit",
+        "t": 1300,
+        "userEvent": "input.type.compose",
+        "changes": [
+          {
+            "from": 5,
+            "to": 6,
+            "insert": "ka"
+          }
+        ],
+        "txSections": [5, -1, 1, 2, 24, -1],
+        "stepSections": [5, -1, 0, 2, 24, -1],
+        "split": false,
+        "newGroup": false,
+        "compose": true,
+        "joined": true,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 0,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 7
+          },
+          "head": {
+            "line": 0,
+            "col": 7
+          }
+        },
+        "lines": ["helloka world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 7,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 7
+          },
+          "head": {
+            "line": 0,
+            "col": 7
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 5
+          },
+          "head": {
+            "line": 0,
+            "col": 5
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": "ka"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 5
+          },
+          "head": {
+            "line": 0,
+            "col": 5
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 7
+          },
+          "head": {
+            "line": 0,
+            "col": 7
+          }
+        },
+        "lines": ["helloka world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 7,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 7
+          },
+          "head": {
+            "line": 0,
+            "col": 7
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 5
+          },
+          "head": {
+            "line": 0,
+            "col": 5
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      }
+    ]
+  },
+  {
+    "name": "Replace with a next match",
+    "input": "hello world\nsecond line\nthird",
+    "anchor": {
+      "line": 0,
+      "col": 6
+    },
+    "head": {
+      "line": 0,
+      "col": 11
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "input.replace",
+        "changes": [
+          {
+            "from": 6,
+            "to": 11,
+            "insert": "ab"
+          }
+        ],
+        "txSections": [6, -1, 5, 2, 18, -1],
+        "stepSections": [6, -1, 5, 2, 18, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 6
+          }
+        },
+        "lines": ["hello ab", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 6
+            },
+            "head": {
+              "line": 0,
+              "col": 11
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 6,
+            "to": 8,
+            "insert": "world"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 6
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 6,
+            "to": 11,
+            "insert": "ab"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 8
+          }
+        },
+        "lines": ["hello ab", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 6
+            },
+            "head": {
+              "line": 0,
+              "col": 11
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 6,
+            "to": 8,
+            "insert": "world"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 8
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      }
+    ]
+  },
+  {
+    "name": "a selection ending at a line end, then Insert Blank Line",
+    "input": "hello world\nsecond line\nthird",
+    "anchor": {
+      "line": 0,
+      "col": 6
+    },
+    "head": {
+      "line": 0,
+      "col": 11
+    },
+    "rows": [
+      {
+        "kind": "blank-line",
+        "t": 1000,
+        "userEvent": "input",
+        "changes": [
+          {
+            "from": 11,
+            "to": 11,
+            "insert": "\n"
+          }
+        ],
+        "txSections": [11, -1, 0, 1, 18, -1],
+        "stepSections": [11, -1, 0, 1, 18, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "lines": ["hello world", "", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 6
+            },
+            "head": {
+              "line": 0,
+              "col": 11
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 11,
+            "to": 12,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 11,
+            "to": 11,
+            "insert": "\n"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "lines": ["hello world", "", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 6
+            },
+            "head": {
+              "line": 0,
+              "col": 11
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 11,
+            "to": 12,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 11
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      }
+    ]
+  },
+  {
+    "name": "after an undo, a selection move, then redo",
+    "input": "hello world\nsecond line\nthird",
+    "anchor": {
+      "line": 0,
+      "col": 5
+    },
+    "head": {
+      "line": 0,
+      "col": 5
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": "x"
+          }
+        ],
+        "txSections": [5, -1, 0, 1, 24, -1],
+        "stepSections": [5, -1, 0, 1, 24, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 5
+          },
+          "head": {
+            "line": 0,
+            "col": 5
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 6
+          }
+        },
+        "lines": ["hellox world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 2000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 6,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 6
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 5
+          },
+          "head": {
+            "line": 0,
+            "col": 5
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      },
+      {
+        "kind": "select",
+        "t": 2500,
+        "userEvent": "select",
+        "changes": [],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 5
+          },
+          "head": {
+            "line": 0,
+            "col": 5
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 1,
+            "col": 8
+          },
+          "head": {
+            "line": 1,
+            "col": 8
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 3000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": "x"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 1,
+            "col": 8
+          },
+          "head": {
+            "line": 1,
+            "col": 8
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 6
+          }
+        },
+        "lines": ["hellox world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 6,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 6
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 5
+          },
+          "head": {
+            "line": 0,
+            "col": 5
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": "x"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 5
+          },
+          "head": {
+            "line": 0,
+            "col": 5
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 6
+          }
+        },
+        "lines": ["hellox world", "second line", "third"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 5
+            },
+            "head": {
+              "line": 0,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 6,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 6
+          },
+          "head": {
+            "line": 0,
+            "col": 6
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 5
+          },
+          "head": {
+            "line": 0,
+            "col": 5
+          }
+        },
+        "lines": ["hello world", "second line", "third"],
+        "top": null
+      }
+    ]
+  },
+  {
+    "name": "typing right after a lone CR break",
+    "input": "a\nb\nc",
+    "anchor": {
+      "line": 1,
+      "col": 0
+    },
+    "head": {
+      "line": 1,
+      "col": 0
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 2,
+            "to": 2,
+            "insert": "\n"
+          }
+        ],
+        "txSections": [2, -1, 0, 1, 3, -1],
+        "stepSections": [2, -1, 0, 1, 3, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 2,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 0
+          }
+        },
+        "lines": ["a", "", "b", "c"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 1,
+              "col": 0
+            },
+            "head": {
+              "line": 1,
+              "col": 0
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 2,
+            "to": 3,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 2,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "lines": ["a", "b", "c"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 2,
+            "to": 2,
+            "insert": "\n"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 2,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 0
+          }
+        },
+        "lines": ["a", "", "b", "c"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 1,
+              "col": 0
+            },
+            "head": {
+              "line": 1,
+              "col": 0
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 2,
+            "to": 3,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 2,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "lines": ["a", "b", "c"],
+        "top": null
+      }
+    ]
+  },
+  {
+    "name": "Select All then Tab",
+    "input": "one\ntwo\nthree",
+    "anchor": {
+      "line": 0,
+      "col": 0
+    },
+    "head": {
+      "line": 0,
+      "col": 0
+    },
+    "rows": [
+      {
+        "kind": "select",
+        "t": 1000,
+        "userEvent": "select",
+        "changes": [],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 0,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 5
+          }
+        },
+        "lines": ["one", "two", "three"],
+        "top": null
+      },
+      {
+        "kind": "indent",
+        "t": 1100,
+        "userEvent": "input.indent",
+        "changes": [
+          {
+            "from": 0,
+            "to": 0,
+            "insert": "  "
+          },
+          {
+            "from": 4,
+            "to": 4,
+            "insert": "  "
+          },
+          {
+            "from": 8,
+            "to": 8,
+            "insert": "  "
+          }
+        ],
+        "txSections": [0, 2, 4, -1, 0, 2, 4, -1, 0, 2, 5, -1],
+        "stepSections": [0, 2, 4, -1, 0, 2, 4, -1, 0, 2, 5, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 5
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 2
+          },
+          "head": {
+            "line": 2,
+            "col": 7
+          }
+        },
+        "lines": ["  one", "  two", "  three"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 0
+            },
+            "head": {
+              "line": 2,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 2,
+            "insert": ""
+          },
+          {
+            "from": 6,
+            "to": 8,
+            "insert": ""
+          },
+          {
+            "from": 12,
+            "to": 14,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 2
+          },
+          "head": {
+            "line": 2,
+            "col": 7
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 5
+          }
+        },
+        "lines": ["one", "two", "three"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 0,
+            "insert": "  "
+          },
+          {
+            "from": 4,
+            "to": 4,
+            "insert": "  "
+          },
+          {
+            "from": 8,
+            "to": 8,
+            "insert": "  "
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 5
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 2
+          },
+          "head": {
+            "line": 2,
+            "col": 7
+          }
+        },
+        "lines": ["  one", "  two", "  three"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 0
+            },
+            "head": {
+              "line": 2,
+              "col": 5
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 2,
+            "insert": ""
+          },
+          {
+            "from": 6,
+            "to": 8,
+            "insert": ""
+          },
+          {
+            "from": 12,
+            "to": 14,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 2
+          },
+          "head": {
+            "line": 2,
+            "col": 7
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 0
+          },
+          "head": {
+            "line": 2,
+            "col": 5
+          }
+        },
+        "lines": ["one", "two", "three"],
+        "top": null
+      }
+    ]
+  },
+  {
+    "name": "Shift+Tab on tab-indented lines with both ends mid-line",
+    "input": "\tone\n\ttwo\n\tthree",
+    "anchor": {
+      "line": 0,
+      "col": 2
+    },
+    "head": {
+      "line": 2,
+      "col": 2
+    },
+    "rows": [
+      {
+        "kind": "outdent",
+        "t": 1000,
+        "userEvent": "input.indent",
+        "changes": [
+          {
+            "from": 0,
+            "to": 1,
+            "insert": "  "
+          },
+          {
+            "from": 5,
+            "to": 6,
+            "insert": "  "
+          },
+          {
+            "from": 10,
+            "to": 11,
+            "insert": "  "
+          }
+        ],
+        "txSections": [1, 2, 4, -1, 1, 2, 4, -1, 1, 2, 5, -1],
+        "stepSections": [1, 2, 4, -1, 1, 2, 4, -1, 1, 2, 5, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 2
+          },
+          "head": {
+            "line": 2,
+            "col": 2
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 2,
+            "col": 3
+          }
+        },
+        "lines": ["  one", "  two", "  three"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 2
+            },
+            "head": {
+              "line": 2,
+              "col": 2
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 2,
+            "insert": "\t"
+          },
+          {
+            "from": 6,
+            "to": 8,
+            "insert": "\t"
+          },
+          {
+            "from": 12,
+            "to": 14,
+            "insert": "\t"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 2,
+            "col": 3
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 2
+          },
+          "head": {
+            "line": 2,
+            "col": 2
+          }
+        },
+        "lines": ["\tone", "\ttwo", "\tthree"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 1,
+            "insert": "  "
+          },
+          {
+            "from": 5,
+            "to": 6,
+            "insert": "  "
+          },
+          {
+            "from": 10,
+            "to": 11,
+            "insert": "  "
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 2
+          },
+          "head": {
+            "line": 2,
+            "col": 2
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 2,
+            "col": 3
+          }
+        },
+        "lines": ["  one", "  two", "  three"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 2
+            },
+            "head": {
+              "line": 2,
+              "col": 2
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 2,
+            "insert": "\t"
+          },
+          {
+            "from": 6,
+            "to": 8,
+            "insert": "\t"
+          },
+          {
+            "from": 12,
+            "to": 14,
+            "insert": "\t"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 2,
+            "col": 3
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 2
+          },
+          "head": {
+            "line": 2,
+            "col": 2
+          }
+        },
+        "lines": ["\tone", "\ttwo", "\tthree"],
+        "top": null
+      }
+    ]
+  },
+  {
+    "name": "both ends mid-line, then Tab",
+    "input": "one\ntwo\nthree",
+    "anchor": {
+      "line": 0,
+      "col": 1
+    },
+    "head": {
+      "line": 2,
+      "col": 1
+    },
+    "rows": [
+      {
+        "kind": "indent",
+        "t": 1000,
+        "userEvent": "input.indent",
+        "changes": [
+          {
+            "from": 0,
+            "to": 0,
+            "insert": "  "
+          },
+          {
+            "from": 4,
+            "to": 4,
+            "insert": "  "
+          },
+          {
+            "from": 8,
+            "to": 8,
+            "insert": "  "
+          }
+        ],
+        "txSections": [0, 2, 4, -1, 0, 2, 4, -1, 0, 2, 5, -1],
+        "stepSections": [0, 2, 4, -1, 0, 2, 4, -1, 0, 2, 5, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 2,
+            "col": 1
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 2,
+            "col": 3
+          }
+        },
+        "lines": ["  one", "  two", "  three"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 1
+            },
+            "head": {
+              "line": 2,
+              "col": 1
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 2,
+            "insert": ""
+          },
+          {
+            "from": 6,
+            "to": 8,
+            "insert": ""
+          },
+          {
+            "from": 12,
+            "to": 14,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 2,
+            "col": 3
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 2,
+            "col": 1
+          }
+        },
+        "lines": ["one", "two", "three"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 0,
+            "insert": "  "
+          },
+          {
+            "from": 4,
+            "to": 4,
+            "insert": "  "
+          },
+          {
+            "from": 8,
+            "to": 8,
+            "insert": "  "
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 2,
+            "col": 1
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 2,
+            "col": 3
+          }
+        },
+        "lines": ["  one", "  two", "  three"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 1
+            },
+            "head": {
+              "line": 2,
+              "col": 1
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 2,
+            "insert": ""
+          },
+          {
+            "from": 6,
+            "to": 8,
+            "insert": ""
+          },
+          {
+            "from": 12,
+            "to": 14,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 2,
+            "col": 3
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 2,
+            "col": 1
+          }
+        },
+        "lines": ["one", "two", "three"],
+        "top": null
+      }
+    ]
+  },
+  {
+    "name": "both ends mid-line, then Tab and Shift+Tab",
+    "input": "one\ntwo\nthree",
+    "anchor": {
+      "line": 0,
+      "col": 1
+    },
+    "head": {
+      "line": 2,
+      "col": 1
+    },
+    "rows": [
+      {
+        "kind": "indent",
+        "t": 1000,
+        "userEvent": "input.indent",
+        "changes": [
+          {
+            "from": 0,
+            "to": 0,
+            "insert": "  "
+          },
+          {
+            "from": 4,
+            "to": 4,
+            "insert": "  "
+          },
+          {
+            "from": 8,
+            "to": 8,
+            "insert": "  "
+          }
+        ],
+        "txSections": [0, 2, 4, -1, 0, 2, 4, -1, 0, 2, 5, -1],
+        "stepSections": [0, 2, 4, -1, 0, 2, 4, -1, 0, 2, 5, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 2,
+            "col": 1
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 2,
+            "col": 3
+          }
+        },
+        "lines": ["  one", "  two", "  three"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 1
+            },
+            "head": {
+              "line": 2,
+              "col": 1
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "outdent",
+        "t": 6000,
+        "userEvent": "input.indent",
+        "changes": [
+          {
+            "from": 0,
+            "to": 2,
+            "insert": ""
+          },
+          {
+            "from": 6,
+            "to": 8,
+            "insert": ""
+          },
+          {
+            "from": 12,
+            "to": 14,
+            "insert": ""
+          }
+        ],
+        "txSections": [2, 0, 4, -1, 2, 0, 4, -1, 2, 0, 5, -1],
+        "stepSections": [2, 0, 4, -1, 2, 0, 4, -1, 2, 0, 5, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 2,
+            "col": 3
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 2,
+            "col": 1
+          }
+        },
+        "lines": ["one", "two", "three"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 3
+            },
+            "head": {
+              "line": 2,
+              "col": 3
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 0,
+            "insert": "  "
+          },
+          {
+            "from": 4,
+            "to": 4,
+            "insert": "  "
+          },
+          {
+            "from": 8,
+            "to": 8,
+            "insert": "  "
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 2,
+            "col": 1
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 2,
+            "col": 3
+          }
+        },
+        "lines": ["  one", "  two", "  three"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 1
+            },
+            "head": {
+              "line": 2,
+              "col": 1
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 2,
+            "insert": ""
+          },
+          {
+            "from": 6,
+            "to": 8,
+            "insert": ""
+          },
+          {
+            "from": 12,
+            "to": 14,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 2,
+            "col": 3
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 2,
+            "col": 1
+          }
+        },
+        "lines": ["one", "two", "three"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 3
+            },
+            "head": {
+              "line": 2,
+              "col": 3
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 0,
+            "insert": "  "
+          },
+          {
+            "from": 4,
+            "to": 4,
+            "insert": "  "
+          },
+          {
+            "from": 8,
+            "to": 8,
+            "insert": "  "
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 0,
+            "col": 1
+          },
+          "head": {
+            "line": 2,
+            "col": 1
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 0,
+            "col": 3
+          },
+          "head": {
+            "line": 2,
+            "col": 3
+          }
+        },
+        "lines": ["  one", "  two", "  three"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 0,
+              "col": 1
+            },
+            "head": {
+              "line": 2,
+              "col": 1
+            }
+          },
+          "after": null
+        }
+      }
+    ]
+  },
+  {
+    "name": "a lone CR joined to a LF by a delete",
+    "input": "a\nx\nb",
+    "anchor": {
+      "line": 1,
+      "col": 0
+    },
+    "head": {
+      "line": 1,
+      "col": 1
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "delete.selection",
+        "changes": [
+          {
+            "from": 2,
+            "to": 3,
+            "insert": ""
+          }
+        ],
+        "txSections": [2, -1, 1, 0, 2, -1],
+        "stepSections": [2, -1, 1, 0, 2, -1],
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 1
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "lines": ["a", "", "b"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 1,
+              "col": 0
+            },
+            "head": {
+              "line": 1,
+              "col": 1
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 2,
+            "to": 2,
+            "insert": "x"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 1
+          }
+        },
+        "lines": ["a", "x", "b"],
+        "top": null
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 2,
+            "to": 3,
+            "insert": ""
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 1
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "lines": ["a", "", "b"],
+        "top": {
+          "start": {
+            "anchor": {
+              "line": 1,
+              "col": 1
+            },
+            "head": {
+              "line": 1,
+              "col": 1
+            }
+          },
+          "after": null
+        }
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 2,
+            "to": 2,
+            "insert": "x"
+          }
+        ],
+        "txSections": [],
+        "stepSections": null,
+        "split": false,
+        "newGroup": true,
+        "compose": false,
+        "joined": false,
+        "selBefore": {
+          "anchor": {
+            "line": 1,
+            "col": 0
+          },
+          "head": {
+            "line": 1,
+            "col": 0
+          }
+        },
+        "selAfter": {
+          "anchor": {
+            "line": 1,
+            "col": 1
+          },
+          "head": {
+            "line": 1,
+            "col": 1
+          }
+        },
+        "lines": ["a", "x", "b"],
+        "top": null
+      }
+    ],
+    "bytes": "a\rx\nb",
+    "sep": "\r\n"
+  }
+]

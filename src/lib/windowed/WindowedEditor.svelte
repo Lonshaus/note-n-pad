@@ -162,12 +162,17 @@
     globalItemAction,
     globalSelectAction,
     globalStartAction,
-    groupDecision,
+    groupPlan,
     inputOutside as inputOutsideOf,
     isReindentChain,
     joinAfterStep,
     keepsInput,
     needsEndPos,
+    NOTE_IDLE,
+    noteArm,
+    noteEnd,
+    noteWrite,
+    cutRemoveArgs,
     opText,
     reindentKey,
     shadowStep,
@@ -175,11 +180,15 @@
     trackReason,
     undoJump,
     undoSelection,
+    writeClass,
     type ClipCopy,
     type ClipCut,
     type GlobalAction,
     type GlobalOp,
+    type GroupPlan,
+    type NoteState,
     type OwnCommands,
+    type SelWriteTag,
     type SelectSpec,
     type TrackReason,
     type WindowLines,
@@ -366,6 +375,9 @@
     token: number | null;
     // With a `track` argument: its two ends after the change.
     tracked?: [LinePos, LinePos];
+    // The selection the step put back, when it recorded one: the one held
+    // after the undo or the redo, whatever else was tracked.
+    restored?: LineSelection;
   }
   /** Result of a Rust `windowed_replace_all`. */
   interface ReplaceAllResult {
@@ -1102,8 +1114,49 @@
       startLine,
     });
   }
+  // What decides the selection the core is told a step ended with: armed by a
+  // journaled call, an undo or a redo, spent by the first selection change the
+  // user makes (see `noteWrite`).
+  let noteState: NoteState = NOTE_IDLE;
+  function armNote(): void {
+    noteState = noteArm();
+  }
+  // Tell the core the selection held after the newest step's change, behind
+  // the edits typed so far.
+  function sendNote(sel: LineSelection): void {
+    const owner = sessionId;
+    behindApplies(() =>
+      invoke('windowed_note_selection', { sessionId: owner, sel }),
+    ).catch(() => {});
+  }
+  type WriteCtx = NonNullable<Parameters<typeof writeClass>[1]>;
+  // A write to the selection the editor holds, `before` to `after`.
+  function selWritten(
+    tag: SelWriteTag,
+    before: LineSelection,
+    after: LineSelection,
+    ctx?: WriteCtx,
+  ): void {
+    const step = noteWrite(noteState, writeClass(tag, ctx), before, after);
+    noteState = step.state;
+    if (step.note !== null) {
+      sendNote(step.note);
+    }
+  }
+  // The change that wrote the selection twice is over; `after` is what it left.
+  function noteChangeEnd(after: LineSelection): void {
+    const step = noteEnd(noteState, after);
+    noteState = step.state;
+    if (step.note !== null) {
+      sendNote(step.note);
+    }
+  }
   // The one writer of globalSel; DEV builds trace every write.
-  function setGlobalSel(next: LineSelection, tag: string): void {
+  function setGlobalSel(
+    next: LineSelection,
+    tag: SelWriteTag,
+    ctx?: WriteCtx,
+  ): void {
     const prev = globalSel;
     globalSel = next;
     ({ partnerOwed, bracketFocus } = recordsAfterSet(
@@ -1111,6 +1164,7 @@
       next,
       tag,
     ));
+    selWritten(tag, prev, next, ctx);
     if (import.meta.env.DEV) {
       globalSelSeq += 1;
       devTrace(
@@ -1124,7 +1178,7 @@
   function trackSelection(
     state: EditorState,
     docChanged: boolean,
-    tag: string,
+    tag: SelWriteTag,
     liveOverride?: LineSelection,
     moved?: { anchor: boolean; head: boolean },
   ): void {
@@ -1139,6 +1193,7 @@
         moved,
       ),
       tag,
+      { docChanged },
     );
     lastLive = live;
   }
@@ -1267,13 +1322,13 @@
     g.endLine = g.startLine + update.state.doc.lines;
     return edits;
   }
-  // Whether the edit opens a new undo group, shared by both views.
-  function groupFor(update: ViewUpdate, composing: boolean): boolean {
+  // What the core is told of the edit's undo step, shared by both views.
+  function groupFor(update: ViewUpdate, composing: boolean): GroupPlan {
     const now = Date.now();
     const kind = editKind(update);
     // A Replace is a step of its own, however soon it follows other typing; the
     // text typed over a selection joins the global delete that cleared it.
-    const newGroup = groupDecision({
+    const plan = groupPlan({
       joinNextApply,
       forceNewGroup,
       prev: {
@@ -1293,20 +1348,23 @@
     lastApplyTime = now;
     lastEditKind = kind;
     prevComposing = composing;
-    return newGroup;
+    return plan;
   }
   // Hand edits made in a view to the core. `shown` is whether the main view
-  // already holds them; `lineDelta` is how many lines they added to the window.
+  // already holds them; `lineDelta` is how many lines they added to the window;
+  // `before` is the selection held before them.
   function dispatchEdits(
     edits: ByteEdit[],
-    newGroup: boolean,
+    plan: GroupPlan,
+    before: LineSelection,
     shown: boolean,
     lineDelta: number,
   ): void {
     editSeq += 1;
     scheduleResultsRefresh();
     logChange({ edits: inApplyOrder(edits) }, shown);
-    enqueueApply(edits, newGroup, lineDelta);
+    armNote();
+    enqueueApply(edits, plan, before, lineDelta);
   }
   // A step that moved the core's line count and the window's by different
   // amounts: the window and the file no longer agree on where lines are. The
@@ -1326,6 +1384,7 @@
     dispatchEdits(
       edits,
       groupFor(update, view?.composing ?? false),
+      globalSel,
       true,
       lineDeltaOf(update),
     );
@@ -1333,7 +1392,8 @@
 
   function enqueueApply(
     edits: ByteEdit[],
-    newGroup: boolean,
+    plan: GroupPlan,
+    before: LineSelection,
     lineDelta: number,
   ): void {
     // The prop reads the host's current tab, which is another one by the time a
@@ -1359,7 +1419,10 @@
           res = await invoke<ApplyResult>('windowed_apply', {
             sessionId: owner,
             edits,
-            newGroup,
+            newGroup: plan.newGroup,
+            selBefore: before,
+            compose: plan.compose,
+            fuse: plan.fuse,
           });
         } catch (e) {
           lock(t('editor.locked.write', { detail: String(e) }));
@@ -1486,7 +1549,7 @@
     track: [LinePos, LinePos] | undefined,
   ): Promise<UndoResult | null> {
     try {
-      return await runop(
+      const res = await runop(
         owner,
         () =>
           invoke<UndoResult>(
@@ -1498,6 +1561,10 @@
           ),
         (r) => r.reload_only,
       );
+      // The next selection change of the user is the one the step below, or
+      // the one redone, records.
+      armNote();
+      return res;
     } catch (e) {
       const msg = String(e);
       if (msg.includes('nothing-to-undo') || msg.includes('nothing-to-redo')) {
@@ -1553,11 +1620,12 @@
     g.endLine = g.startLine + v.state.doc.lines;
     return landed;
   }
-  // The change an undo made lies outside the window: show it. A tracked
-  // selection is revealed at its head, not replaced by a caret at the change;
-  // one tracked only for a hidden end is not, as no window shows that end.
+  // The change an undo made lies outside the window: show it. The selection
+  // the step put back, or a tracked one, is revealed at its head, not replaced
+  // by a caret at the change; one tracked only for a hidden end is not, as no
+  // window shows that end.
   function jumpAfterUndo(res: UndoResult, reason: TrackReason | null): void {
-    const jump = undoJump(res.tracked, reason);
+    const jump = undoJump(res.tracked, reason, res.restored);
     if (jump.sel !== null) {
       setGlobalSel(jump.sel, 'undoJump');
       void loadWindow(jump.sel.head.line, 'reveal');
@@ -1597,6 +1665,7 @@
       const reloaded = undoSelection({
         tracked: res.tracked,
         branch: 'reload_only',
+        restored: res.restored,
       });
       if (reloaded.sel !== null) {
         setGlobalSel(reloaded.sel, 'undoReload');
@@ -1621,6 +1690,7 @@
       const reloaded = undoSelection({
         tracked: res.tracked,
         branch: 'reload_only',
+        restored: res.restored,
       });
       if (reloaded.sel !== null) {
         setGlobalSel(reloaded.sel, 'undoReload');
@@ -1642,9 +1712,15 @@
       applyingRemote = false;
     }
     takeMainGeometry(g);
-    // A selection tracked for a hidden end is not the one the swap's fold
-    // would have to replace with the mirrored edits' selection.
-    if (swapping && landed > 0 && reason !== 'hidden') {
+    // A selection tracked for a hidden end, and the one a step put back, are
+    // not the ones the swap's fold would have to replace with the mirrored
+    // edits' selection.
+    if (
+      swapping &&
+      landed > 0 &&
+      reason !== 'hidden' &&
+      res.restored === undefined
+    ) {
       docChangedDuringSwap = true;
     }
     if (landed < res.edits.length) {
@@ -1658,9 +1734,13 @@
       return;
     }
     logChange({ edits: res.edits }, true);
-    // The mirrored edits moved the selection to the window's; it is the
-    // tracked one.
-    const mirrored = undoSelection({ tracked: res.tracked, branch: 'mirror' });
+    // The mirrored edits moved the selection to the window's; it is the one the
+    // step put back, or the tracked one.
+    const mirrored = undoSelection({
+      tracked: res.tracked,
+      branch: 'mirror',
+      restored: res.restored,
+    });
     if (mirrored.sel !== null) {
       setGlobalSel(mirrored.sel, 'undoMirror');
       alignViewToGlobal(view);
@@ -2237,6 +2317,8 @@
     partnerOwed = null;
     clearTimeout(replayTimer);
     replayTimer = undefined;
+    // A selection key whose replay is dropped ends its change here.
+    noteChangeEnd(globalSel);
     trimLog();
     wakeShadow();
     notifySettled();
@@ -2673,7 +2755,12 @@
     sep: string,
     lines: [number, number],
   ): Promise<GlobalResult> {
-    const ends = { sessionId: owner, anchor: sel.anchor, head: sel.head };
+    const ends = {
+      sessionId: owner,
+      anchor: sel.anchor,
+      head: sel.head,
+      selBefore: sel,
+    };
     if (op === 'reindentFirst') {
       const r = await invoke<IndentResult>('windowed_reindent_first', {
         ...ends,
@@ -2756,6 +2843,7 @@
     cut: ClipCut,
     item: ReplayItem,
     sep: string,
+    sel: LineSelection,
   ): Promise<GlobalResult> {
     const { removed } = await runClipCut({
       offer: () => copyToClip(owner, cut, item),
@@ -2764,14 +2852,16 @@
           cut.remove.head === 'end'
             ? await invoke<LinePos>('windowed_end_pos', { sessionId: owner })
             : cut.remove.head;
-        return invoke<RangeResult>('windowed_replace_range', {
-          sessionId: owner,
-          anchor: cut.remove.anchor,
-          head,
-          text: '',
-          insertSep: sep,
-          newGroup: true,
-        });
+        return invoke<RangeResult>(
+          'windowed_replace_range',
+          cutRemoveArgs({
+            sessionId: owner,
+            remove: cut.remove,
+            head,
+            sel,
+            sep,
+          }),
+        );
       },
     });
     if (removed === null) {
@@ -2906,9 +2996,15 @@
       // The paste lets go of the pin itself.
       resolvedPastes.delete(item);
       const sel = globalSel;
-      const ends = { sessionId: owner, anchor: sel.anchor, head: sel.head };
+      const ends = {
+        sessionId: owner,
+        anchor: sel.anchor,
+        head: sel.head,
+        selBefore: sel,
+      };
       const caret =
         sel.anchor.line === sel.head.line && sel.anchor.col === sel.head.col;
+      armNote();
       ownGlobalOp = true;
       try {
         globalCalls += 1;
@@ -3004,6 +3100,7 @@
       }
       const sel = globalSel;
       const lines: [number, number] = [windowStartLine, windowEndLine];
+      armNote();
       ownGlobalOp = true;
       try {
         globalCalls += 1;
@@ -3012,7 +3109,7 @@
           async () => {
             const done =
               clipCut !== null
-                ? await invokeClipCut(owner, clipCut, item, sep)
+                ? await invokeClipCut(owner, clipCut, item, sep, sel)
                 : await invokeGlobal(owner, op, sel, text, sep, lines);
             if (import.meta.env.DEV) {
               const parked = parkGlobalOp();
@@ -3136,7 +3233,7 @@
     }
     const out = globalSelectAction(spec, globalSel, end);
     heldCaret = null;
-    setGlobalSel(out.sel, 'keySelect');
+    setGlobalSel(out.sel, 'keySelect', { replay: out.replay });
     takeSelectOutcome(item, out);
     if (!out.replay && replayWindowReady(v)) {
       alignViewToGlobal(v);
@@ -3355,6 +3452,9 @@
           } finally {
             replayQueue.finish(head, 'web');
           }
+          if (head.kind === 'key' && head.handled === true) {
+            noteChangeEnd(globalSel);
+          }
         }
       }
     } catch (e) {
@@ -3527,6 +3627,17 @@
     busy: boolean;
   }
   let shadow: Shadow | null = null;
+  // The one writer of the shadow's selection.
+  function setShadowSel(
+    sh: Shadow,
+    next: LineSelection,
+    tag: SelWriteTag,
+    ctx?: WriteCtx,
+  ): void {
+    const prev = sh.sel;
+    sh.sel = next;
+    selWritten(tag, prev, next, ctx);
+  }
 
   function wakeShadow(): void {
     const wake = shadow?.wake;
@@ -3541,17 +3652,28 @@
     }
     if (update.docChanged && !sh.remote) {
       const edits = convertUpdate(sh.g, update);
-      dispatchEdits(edits, groupFor(update, false), false, lineDeltaOf(update));
+      dispatchEdits(
+        edits,
+        groupFor(update, false),
+        sh.sel,
+        false,
+        lineDeltaOf(update),
+      );
     }
     if ((update.docChanged || update.selectionSet) && !sh.silent) {
       const live = liveSelection(update.state);
-      sh.sel = selectionAfterChange(
-        sh.sel,
-        sh.live,
-        live,
-        sh.g.startLine,
-        update.docChanged,
-        forcedMovesOf(update, sh.sel, sh.g.startLine),
+      setShadowSel(
+        sh,
+        selectionAfterChange(
+          sh.sel,
+          sh.live,
+          live,
+          sh.g.startLine,
+          update.docChanged,
+          forcedMovesOf(update, sh.sel, sh.g.startLine),
+        ),
+        'shadowUpdate',
+        { docChanged: update.docChanged, remote: sh.remote },
       );
       sh.live = live;
     }
@@ -3628,9 +3750,13 @@
       readFor,
     );
     if (gotoLine !== undefined) {
-      sh.sel = gotoSelection(
-        res.start_line +
-          clamp(gotoLine - res.start_line, 0, fresh.doc.lines - 1),
+      setShadowSel(
+        sh,
+        gotoSelection(
+          res.start_line +
+            clamp(gotoLine - res.start_line, 0, fresh.doc.lines - 1),
+        ),
+        'shadowGoto',
       );
     }
     const swapped = selectionAfterSwap(sh.sel, {
@@ -3638,7 +3764,7 @@
       lineCount: fresh.doc.lines,
       lineLength: (local) => lineLength(fresh, local),
     });
-    sh.sel = swapped.global;
+    setShadowSel(sh, swapped.global, 'shadowSwap');
     sh.silent = true;
     try {
       sh.view.setState(
@@ -3819,9 +3945,10 @@
       const reloaded = undoSelection({
         tracked: res.tracked,
         branch: 'reload_only',
+        restored: res.restored,
       });
       if (reloaded.sel !== null) {
-        sh.sel = reloaded.sel;
+        setShadowSel(sh, reloaded.sel, 'shadowUndoReload');
       }
       await readShadowWindow(
         sh,
@@ -3834,9 +3961,9 @@
     // A jump to the change: the tracked selection is revealed at its head,
     // except one tracked only for a hidden end.
     const jump = async (): Promise<void> => {
-      const target = undoJump(res.tracked, out.reason);
+      const target = undoJump(res.tracked, out.reason, res.restored);
       if (target.sel !== null) {
-        sh.sel = target.sel;
+        setShadowSel(sh, target.sel, 'shadowUndoJump');
         await readShadowWindow(sh, target.sel.head.line);
       } else {
         await readShadowWindow(sh, res.first_line, res.first_line);
@@ -3847,9 +3974,10 @@
       const reloaded = undoSelection({
         tracked: res.tracked,
         branch: 'reload_only',
+        restored: res.restored,
       });
       if (reloaded.sel !== null) {
-        sh.sel = reloaded.sel;
+        setShadowSel(sh, reloaded.sel, 'shadowUndoReload');
       }
       if (editsInWindow(sh.g, res.edits)) {
         await readShadowWindow(
@@ -3883,9 +4011,13 @@
       await jump();
       return;
     }
-    const mirrored = undoSelection({ tracked: res.tracked, branch: 'mirror' });
+    const mirrored = undoSelection({
+      tracked: res.tracked,
+      branch: 'mirror',
+      restored: res.restored,
+    });
     if (mirrored.sel !== null) {
-      sh.sel = mirrored.sel;
+      setShadowSel(sh, mirrored.sel, 'shadowUndoMirror');
       alignShadow(sh);
     }
   }
@@ -3932,9 +4064,17 @@
         sh.silent = false;
       }
       sh.live = liveSelection(sh.view.state);
-      sh.sel = toGlobalSelection(sh.live, sh.g.startLine);
+      setShadowSel(
+        sh,
+        toGlobalSelection(sh.live, sh.g.startLine),
+        'shadowSelect',
+      );
     } else {
-      sh.sel = placedGlobal(place.global, item.undirectional);
+      setShadowSel(
+        sh,
+        placedGlobal(place.global, item.undirectional),
+        'shadowSelect',
+      );
       if (place.onLoadedLines) {
         // An end is hidden: the shadow draws it at the edge of its marker.
         alignShadow(sh);
@@ -3986,7 +4126,11 @@
     }
     takeItem(head);
     if (partner !== null) {
-      sh.sel = bracketSel(sh.sel, extend, partner.head);
+      setShadowSel(
+        sh,
+        bracketSel(sh.sel, extend, partner.head),
+        'shadowBracket',
+      );
       // The shadow's end sets this selection as the global one, keeping both.
       bracketFocus = { at: partner.at, sel: sh.sel, editSeq };
       partnerOwed = { at: partner.at, sel: sh.sel, editSeq, retried: false };
@@ -4108,7 +4252,9 @@
               return null;
             }
             const out = globalSelectAction(action.select, sh.sel, end);
-            sh.sel = out.sel;
+            setShadowSel(sh, out.sel, 'shadowKeySelect', {
+              replay: out.replay,
+            });
             takeSelectOutcome(head, out);
           }
         } else if (step === 'bracket') {
@@ -4146,12 +4292,15 @@
               head,
               () => shadow === sh,
               (sel) => {
-                sh.sel = sel;
+                setShadowSel(sh, sel, 'shadowRestore');
                 alignShadow(sh);
               },
             );
           } finally {
             replayQueue.finish(head, 'web');
+          }
+          if (head.kind === 'key' && head.handled === true) {
+            noteChangeEnd(sh.sel);
           }
           const undone = sh.keyUndo;
           sh.keyUndo = null;
@@ -6375,17 +6524,22 @@
     hit: FindHit,
     again: KeptRequest,
     fromList: boolean,
+    replacing = false,
   ): Promise<void> {
     if (keepRequest(again, fromList)) {
       return;
     }
-    setGlobalSel(hitSelection(hit), 'findHit');
+    setGlobalSel(hitSelection(hit), 'findHit', { replacing });
     await loadWindow(hit.start.line, 'reveal');
   }
   // Find the next (or previous) hit from the caret, over the content as the core
   // has it: queued behind the edits already typed. Looks again once if more was
   // typed meanwhile.
-  async function findStep(backward: boolean, fromList = false): Promise<void> {
+  async function findStep(
+    backward: boolean,
+    fromList = false,
+    replacing = false,
+  ): Promise<void> {
     const query = findQuery;
     if (query === '') {
       openFind();
@@ -6428,7 +6582,7 @@
         return;
       }
       statusNote = '';
-      await showHit(hit, { kind: 'find', backward }, fromList);
+      await showHit(hit, { kind: 'find', backward }, fromList, replacing);
       return;
     }
   }
@@ -6493,7 +6647,8 @@
     if (v.state.doc === docBefore) {
       forceNewGroup = flagBefore;
     }
-    void findStep(false, fromList);
+    // The next hit is shown as part of the replace.
+    void findStep(false, fromList, v.state.doc !== docBefore);
   }
   // Replace every hit in the core as one undoable step. The editor is
   // read-only from here until the window has been read again, and nothing typed
@@ -6516,6 +6671,7 @@
       const res = await behindApplies(() => {
         // A selection no window mirrors follows the replace in the core.
         const track = trackOf(globalSel, mainHoles());
+        armNote();
         return runop(
           owner,
           () =>
@@ -6525,6 +6681,7 @@
               caseSensitive: findCase,
               replacement: replaceText,
               insertSep,
+              selBefore: globalSel,
               ...(track !== undefined ? { track } : {}),
             }),
           (r) => r.count > 0,
