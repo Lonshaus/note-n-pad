@@ -353,14 +353,6 @@ describe('editActionSurface for select-all', () => {
     }
   });
 
-  it('keeps select-all native while a dialog is open', () => {
-    for (const ctx of [source, windowed, viewer, table, overlay]) {
-      expect(editActionSurface('select-all', { ...ctx, modalOpen: true })).toBe(
-        'field',
-      );
-    }
-  });
-
   it('leaves copy to its usual surface when a field is focused', () => {
     expect(editActionSurface('copy', { ...table, fieldFocused: true })).toBe(
       'table',

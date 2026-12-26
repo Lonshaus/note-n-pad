@@ -178,7 +178,7 @@ describe('the document window', () => {
   it('asks the menu gate before anything else runs', () => {
     const run = body(app, 'function runMenuAction(action: string): void {');
     expect(run).toMatch(
-      /^function runMenuAction\(action: string\): void \{\s+\/\/ [^\n]*\n\s+if \(!menuActionAllowed\(action, active\?\.transferring === true\)\) \{\s+return;/,
+      /^function runMenuAction\(action: string\): void \{\s+\/\/ [^\n]*\n\s+if \(\s*!menuActionAllowed\(action, \{\s+transferring: active\?\.transferring === true,\s+dialog: isModalOpen\(\),\s+\}\)\s*\) \{\s+return;/,
     );
   });
 
