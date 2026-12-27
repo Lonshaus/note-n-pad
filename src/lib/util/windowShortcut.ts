@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Matching a keydown against a window-scoped shortcut (tab switching, and the
 // Undo and Save keys during a macOS composition) given the canonical text the

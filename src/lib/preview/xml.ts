@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** The XML preview never lets a parsed node reach the screen. This layer
  *  reads names and text out of the document, hands the view plain strings,

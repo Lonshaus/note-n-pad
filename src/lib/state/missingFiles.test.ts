@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Tabs whose file was deleted or moved away while they held unsaved changes,
 // driven through the real window state and close gate against a fake backend:

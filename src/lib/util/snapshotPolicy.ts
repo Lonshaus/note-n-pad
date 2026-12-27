@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** How a tab's buffer should be treated when persisting its snapshot. Snapshot
  *  content exists only to carry unsaved edits across a restart:

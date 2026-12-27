@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The in-app purchase's edition decision, and the bookkeeping that keeps a
 // store read that started earlier from overwriting one that started later.

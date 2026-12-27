@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright © 2026 Lonshaus
+# Copyright © 2026 - 2027 Lonshaus
 # SPDX-License-Identifier: GPL-3.0-only
 # Per-keystroke latency probe for the NORMAL editor path.
 # Opens a plain text file of a given size as an editable tab, types single

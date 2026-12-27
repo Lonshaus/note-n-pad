@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // A tab torn off its bar, from the window state's side: starting the drag's
 // transfer, a tab the core sends on, and a tear-off waiting for its role to end.

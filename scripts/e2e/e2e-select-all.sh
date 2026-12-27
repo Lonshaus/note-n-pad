@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright © 2026 Lonshaus
+# Copyright © 2026 - 2027 Lonshaus
 # SPDX-License-Identifier: GPL-3.0-only
 # E2E: Select All over a whole large file (setting large_select_all = 'file').
 # A 110 MB file opened for windowed editing is selected from its start to its

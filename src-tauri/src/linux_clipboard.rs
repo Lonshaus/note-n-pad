@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 //! Clipboard *read* for the Linux custom Edit-menu Paste item (and Ctrl+V,
 //! which the item's accelerator now intercepts). WebKitGTK blocks

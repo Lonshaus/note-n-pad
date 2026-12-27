@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // What a paste that makes a tab a large file sends to the core, in order: the
 // document up to the first place the paste goes, what is pasted there, the

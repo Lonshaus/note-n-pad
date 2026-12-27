@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The tabs a paste turns into large files: how they are installed, saved for the
 // first time, restored, discarded and closed (the part of the conversion that

@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The Rust side of storekit/NPStore.swift, in the sandboxed store build only:
 // the store state every read applies to, and safe wrappers over the C

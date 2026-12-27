@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The first settings load corrects a stored theme id nothing can resolve and
 // writes the correction back. Lite has no theme choice, so it must not: the

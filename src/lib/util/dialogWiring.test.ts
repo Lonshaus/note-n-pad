@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Source checks for what an open dialog shuts out. Components are not mounted
 // in these tests, so the order of the calls is read from their files.

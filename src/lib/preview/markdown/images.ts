@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** Local images in the Markdown preview: the `docimg` URL an image node asks
  *  for, and the context that tells the recursive node renderer whether to ask

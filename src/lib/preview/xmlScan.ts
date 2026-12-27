@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** Finds element ranges by scanning the source text, without building a parse
  *  tree. `@lezer/xml` parsing the whole document up front cost 577ms and

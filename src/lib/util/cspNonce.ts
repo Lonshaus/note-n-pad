@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Reads the per-load CSP nonce Tauri stamps into the served index.html.
 // CodeMirror injects its stylesheet at runtime, so under `style-src 'self'` that

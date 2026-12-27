@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Where a tab dropped from another window goes on the tab bar, and how the
 // core's offset becomes a point of this window.

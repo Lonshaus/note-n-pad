@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Generates the CFBundleDocumentTypes block in src-tauri/Info.plist, which
 // overrides the one Tauri derives from bundle.fileAssociations.

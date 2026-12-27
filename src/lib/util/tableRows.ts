@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** Tallest element this engine lays out. Measured in the app's own WebView: a
  *  row asked for 33,554,432px came back 33,554,428 (2^25 − 4, the layout-unit

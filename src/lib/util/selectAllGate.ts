@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // A Select All that waits for the editor to settle. It cannot run inside a
 // transaction filter or while input is queued or a window swap runs, so it sets

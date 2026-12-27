@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Source checks for the wiring of a tab transfer. Components are not mounted in
 // these tests, so what the document window, the editors and the dialogs have to

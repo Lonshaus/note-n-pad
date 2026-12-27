@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** The part of the `load_settings` reply the workspace needs. The roots sit
  *  under `settings`, not at the top level of the reply. */

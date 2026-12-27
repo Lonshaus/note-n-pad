@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright © 2026 Lonshaus
+# Copyright © 2026 - 2027 Lonshaus
 # SPDX-License-Identifier: GPL-3.0-only
 # E2E: centered go-to-line jumps in a document tall enough for CodeMirror's
 # BigScaler (1,000,000 lines, 100,000,000 bytes, still a normal document).

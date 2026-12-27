@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** Bounded least-recently-used cache backed by a Map (which keeps insertion
  *  order). `get` marks an entry as most-recently used; `set` evicts the oldest

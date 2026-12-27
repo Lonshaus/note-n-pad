@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The Windows Jump List (`jumplist.rs`) cannot focus an in-process window
 // directly — every entry is a shell link that relaunches the executable with

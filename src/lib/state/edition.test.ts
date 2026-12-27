@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The edition mirror follows the Rust core: the `edition_info` read settles it
 // before `ready()` resolves, and `edition-changed` moves it afterwards. Runes

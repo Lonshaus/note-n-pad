@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Only the compiled locales are complete by construction: `en.ts` and `ja.ts`
 // are `satisfies`-checked against the master dictionary, so a missing key is a

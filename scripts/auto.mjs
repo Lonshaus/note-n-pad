@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Driver for the Note&Pad debug automation socket. Zero deps.
 //   node scripts/auto.mjs '{"id":1,"cmd":"list_windows"}'   send one request

@@ -1,5 +1,5 @@
 <script module lang="ts">
-  // Copyright © 2026 Lonshaus
+  // Copyright © 2026 - 2027 Lonshaus
   // SPDX-License-Identifier: GPL-3.0-only
   // Every mounted modal of this window. They share one z-index, so the last in
   // DOM order is the one drawn on top and the only one that may take the keys.

@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The characters the active keyboard layout types with AltGr (Ctrl+Alt) and
 // AltGr+Shift. The windowed editor needs them to tell an AltGr character from a

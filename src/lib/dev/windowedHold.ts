@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // DEV-only: lets the E2E harness park a windowed editor's apply result, or the
 // result of a window read, until it releases it, so a result can land after

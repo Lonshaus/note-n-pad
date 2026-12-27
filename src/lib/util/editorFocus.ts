@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Automatic keyboard-focus handoff for editor windows. A document/sticky window
 // opened programmatically (or restored on launch) leaves focus on BODY, so the

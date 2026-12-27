@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The order of a window's tabs: the key that carries it through a restart, a
 // move inside the window, and every flow that holds a tab across an await while

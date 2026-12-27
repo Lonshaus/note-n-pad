@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright © 2026 Lonshaus
+# Copyright © 2026 - 2027 Lonshaus
 # SPDX-License-Identifier: GPL-3.0-only
 # E2E: a windowed editor's result is applied to the tab that sent it.
 # Two windowed tabs A and B are open in one document window. An edit is typed in

@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 //! A sticky whose text outgrew a sticky becomes a tab of a document window. The
 //! sticky builds a conversion file, then asks for a handoff; the window that is to

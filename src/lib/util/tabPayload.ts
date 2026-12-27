@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // A tab packed as plain data to move it to another window, and unpacked there.
 // The text is a string; everything else is what the tab holds besides its place

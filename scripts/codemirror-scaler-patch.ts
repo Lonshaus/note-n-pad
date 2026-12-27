@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Upstream ViewState.measure rebuilds the height scaler only when the viewport
 // changes, so a height change alone leaves the gutter on pre-measure heights.

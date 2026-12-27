@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright © 2026 Lonshaus
+# Copyright © 2026 - 2027 Lonshaus
 # SPDX-License-Identifier: GPL-3.0-only
 # E2E: copy and cut of a selection larger than one window through a clip file
 # (large_select_all = 'file'), and the viewer's copy of the whole file or of a

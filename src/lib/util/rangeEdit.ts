@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** Pure helpers for pulling a line range out of the large-file viewer into the
  *  range edit box: byte-range assembly and the size ceiling. Kept free of

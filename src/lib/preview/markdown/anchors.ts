@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** In-document `#heading` links: the slug a link refers to, and the context a
  *  node uses to jump. The slug rule itself lives in `scan.ts` beside the one

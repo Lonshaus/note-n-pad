@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // A tab arriving at a window, from the receiver's side: what it answers, the
 // copy it keeps outside its tabs until the core accepts, where the tab is put,

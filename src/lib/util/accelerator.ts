@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The canonical shortcut text (`Ctrl+Alt+Shift+Cmd|Win+<Key>`, as the Rust
 // registry writes it) and the code that turns a keydown into it.
