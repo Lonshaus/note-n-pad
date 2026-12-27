@@ -172,11 +172,15 @@ describe('view modes in lite', () => {
     }
   });
 
-  it('keep the table and the Markdown preview', () => {
+  it('keep the table', () => {
     expect(viewModesFor('/a.csv', true)).toEqual(['table', 'source']);
     expect(viewModesFor('/a.tsv', true)).toEqual(['table', 'source']);
-    expect(viewModesFor('/a.md', true)).toEqual(['source', 'markdown']);
-    expect(viewModesFor('/a.markdown', true)).toEqual(['source', 'markdown']);
+  });
+
+  it('have no Markdown preview', () => {
+    expect(viewModesFor('/a.md', true)).toEqual(['source']);
+    expect(viewModesFor('/a.markdown', true)).toEqual(['source']);
+    expect(defaultViewModeFor('/a.md', true)).toBe('source');
   });
 
   it('open a table file in the table and the rest in the source', () => {

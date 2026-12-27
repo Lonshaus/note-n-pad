@@ -7,7 +7,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { DOCUMENTS, stripLanguageSwitcher } from './gen-privacy.mjs';
+import {
+  bundledText,
+  DOCUMENTS,
+  stripLanguageSwitcher,
+} from './gen-privacy.mjs';
 
 const REPO_ROOT = path.join(import.meta.dirname, '..');
 const OUT_DIR = path.join(REPO_ROOT, 'src-tauri', 'resources', 'privacy');
@@ -17,7 +21,7 @@ describe('bundled privacy policy', () => {
     for (const [source, target] of DOCUMENTS) {
       const want = stripLanguageSwitcher(
         fs.readFileSync(path.join(REPO_ROOT, source), 'utf8'),
-      );
+      ).replaceAll('Note&Pad', '{app}');
       const bundled = path.join(OUT_DIR, target);
       expect(fs.existsSync(bundled), `${target} is missing`).toBe(true);
       expect(fs.readFileSync(bundled, 'utf8'), `${target} is stale`).toBe(want);
@@ -31,6 +35,14 @@ describe('bundled privacy policy', () => {
       const text = fs.readFileSync(path.join(OUT_DIR, target), 'utf8');
       expect(/\]\(PRIVACY[.\w-]*\.md\)/.test(text), target).toBe(false);
     }
+  });
+});
+
+describe('bundledText', () => {
+  it('writes the app name as the variable', () => {
+    expect(bundledText('Note&Pad and note-n-pad. Note&Pad.\n')).toBe(
+      '{app} and note-n-pad. {app}.\n',
+    );
   });
 });
 

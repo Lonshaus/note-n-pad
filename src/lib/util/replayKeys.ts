@@ -574,6 +574,14 @@ export function coreKeyBindings(commands: {
 export function isSelectAllKey(e: KeyLike, os: string): boolean {
   return eventKeyNames(e, os).includes(os === 'macos' ? 'Meta-a' : 'Ctrl-a');
 }
+/** The history step a `beforeinput` of this `inputType` asks for, or null for
+ *  any other input. */
+export function historyInput(inputType: string): 'undo' | 'redo' | null {
+  if (inputType === 'historyUndo') {
+    return 'undo';
+  }
+  return inputType === 'historyRedo' ? 'redo' : null;
+}
 /** What happens to input that arrives while a Select All waits to run: it is
  *  dropped, except a modifier pressed on its own. */
 export function inputWhileSelectAll(

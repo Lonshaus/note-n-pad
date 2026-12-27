@@ -125,12 +125,15 @@
         </div>
         <div class="row-actions">
           <button class="link" onclick={() => void reveal(file.name)}>
-            <span class="marquee" use:marquee={t(revealKey(platform))}>
+            <span
+              class="marquee"
+              {@attach marquee(() => t(revealKey(platform)))}
+            >
               <span>{t(revealKey(platform))}</span>
             </span>
           </button>
           <button class="link danger" onclick={() => void remove(file.name)}>
-            <span class="marquee" use:marquee={t('skipped.delete')}>
+            <span class="marquee" {@attach marquee(() => t('skipped.delete'))}>
               <span>{t('skipped.delete')}</span>
             </span>
           </button>
@@ -143,7 +146,7 @@
       <p class="failure">{failure}</p>
     {/if}
     <button class="close" onclick={() => void win.close()}>
-      <span class="marquee" use:marquee={t('common.close')}>
+      <span class="marquee" {@attach marquee(() => t('common.close'))}>
         <span>{t('common.close')}</span>
       </span>
     </button>

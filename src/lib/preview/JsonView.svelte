@@ -36,7 +36,7 @@
   }
 </script>
 
-<div class="json-view" class:dark tabindex="-1" bind:this={rootEl}>
+<div class={['json-view', { dark }]} tabindex="-1" bind:this={rootEl}>
   {#if result.ok}
     <JsonRow node={result.root} depth={0} startOpen={true} />
   {:else}

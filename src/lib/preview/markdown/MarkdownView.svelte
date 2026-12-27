@@ -471,8 +471,7 @@
 </script>
 
 <div
-  class="markdown-view"
-  class:dark
+  class={['markdown-view', { dark }]}
   role="document"
   tabindex="-1"
   bind:this={scrollEl}
@@ -481,8 +480,7 @@
 >
   <div class="spacer" style="height: {contentHeight}px;">
     <div
-      class="blocks"
-      class:all-selected={allSelected}
+      class={['blocks', { 'all-selected': allSelected }]}
       style="top: {topSpacer}px;"
       bind:this={blockEl}
     >

@@ -50,14 +50,17 @@
   import { resolveLanguageId } from './lib/highlight/languages';
   import {
     drainQueued,
+    OpenChain,
     parseInitialTab,
     pickedWindowEmpty,
+    routedOpenLeftEmpty,
     shouldCollapseEmptyWindow,
   } from './lib/util/openDocuments';
   import { ENCODINGS } from './lib/util/text';
   import {
     splitMenuAction,
     languageArg,
+    readOnlyTableShown,
     tabReportEntry,
     isEditAction,
     editActionSurface,
@@ -65,7 +68,7 @@
     nativeFieldHistory,
     nativeSelectAll,
   } from './lib/util/menuBar';
-  import { overlayKeyAction } from './lib/util/overlayKeys';
+  import { overlayKeyAction, strayHistoryKey } from './lib/util/overlayKeys';
   import {
     editorCopy,
     editorCut,
@@ -307,6 +310,12 @@
         lineEnding: tb.lineEnding,
         encoding: tb.encoding,
         language: effectiveLanguage(tb.language),
+        readOnlyTable: readOnlyTableShown({
+          isActive: tb === documentWindow.activeTab,
+          ordinary: activeOrdinary,
+          showTable,
+          tableEditable,
+        }),
       }),
     );
     const active = documentWindow.activeTab?.tabIndex ?? null;
@@ -604,7 +613,7 @@
           IMPLEMENTED_MODES.includes(m),
         ),
   );
-  // A mode the edition no longer offers (JSON or XML after a switch to lite)
+  // A mode the edition no longer offers (a JSON, XML or Markdown view after a switch to lite)
   // gives way to the file's default one.
   const activeViewMode = $derived.by<ViewMode>(() => {
     if (active === null || viewsUnavailable) {
@@ -761,10 +770,14 @@
     }
     view.dispatch({ changes });
   }
+  const tableEditable = $derived(editionUi(isLite()).tableEdit);
   // Table-view undo/redo drive CM's history so table edits and source edits
   // share one timeline. Selection indices may be stale after the doc changes, so
   // clear any selection first (the deselect convention used by every mutation).
   function tableUndo(): void {
+    if (!tableEditable) {
+      return;
+    }
     const view = liveView();
     if (view === null) {
       return;
@@ -774,6 +787,9 @@
   }
 
   function tableRedo(): void {
+    if (!tableEditable) {
+      return;
+    }
     const view = liveView();
     if (view === null) {
       return;
@@ -802,13 +818,23 @@
   // skip those. A windowed tab owns its own Cmd+Z (routed to the Rust journal
   // by the editor's keymap), so this fallback must never steal it. Select All
   // leaves a focused text field (a cell being edited) to select its own text.
+  // Without an overlay, or on a windowed tab, only an undo or redo key pressed
+  // outside the editor is taken, as the menu action.
   function onWindowKeydown(e: KeyboardEvent): void {
     if (e.key === 'Escape' && dragState.phase !== 'idle') {
       e.preventDefault();
       cancelDrag('escape');
       return;
     }
-    if (!overlayShown || e.defaultPrevented || active?.windowed !== undefined) {
+    if (e.defaultPrevented) {
+      return;
+    }
+    if (!overlayShown || active?.windowed !== undefined) {
+      const stray = strayHistoryKey(e, platform.os, document.activeElement);
+      if (stray !== null) {
+        e.preventDefault();
+        runMenuAction(stray);
+      }
       return;
     }
     const action = overlayKeyAction(e, platform.os);
@@ -1273,8 +1299,13 @@
   // to its handler. Parameterized Format actions (set-line-ending / set-encoding
   // / set-language) carry their argument after a colon. Unknown actions ignored.
   function runMenuAction(action: string): void {
-    // A tab on its way to another window is not changed from the menu.
-    if (!menuActionAllowed(action, active?.transferring === true)) {
+    // Neither a tab on its way nor a dialog's window is changed from the menu.
+    if (
+      !menuActionAllowed(action, {
+        transferring: active?.transferring === true,
+        dialog: isModalOpen(),
+      })
+    ) {
       return;
     }
     // The range edit box is modal: only the actions below act while it is open.
@@ -1312,7 +1343,8 @@
           active.windowed === undefined &&
           !boxOpen,
         fieldFocused: isNativeUndoField(document.activeElement),
-        modalOpen: isModalOpen(),
+        tableEditable,
+        tableFocused: document.activeElement?.closest('.table-view') != null,
       });
       if (surface === 'field') {
         if (action === 'select-all') {
@@ -1967,38 +1999,65 @@
     }
     // Settles once the `open-file-here` listener below is registered.
     let openFileListening: Promise<unknown> = Promise.resolve();
+    // Files routed here after the window is ready open one after another, and
+    // only after the queued ones: the ready announcement below is the first task.
+    const chain = new OpenChain(
+      () => documentWindow.openSettled(),
+      (n) => {
+        documentWindow.opensWaiting = n;
+      },
+    );
     // Announce the window to the core and open the files it queued meanwhile.
     // Each path opens on its own, so one failure leaves the rest.
     const announceReady = async (): Promise<void> => {
-      const ready = await invoke<WindowReady>('doc_window_ready', {
-        label: win.label,
-      });
-      const openQueued = async (item: QueuedItem): Promise<void> => {
-        if (item.kind === 'handoff') {
-          await openHandoff(item.value);
-          return;
-        }
-        if (item.kind === QUEUED_TRANSFER) {
-          // The tab a tear-off was made for is the one the role lets through.
-          if (tearOff && documentWindow.tearOffFirst === null) {
-            documentWindow.tearOffFirst = item.value;
-          }
-          await incomingTransfers.take(item.value);
-          return;
-        }
-        await documentWindow.openTab(item.value).catch((err: unknown) => {
-          console.error('opening a queued file failed', err);
+      // Set once the whole queue was drained; a task that threw leaves it null.
+      let ready = null as WindowReady | null;
+      await chain.run(async () => {
+        const answer = await invoke<WindowReady>('doc_window_ready', {
+          label: win.label,
         });
-      };
-      // Each item waits for the confirm or message the one before it left up.
-      await drainQueued(
-        ready.queued,
-        openQueued,
-        () => documentWindow.openSettled(),
-        (n) => {
-          documentWindow.queuedLeft = n;
-        },
-      );
+        const openQueued = async (item: QueuedItem): Promise<void> => {
+          if (item.kind === 'handoff') {
+            await openHandoff(item.value);
+            return;
+          }
+          if (item.kind === QUEUED_TRANSFER) {
+            // The tab a tear-off was made for is the one the role lets through.
+            if (tearOff && documentWindow.tearOffFirst === null) {
+              documentWindow.tearOffFirst = item.value;
+            }
+            await incomingTransfers.take(item.value);
+            return;
+          }
+          await documentWindow.openTab(item.value).catch((err: unknown) => {
+            console.error('opening a queued file failed', err);
+          });
+        };
+        // Each item waits for the confirm or message the one before it left up.
+        await drainQueued(
+          answer.queued,
+          openQueued,
+          () => documentWindow.openSettled(),
+          (n) => {
+            documentWindow.queuedLeft = n;
+          },
+        );
+        ready = answer;
+      });
+      if (ready === null) {
+        return;
+      }
+      // The role ended before this page could hear of it: it ends now, with the
+      // tab in, and the window is shown as the core decided.
+      if (tearOff && ready.tearOffRoleEnded) {
+        documentWindow.endTearOffRole();
+        if (ready.revealed) {
+          await invoke('reveal_self');
+        }
+      }
+      // Files routed here meanwhile open after the queued ones; the decision
+      // below reads the window once they are done.
+      await chain.idle();
       const queuedPaths = ready.queued.filter(
         (item) => item.kind === 'path',
       ).length;
@@ -2015,14 +2074,6 @@
         )
       ) {
         void collapseWindow();
-      }
-      // The role ended before this page could hear of it: it ends now, with the
-      // tab in, and the window is shown as the core decided.
-      if (tearOff && ready.tearOffRoleEnded) {
-        documentWindow.endTearOffRole();
-        if (ready.revealed) {
-          await invoke('reveal_self');
-        }
       }
     };
     // The size the window last had; null until the mount-time read resolves, so
@@ -2342,7 +2393,28 @@
     // Open a path as a tab in this window. Two producers: the workspace project
     // tree, and the shell handing over a file when the open target is "tab".
     const unlistenOpenFile = win.listen<string>('open-file-here', (event) => {
-      void missing.openFile(event.payload);
+      void chain.open(async () => {
+        try {
+          await missing.openFile(event.payload);
+        } finally {
+          // The callers that collapse an empty window held off while this open
+          // waited, so it makes that decision itself.
+          if (
+            routedOpenLeftEmpty({
+              tabCount: documentWindow.tabs.length,
+              incoming: documentWindow.incoming.size,
+              queuedLeft: documentWindow.queuedLeft,
+              opensWaiting: documentWindow.opensWaiting,
+              pendingLargeOpen: documentWindow.pendingLargeOpen,
+              pendingLongLineOpen: documentWindow.pendingLongLineOpen,
+              openFailed: documentWindow.openFailed,
+              restoreUnreadable: documentWindow.restoreUnreadable,
+            })
+          ) {
+            void collapseWindow();
+          }
+        }
+      });
     });
     openFileListening = unlistenOpenFile;
     // The project this window's tabs belong to was folded into the one above it.
@@ -2728,7 +2800,7 @@
   onkeydown={onWindowKeydown}
   onblur={() => cancelDrag('blur')}
 />
-<div class="app" class:tab-held={dragState.phase !== 'idle'}>
+<div class={['app', { 'tab-held': dragState.phase !== 'idle' }]}>
   <div
     class="tabbar"
     role="tablist"
@@ -2736,26 +2808,33 @@
     bind:offsetHeight={tabbarHeight}
   >
     {#each documentWindow.tabs as tab, i (tab.id)}
-      {@const lock = largeLock(tab)}
+      {const lock = $derived(largeLock(tab))}
       <div
-        class="tab"
-        class:active={i === documentWindow.activeIndex}
+        class={[
+          'tab',
+          {
+            active: i === documentWindow.activeIndex,
+            dragged:
+              dragState.phase === 'dragging' &&
+              i === dragState.index &&
+              dragState.overBar,
+            dim:
+              tab.transferring === true ||
+              (dragState.phase === 'dragging' &&
+                i === dragState.index &&
+                !dragState.overBar),
+            sliding:
+              hoverShown ||
+              (dragState.phase === 'dragging' &&
+                dragState.overBar &&
+                i !== dragState.index),
+          },
+        ]}
         role="tab"
         tabindex="-1"
         aria-selected={i === documentWindow.activeIndex}
         title={tab.path}
         style:transform={tabTransform(i)}
-        class:dragged={dragState.phase === 'dragging' &&
-          i === dragState.index &&
-          dragState.overBar}
-        class:dim={tab.transferring === true ||
-          (dragState.phase === 'dragging' &&
-            i === dragState.index &&
-            !dragState.overBar)}
-        class:sliding={hoverShown ||
-          (dragState.phase === 'dragging' &&
-            dragState.overBar &&
-            i !== dragState.index)}
         onpointerdown={(e) => onTabPointerDown(e, i)}
         onpointermove={onTabPointerMove}
         onpointerup={onTabPointerUp}
@@ -2777,8 +2856,9 @@
                no such action to offer -- that lock is lifted outside the app.
                Carries its own tooltip so hovering it never surfaces the tab's
                file-path title. -->
-          {@const readonlyLabel =
-            lock !== null ? t('doc.tab.readonly') : t('doc.lock.readOnlyFile')}
+          {const readonlyLabel = $derived(
+            lock !== null ? t('doc.tab.readonly') : t('doc.lock.readOnlyFile'),
+          )}
           <span
             class="tab-readonly"
             title={readonlyLabel}
@@ -2806,8 +2886,7 @@
         {/if}
         {#if lock !== null && editionUi(isLite()).largeUnlock}
           <button
-            class="tab-lock"
-            class:disabled={lock.disabled}
+            class={['tab-lock', { disabled: lock.disabled }]}
             title={lock.title}
             aria-label={lock.title}
             disabled={lock.disabled}
@@ -3019,11 +3098,10 @@
          scroll and undo history; its props follow the held tab, never the
          active one. -->
     {#if heldTab !== null}
-      {@const held = heldTab}
+      {const held = $derived(heldTab)}
       <div
         bind:this={editorSlot}
-        class="editor-slot"
-        class:hidden={!activeOrdinary}
+        class={['editor-slot', { hidden: !activeOrdinary }]}
         inert={!activeOrdinary}
       >
         <DocumentEditor
@@ -3108,6 +3186,7 @@
               content={active.content}
               delimiter={activeDelimiter}
               dark={settingsState.isDark}
+              editable={tableEditable}
               onchange={(changes) => applyTableEdit(changes)}
               onundo={tableUndo}
               onredo={tableRedo}

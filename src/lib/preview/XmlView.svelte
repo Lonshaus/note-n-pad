@@ -242,8 +242,7 @@
 </script>
 
 <div
-  class="xml-view"
-  class:dark
+  class={['xml-view', { dark }]}
   role="document"
   tabindex="-1"
   bind:this={scrollEl}
@@ -253,8 +252,7 @@
   {#if parsed !== null}
     <div class="spacer" style="height: {contentHeight}px;">
       <div
-        class="blocks"
-        class:all-selected={allSelected}
+        class={['blocks', { 'all-selected': allSelected }]}
         style="top: {layout.topSpacer}px;"
         bind:this={blockEl}
       >

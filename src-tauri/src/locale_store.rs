@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::fs_ops::{is_ignored_file, write_text_atomic, Loaded, SkipReason, SkippedFile};
+use crate::name_variant::{BASE_NAME, PLACEHOLDER};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -72,9 +73,37 @@ fn locale_file(dir: &Path, id: &str) -> PathBuf {
   dir.join(format!("{id}.json"))
 }
 
-/// Parse one locale file's text as a `LocaleData`.
+/// The texts that name the app.
+const NAMING_KEYS: [&str; 3] = [
+  "skipped.windowHint",
+  "settings.general.snapshotMoveBody",
+  "acknowledgements.intro",
+];
+/// A name an earlier variant package showed; stored files may hold it.
+const PAST_NAMES: [&str; 1] = ["Meωor"];
+/// Parse one locale file's text as a `LocaleData`. A name written out in a text
+/// that names the app becomes `{app}`, so the current name shows there.
 fn parse_locale(text: &str) -> Result<LocaleData, String> {
-  serde_json::from_str(text).map_err(|e| e.to_string())
+  parse_locale_named(text, crate::edition::app_name())
+}
+
+fn parse_locale_named(text: &str, current: &str) -> Result<LocaleData, String> {
+  let mut locale: LocaleData = serde_json::from_str(text).map_err(|e| e.to_string())?;
+  let mut written: Vec<String> = [current, BASE_NAME]
+    .into_iter()
+    .chain(PAST_NAMES)
+    .flat_map(|name| [name.to_string(), format!("{name} ({BASE_NAME})")])
+    .collect();
+  // Longest first, so a name is not replaced inside its own full form.
+  written.sort_by_key(|name| std::cmp::Reverse(name.len()));
+  for key in NAMING_KEYS {
+    if let Some(value) = locale.strings.get_mut(key) {
+      for name in &written {
+        *value = value.replace(name.as_str(), PLACEHOLDER);
+      }
+    }
+  }
+  Ok(locale)
 }
 
 /// Load every `*.json` locale file in `dir`. A missing dir yields an empty Vec,
@@ -354,12 +383,12 @@ pub fn merge_new_seed_keys(resource_dir: &Path, data_dir: &Path) {
   }
 }
 /// (locale id, key, old shipped value) for every string reworded to read
-/// correctly for any count. A data-folder value that still equals the old
-/// shipped value is replaced; anything the user edited is never touched.
+/// correctly for any count or app name. A data-folder value that still equals
+/// the old shipped value is replaced; anything the user edited is never touched.
 const REWORDED: &[(&str, &str, &str)] = &[
   ("en", "skipped.heading", "{count} files could not be loaded"),
   ("en", "skipped.snapshotHeading", "{count} sticky or document snapshots could not be loaded"),
-  ("en", "settings.general.snapshotMoveBody", "The current folder has {count} sticky notes and unsaved document content. If you don't move them, they won't show up in Note&Pad anymore — they'll stay in the original folder."),
+  ("en", "settings.general.snapshotMoveBody", "The current folder has {count} sticky notes and unsaved document content. If you don't move them, they won't show up in {app} anymore — they'll stay in the original folder."),
   ("en", "settings.general.snapshotCollisionTitle", "The chosen folder already has {count} matching snapshots"),
   ("en", "large.range.info", "Lines {start}–{end} ({count} lines, ~{size})"),
   ("en", "large.search.results", "{count} results"),
@@ -376,7 +405,7 @@ const REWORDED: &[(&str, &str, &str)] = &[
   ("de", "doc.restoreUnreadable", "{names} konnte nicht gelesen werden. Öffne die Dateien erneut, um fortzufahren."),
   ("fr", "skipped.heading", "{count} fichiers n’ont pas pu être chargés"),
   ("fr", "skipped.snapshotHeading", "{count} instantanés de notes ou de documents n’ont pas pu être chargés"),
-  ("fr", "settings.general.snapshotMoveBody", "Le dossier actuel contient {count} pense-bêtes et du contenu de document non enregistré. Si vous ne les déplacez pas, ils n'apparaîtront plus dans Note&Pad et resteront uniquement dans le dossier d'origine."),
+  ("fr", "settings.general.snapshotMoveBody", "Le dossier actuel contient {count} pense-bêtes et du contenu de document non enregistré. Si vous ne les déplacez pas, ils n'apparaîtront plus dans {app} et resteront uniquement dans le dossier d'origine."),
   ("fr", "settings.general.snapshotCollisionTitle", "Le dossier choisi contient déjà {count} instantanés identiques"),
   ("fr", "large.range.info", "Lignes {start}–{end} ({count} lignes, ~{size})"),
   ("fr", "large.search.results", "{count} résultats"),
@@ -385,7 +414,7 @@ const REWORDED: &[(&str, &str, &str)] = &[
   ("fr", "doc.restoreUnreadable", "Impossible de lire {names}. Rouvrez les fichiers pour continuer."),
   ("es", "skipped.heading", "No se pudieron cargar {count} archivos"),
   ("es", "skipped.snapshotHeading", "No se pudieron cargar {count} instantáneas de notas o documentos"),
-  ("es", "settings.general.snapshotMoveBody", "La carpeta actual tiene {count} notas adhesivas y contenido de documentos sin guardar. Si no las mueve, dejarán de aparecer en Note&Pad y solo permanecerán en la carpeta original."),
+  ("es", "settings.general.snapshotMoveBody", "La carpeta actual tiene {count} notas adhesivas y contenido de documentos sin guardar. Si no las mueve, dejarán de aparecer en {app} y solo permanecerán en la carpeta original."),
   ("es", "settings.general.snapshotCollisionTitle", "La carpeta seleccionada ya tiene {count} instantáneas iguales"),
   ("es", "large.range.info", "Líneas {start}–{end} ({count} líneas, ~{size})"),
   ("es", "large.search.searching", "Buscando… {count} encontrados"),
@@ -403,7 +432,7 @@ const REWORDED: &[(&str, &str, &str)] = &[
   ("it", "doc.restoreUnreadable", "Impossibile leggere {names}. Riaprili per continuare."),
   ("pt-BR", "skipped.heading", "Não foi possível carregar {count} arquivos"),
   ("pt-BR", "skipped.snapshotHeading", "Não foi possível carregar {count} instantâneos de notas ou documentos"),
-  ("pt-BR", "settings.general.snapshotMoveBody", "A pasta atual tem {count} notas adesivas e conteúdo de documentos não salvo. Se você não movê-las, elas deixarão de aparecer no Note&Pad e permanecerão apenas na pasta original."),
+  ("pt-BR", "settings.general.snapshotMoveBody", "A pasta atual tem {count} notas adesivas e conteúdo de documentos não salvo. Se você não movê-las, elas deixarão de aparecer no {app} e permanecerão apenas na pasta original."),
   ("pt-BR", "settings.general.snapshotCollisionTitle", "A pasta escolhida já tem {count} instantâneos iguais"),
   ("pt-BR", "large.range.info", "Linhas {start}–{end} ({count} linhas, ~{size})"),
   ("pt-BR", "large.search.searching", "Pesquisando… {count} encontrados"),
@@ -411,12 +440,12 @@ const REWORDED: &[(&str, &str, &str)] = &[
   ("pt-BR", "status.indexing", "Indexando… {count} linhas"),
   ("pt-BR", "status.lines", "{count} linhas"),
   ("pt-BR", "doc.restoreUnreadable", "Não foi possível ler {names}. Abra os arquivos novamente para continuar."),
-  ("ru", "settings.general.snapshotMoveBody", "В текущей папке находится {count} стикеров и несохранённое содержимое документов. Если их не переместить, они больше не будут отображаться в Note&Pad и останутся только в исходной папке."),
+  ("ru", "settings.general.snapshotMoveBody", "В текущей папке находится {count} стикеров и несохранённое содержимое документов. Если их не переместить, они больше не будут отображаться в {app} и останутся только в исходной папке."),
   ("ru", "settings.general.snapshotCollisionTitle", "В выбранной папке уже есть {count} таких же снимков"),
   ("ru", "large.range.info", "Строки {start}–{end} ({count} строк, ~{size})"),
   ("ru", "status.indexing", "Индексирование… {count} строк"),
   ("ru", "doc.restoreUnreadable", "Не удалось прочитать: {names}. Откройте файлы снова, чтобы продолжить."),
-  ("pl", "settings.general.snapshotMoveBody", "Bieżący folder zawiera {count} karteczek i niezapisaną zawartość dokumentów. Jeśli ich nie przeniesiesz, nie będą już widoczne w Note&Pad i pozostaną tylko w pierwotnym folderze."),
+  ("pl", "settings.general.snapshotMoveBody", "Bieżący folder zawiera {count} karteczek i niezapisaną zawartość dokumentów. Jeśli ich nie przeniesiesz, nie będą już widoczne w {app} i pozostaną tylko w pierwotnym folderze."),
   ("pl", "settings.general.snapshotCollisionTitle", "Wybrany folder zawiera już {count} takich samych migawek"),
   ("pl", "large.range.info", "Wiersze {start}–{end} ({count} wierszy, ~{size})"),
   ("pl", "status.indexing", "Indeksowanie… {count} wierszy"),
@@ -439,6 +468,8 @@ const REWORDED: &[(&str, &str, &str)] = &[
   ("zh-CN", "settings.editor.fontCustom", "自定义…"),
   ("zh-TW", "settings.editor.fontCustom", "自訂…"),
   ("ja", "settings.editor.fontCustom", "カスタム…"),
+  ("ko", "skipped.windowHint", "{app} 를 시작할 때 이 파일들을 읽지 못해, 그 내용이 어느 창에도 표시되지 않았습니다."),
+  ("ko", "acknowledgements.intro", "{app}는 아래에 나열된 오픈소스 패키지로 제작되었습니다. 작성자와 기여자 여러분께 감사드립니다."),
 ];
 /// Replace unedited old shipped values with the new ones. A locale with a
 /// bundled seed gets the seed value. A compiled locale (no seed) has the key
@@ -1209,5 +1240,124 @@ mod tests {
       assert_eq!(got.strings[FONT_CUSTOM], "my own label", "{id}");
       assert_eq!(got.strings["mine"], "kept", "{id}");
     }
+  }
+  /// The text of `key` after a file holding `value` is read while the app is
+  /// called `current`.
+  fn read_text(key: &str, value: &str, current: &str) -> String {
+    let file = serde_json::to_string(&locale_with("de", &[(key, value)])).unwrap();
+    parse_locale_named(&file, current)
+      .unwrap()
+      .strings
+      .remove(key)
+      .unwrap()
+  }
+
+  #[test]
+  fn a_written_out_name_becomes_the_placeholder_in_the_naming_texts() {
+    for key in NAMING_KEYS {
+      for written in [
+        "Note&Pad",
+        "Meωor",
+        "Meωor (Note&Pad)",
+        "Note&Pad (Note&Pad)",
+        "Memo&Pin",
+        "Memo&Pin (Note&Pad)",
+      ] {
+        assert_eq!(
+          read_text(key, &format!("Start {written} end"), "Memo&Pin"),
+          "Start {app} end",
+          "{key} {written}"
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn an_edited_sentence_keeps_its_edit() {
+    assert_eq!(
+      read_text(
+        "skipped.windowHint",
+        "My own words about Meωor (Note&Pad), and Note&Pad again (really).",
+        "Memo&Pin"
+      ),
+      "My own words about {app}, and {app} again (really)."
+    );
+  }
+
+  #[test]
+  fn other_texts_and_texts_without_a_name_stay() {
+    for written in ["Note&Pad", "Meωor", "Meωor (Note&Pad)", "Memo&Pin"] {
+      assert_eq!(read_text("status.lines", written, "Memo&Pin"), written);
+    }
+    for key in NAMING_KEYS {
+      let text = "No name here, {count} {app}.";
+      assert_eq!(read_text(key, text, "Memo&Pin"), text);
+    }
+  }
+
+  #[test]
+  fn an_unedited_old_korean_text_gets_the_new_one() {
+    let res = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/locales");
+    let seed = parse_locale(&std::fs::read_to_string(locale_file(&res, "ko")).unwrap()).unwrap();
+    for (hint, intro) in [
+      ("Note&Pad 를", "Note&Pad는"),
+      ("Meωor 를", "Meωor (Note&Pad)는"),
+    ] {
+      let base = tempdir().unwrap();
+      let data = base.path().join("data");
+      std::fs::create_dir_all(&data).unwrap();
+      write_locale(
+        &data,
+        &locale_with(
+          "ko",
+          &[
+            (
+              "skipped.windowHint",
+              &format!("{hint} 시작할 때 이 파일들을 읽지 못해, 그 내용이 어느 창에도 표시되지 않았습니다."),
+            ),
+            (
+              "acknowledgements.intro",
+              &format!("{intro} 아래에 나열된 오픈소스 패키지로 제작되었습니다. 작성자와 기여자 여러분께 감사드립니다."),
+            ),
+          ],
+        ),
+      );
+      update_reworded_values(&res, &data);
+      let got = read_locale(&data, "ko");
+      for key in ["skipped.windowHint", "acknowledgements.intro"] {
+        assert_eq!(got.strings[key], seed.strings[key], "{hint} {key}");
+      }
+    }
+  }
+
+  #[test]
+  fn a_compiled_language_file_reads_with_the_placeholder() {
+    let base = tempdir().unwrap();
+    let (res, data) = (base.path().join("res"), base.path().join("data"));
+    std::fs::create_dir_all(&res).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    write_locale(
+      &data,
+      &locale_with(
+        "en",
+        &[
+          ("skipped.windowHint", "Not read when Meωor started."),
+          (
+            "settings.general.snapshotMoveBody",
+            "The current folder has {count} sticky notes and unsaved document content. If you don't move them, they won't show up in Meωor anymore — they'll stay in the original folder.",
+          ),
+        ],
+      ),
+    );
+    update_reworded_values(&res, &data);
+    let got = read_locale(&data, "en");
+    assert_eq!(
+      got.strings["skipped.windowHint"],
+      "Not read when {app} started."
+    );
+    // The old shipped value is recognised with the name written out.
+    assert!(!got
+      .strings
+      .contains_key("settings.general.snapshotMoveBody"));
   }
 }

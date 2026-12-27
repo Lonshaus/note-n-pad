@@ -34,7 +34,7 @@
   /** Close on Escape and on a click anywhere outside, the way a popover
    *  behaves: the list floats over the layout, so nothing else can be reached
    *  through it and there is no visible boundary telling the reader that. */
-  function dismissOn(node: HTMLElement): { destroy: () => void } {
+  function dismissOn(node: HTMLElement): () => void {
     const onPointer = (e: MouseEvent) => {
       if (open && !node.contains(e.target as Node)) {
         open = false;
@@ -47,11 +47,9 @@
     };
     document.addEventListener('pointerdown', onPointer, true);
     document.addEventListener('keydown', onKey, true);
-    return {
-      destroy() {
-        document.removeEventListener('pointerdown', onPointer, true);
-        document.removeEventListener('keydown', onKey, true);
-      },
+    return () => {
+      document.removeEventListener('pointerdown', onPointer, true);
+      document.removeEventListener('keydown', onKey, true);
     };
   }
 
@@ -91,7 +89,7 @@
 </script>
 
 {#if items.length > 0}
-  <div class="load-problems" use:dismissOn>
+  <div class="load-problems" {@attach dismissOn}>
     <!-- The list floats over the layout instead of taking height in it: this
          column has a fixed height and a parent that clips, so an inline list
          would squeeze the language list above it and still lose its last rows
@@ -103,7 +101,7 @@
     >
       <span
         class="marquee"
-        use:marquee={t('skipped.heading', { count: items.length })}
+        {@attach marquee(() => t('skipped.heading', { count: items.length }))}
       >
         <span>{t('skipped.heading', { count: items.length })}</span>
       </span>
@@ -120,7 +118,10 @@
             {#if actions}
               <div class="row-actions">
                 <button class="link" onclick={() => void reveal(file.name)}>
-                  <span class="marquee" use:marquee={t(revealKey(platform))}>
+                  <span
+                    class="marquee"
+                    {@attach marquee(() => t(revealKey(platform)))}
+                  >
                     <span>{t(revealKey(platform))}</span>
                   </span>
                 </button>
@@ -129,7 +130,10 @@
                     class="link danger"
                     onclick={() => void remove(file.name)}
                   >
-                    <span class="marquee" use:marquee={t('skipped.delete')}>
+                    <span
+                      class="marquee"
+                      {@attach marquee(() => t('skipped.delete'))}
+                    >
                       <span>{t('skipped.delete')}</span>
                     </span>
                   </button>

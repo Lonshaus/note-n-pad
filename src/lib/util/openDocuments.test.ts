@@ -1,14 +1,16 @@
 // Copyright © 2026 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   docLabel,
   drainQueued,
   groupOpenDocuments,
+  OpenChain,
   parseInitialTab,
   pickedWindowEmpty,
   resolveTabPosition,
+  routedOpenLeftEmpty,
   shouldCollapseEmptyWindow,
 } from './openDocuments';
 import type { NoteSnapshot } from '../state/stickyNote.svelte';
@@ -337,6 +339,214 @@ describe('drainQueued', () => {
   });
 });
 
+describe('OpenChain', () => {
+  const now = (): Promise<void> => Promise.resolve();
+  const turn = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+  /** A promise and the call that resolves it. */
+  function gate(): { opened: Promise<void>; release: () => void } {
+    let release: () => void = () => {};
+    const opened = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { opened, release };
+  }
+
+  it('runs the tasks in the order given and never at the same time', async () => {
+    const chain = new OpenChain(now, () => {});
+    const seen: string[] = [];
+    let running = 0;
+    let overlap = false;
+    const task = (name: string, slow: boolean) => async (): Promise<void> => {
+      running += 1;
+      overlap ||= running > 1;
+      seen.push(`${name} start`);
+      if (slow) {
+        await turn();
+      }
+      seen.push(`${name} end`);
+      running -= 1;
+    };
+    void chain.run(task('a', true));
+    void chain.open(task('b', false));
+    void chain.run(task('c', true));
+    await chain.idle();
+    expect(seen).toEqual([
+      'a start',
+      'a end',
+      'b start',
+      'b end',
+      'c start',
+      'c end',
+    ]);
+    expect(overlap).toBe(false);
+  });
+
+  it('starts an open task only after settled resolves, and a run task without it', async () => {
+    const hold = gate();
+    const seen: string[] = [];
+    const chain = new OpenChain(
+      () => hold.opened,
+      () => {},
+    );
+    void chain.run(async () => {
+      seen.push('run');
+    });
+    void chain.open(async () => {
+      seen.push('open');
+    });
+    await turn();
+    expect(seen).toEqual(['run']);
+    hold.release();
+    await chain.idle();
+    expect(seen).toEqual(['run', 'open']);
+  });
+
+  it('logs a task that rejects and runs the next one', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const chain = new OpenChain(now, () => {});
+      const seen: string[] = [];
+      void chain.run(async () => {
+        throw new Error('boom');
+      });
+      void chain.open(async () => {
+        throw new Error('open boom');
+      });
+      void chain.open(async () => {
+        seen.push('next');
+      });
+      await chain.idle();
+      expect(seen).toEqual(['next']);
+      expect(error).toHaveBeenCalledTimes(2);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('reports the open tasks that have not started', async () => {
+    const hold = gate();
+    const reported: number[] = [];
+    let release: () => void = () => {};
+    let waits = 0;
+    const settled = (): Promise<void> => {
+      waits += 1;
+      return waits === 1
+        ? hold.opened
+        : new Promise<void>((resolve) => {
+            release = resolve;
+          });
+    };
+    const chain = new OpenChain(settled, (n) => {
+      reported.push(n);
+    });
+    void chain.open(async () => {});
+    void chain.open(async () => {});
+    expect(reported).toEqual([1, 2]);
+    hold.release();
+    await turn();
+    expect(reported).toEqual([1, 2, 1]);
+    release();
+    await chain.idle();
+    expect(reported).toEqual([1, 2, 1, 0]);
+  });
+
+  it('starts an open added while a run task is still going after that task', async () => {
+    const chain = new OpenChain(now, () => {});
+    const hold = gate();
+    const seen: string[] = [];
+    void chain.run(async () => {
+      await hold.opened;
+      seen.push('run end');
+    });
+    void chain.open(async () => {
+      seen.push('open');
+    });
+    await turn();
+    expect(seen).toEqual([]);
+    hold.release();
+    await chain.idle();
+    expect(seen).toEqual(['run end', 'open']);
+  });
+
+  it('starts an open added while the run task awaits its first promise after that task', async () => {
+    const chain = new OpenChain(now, () => {});
+    const hold = gate();
+    const seen: string[] = [];
+    // The way `announceReady` uses it: the task opens with an `await`, and the
+    // routed open is appended before that first promise settles.
+    const first = chain.run(async () => {
+      await hold.opened;
+      await turn();
+      seen.push('run end');
+    });
+    void chain.open(async () => {
+      seen.push('open');
+    });
+    hold.release();
+    await first;
+    await chain.idle();
+    expect(seen).toEqual(['run end', 'open']);
+  });
+
+  it('idle waits for a task added while it was waiting', async () => {
+    const chain = new OpenChain(now, () => {});
+    const hold = gate();
+    const seen: string[] = [];
+    void chain.run(async () => {
+      await hold.opened;
+      seen.push('first');
+    });
+    let idled = false;
+    const idle = chain.idle().then(() => {
+      idled = true;
+    });
+    await turn();
+    void chain.run(async () => {
+      await turn();
+      seen.push('late');
+    });
+    hold.release();
+    await idle;
+    expect(idled).toBe(true);
+    expect(seen).toEqual(['first', 'late']);
+  });
+
+  it('idle resolves at once when nothing was added', async () => {
+    await new OpenChain(now, () => {}).idle();
+  });
+});
+describe('routedOpenLeftEmpty', () => {
+  const clear = {
+    tabCount: 0,
+    incoming: 0,
+    queuedLeft: 0,
+    opensWaiting: 0,
+    pendingLargeOpen: null,
+    pendingLongLineOpen: null,
+    openFailed: null,
+    restoreUnreadable: [] as string[],
+  };
+
+  it('is true when nothing is in the window or on screen', () => {
+    expect(routedOpenLeftEmpty(clear)).toBe(true);
+  });
+
+  it.each([
+    ['a tab', { tabCount: 1 }],
+    ['a tab on its way in', { incoming: 1 }],
+    ['a queued item', { queuedLeft: 1 }],
+    ['a waiting open', { opensWaiting: 1 }],
+    ['a large-file confirm', { pendingLargeOpen: { path: '/a', size: 1 } }],
+    [
+      'a long-line confirm',
+      { pendingLongLineOpen: { path: '/a', formatAvailable: false } },
+    ],
+    ['a failed-open message', { openFailed: '/a' }],
+    ['an unreadable-restore report', { restoreUnreadable: ['/a'] }],
+  ])('is false with %s', (_name, over) => {
+    expect(routedOpenLeftEmpty({ ...clear, ...over })).toBe(false);
+  });
+});
 describe('pickedWindowEmpty', () => {
   it('is true only when picked files left nothing at all', () => {
     expect(pickedWindowEmpty(2, 0, false, 0, false, false, false)).toBe(true);

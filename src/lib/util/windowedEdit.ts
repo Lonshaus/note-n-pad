@@ -694,6 +694,11 @@ export function mirrorRefused(edits: readonly { text: string }[]): boolean {
 export function inApplyOrder(edits: readonly ByteEdit[]): ByteEdit[] {
   return [...edits].sort((a, b) => b.start - a.start || b.end - a.end);
 }
+/** How far the core's line count moved, an empty file (0 lines to the core)
+ *  counted as the one line the window shows. */
+export function coreLineDelta(before: number, after: number): number {
+  return Math.max(1, after) - Math.max(1, before);
+}
 /** The line range `[startLine, endLine)` (0-based, end exclusive) a window should
  *  cover to hold `targetLine`. The window is `windowLines` tall when the file
  *  allows, anchored `marginLines` above the target, and clamped so it never runs

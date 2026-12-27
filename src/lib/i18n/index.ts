@@ -5,7 +5,6 @@ import { settingsState } from '../state/settings.svelte';
 import { interpolate } from './locale';
 import { localeRegistry } from './localeRegistry.svelte';
 import { nameVariant } from '../state/nameVariant.svelte';
-import { applyVariant, pickTemplate } from './nameVariantText';
 import { zhTW } from './zh-TW';
 import { ja } from './ja';
 import { en } from './en';
@@ -34,13 +33,7 @@ export const I18N_KEYS = Object.keys(zhTW) as I18nKey[];
 /** The English text for a key — the editor's reference column, and the same
  *  string `t()` falls back to when a data locale lacks the key. */
 export function englishText(key: I18nKey): string {
-  return pickTemplate({
-    stored: undefined,
-    builtin: en[key],
-    english: en[key],
-    variant: nameVariant.ui['en']?.[key],
-    base: undefined,
-  });
+  return en[key];
 }
 
 /** The compiled locales, keyed by id. Complete by construction (`satisfies`),
@@ -57,35 +50,20 @@ const BUILTIN_DICTS: Record<string, Record<I18nKey, string>> = {
 export function builtinStrings(
   id: string,
 ): Record<I18nKey, string> | undefined {
-  const dict = BUILTIN_DICTS[id];
-  if (dict === undefined) {
-    return undefined;
-  }
-  return applyVariant(id, dict, dict, en, nameVariant.ui, nameVariant.base);
+  return BUILTIN_DICTS[id];
 }
 
 /** The strings the locale editor starts a draft from: the stored data file, or
- *  else the compiled dictionary, with the name variant's text in the fields the
- *  user has not edited. */
+ *  else the compiled dictionary. */
 export function draftStrings(id: string): Record<string, string> {
-  const stored = localeRegistry.get(id)?.strings;
-  if (stored === undefined) {
-    return builtinStrings(id) ?? {};
-  }
-  return applyVariant(
-    id,
-    stored,
-    BUILTIN_DICTS[id],
-    en,
-    nameVariant.ui,
-    nameVariant.base,
-  );
+  return localeRegistry.get(id)?.strings ?? builtinStrings(id) ?? {};
 }
 
 /** Translate a key in the active locale. Reads `settingsState.resolvedLocale`
  *  (a `$derived`) and `localeRegistry` (reactive `$state`), so calling `t()`
  *  inside a component template re-runs when the language changes or a locale is
- *  edited/imported/deleted. Pass `params` to fill `{name}` placeholders.
+ *  edited/imported/deleted. `{app}` is filled with the app's name; pass
+ *  `params` to fill other `{name}` placeholders.
  *
  *  Resolution order is data file → compiled locale → compiled English. A data
  *  file *shadows* a compiled locale rather than replacing it, which is what
@@ -99,21 +77,16 @@ export function t(
   return translate(key, params);
 }
 
-/** The text of `key` in the resolved locale, with `params` filled in. */
+/** The text of `key` in the resolved locale, with the app's name and `params`
+ *  filled in. */
 export function translate(
   key: I18nKey,
   params: Record<string, string | number> | undefined,
 ): string {
   const locale = settingsState.resolvedLocale;
-  const template = pickTemplate({
-    stored: localeRegistry.get(locale)?.strings[key],
-    builtin: BUILTIN_DICTS[locale]?.[key],
-    english: en[key],
-    variant: nameVariant.ui[locale]?.[key],
-    base: nameVariant.base[locale]?.[key],
-  });
-  if (params === undefined) {
-    return template;
-  }
-  return interpolate(template, params);
+  const template =
+    localeRegistry.get(locale)?.strings[key] ??
+    BUILTIN_DICTS[locale]?.[key] ??
+    en[key];
+  return interpolate(template, { app: nameVariant.name, ...params });
 }

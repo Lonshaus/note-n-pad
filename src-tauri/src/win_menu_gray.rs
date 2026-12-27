@@ -83,3 +83,45 @@ fn sweep(menu: *mut core::ffi::c_void, depth: u32) -> bool {
   }
   changed
 }
+/// Positions in the Edit submenu of Undo, Redo, Cut and Paste. They follow the
+/// item order in `build_menu` (`lib.rs`).
+#[cfg(target_os = "windows")]
+const EDIT_MENU_POSITION: i32 = 2;
+#[cfg(target_os = "windows")]
+const EDIT_ITEM_POSITIONS: [u32; 4] = [0, 1, 3, 5];
+/// Enable or grey the predefined Undo, Redo, Cut and Paste in each window's
+/// Edit menu. Tauri exposes no `set_enabled` for predefined items.
+#[cfg(target_os = "windows")]
+pub fn set_edit_items_enabled(app: &tauri::AppHandle, enabled: bool) {
+  use tauri::Manager;
+  use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DrawMenuBar, EnableMenuItem, GetMenu, GetSubMenu, MF_BYPOSITION, MF_DISABLED, MF_ENABLED,
+    MF_GRAYED,
+  };
+  let flag = if enabled {
+    MF_ENABLED
+  } else {
+    MF_GRAYED | MF_DISABLED
+  };
+  for window in app.webview_windows().values() {
+    let Ok(hwnd) = window.hwnd() else {
+      continue;
+    };
+    let hwnd = hwnd.0 as isize;
+    let menu = unsafe { GetMenu(hwnd as _) };
+    if menu.is_null() {
+      continue;
+    }
+    let sub = unsafe { GetSubMenu(menu, EDIT_MENU_POSITION) };
+    if sub.is_null() {
+      continue;
+    }
+    for pos in EDIT_ITEM_POSITIONS {
+      unsafe { EnableMenuItem(sub, pos, MF_BYPOSITION | flag) };
+    }
+    unsafe { DrawMenuBar(hwnd as _) };
+  }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_edit_items_enabled(_app: &tauri::AppHandle, _enabled: bool) {}

@@ -30,9 +30,10 @@ function rule(selector: string): string {
 }
 /** The start tag that carries `marker`: from its `<` to its `>` outside braces
  *  and quotes. */
-function startTag(marker: string): string {
-  const at = source.indexOf(marker);
-  expect(at, marker).toBeGreaterThan(-1);
+function startTag(marker: string | RegExp): string {
+  const at =
+    typeof marker === 'string' ? source.indexOf(marker) : source.search(marker);
+  expect(at, String(marker)).toBeGreaterThan(-1);
   const open = source.lastIndexOf('<', at);
   let depth = 0;
   let quote = '';
@@ -52,7 +53,7 @@ function startTag(marker: string): string {
       return source.slice(open, i + 1);
     }
   }
-  throw new Error(`no end of the tag with ${marker}`);
+  throw new Error(`no end of the tag with ${String(marker)}`);
 }
 /** The `onpointerdown` handler of a start tag: from its keyword to the next
  *  attribute. */
@@ -74,25 +75,31 @@ describe('the tab bar of a document window', () => {
     expect(pointerDownOf(startTag('class="tab-close"'))).toContain(
       'e.stopPropagation()',
     );
-    expect(pointerDownOf(startTag('class="tab-lock"'))).toContain(
+    expect(pointerDownOf(startTag("class={['tab-lock',"))).toContain(
       'e.stopPropagation()',
     );
   });
 
   it('keeps the focus in the range edit box on a press on a tab bar button', () => {
     for (const marker of [
-      'class="tab-lock"',
+      "class={['tab-lock',",
       'class="tab-close"',
       'class="tab-new"',
     ]) {
-      expect(pointerDownOf(startTag(marker)), marker).toContain(
-        'keepsBoxFocus(',
+      expect(pointerDownOf(startTag(marker)), marker).toMatch(
+        /if \(keepsBoxFocus\([^)]*\)\) \{\s*e\.preventDefault\(\);/,
       );
     }
   });
 
+  it('turns the lock off and styles it as off when the tab cannot be unlocked', () => {
+    const lock = startTag("class={['tab-lock',");
+    expect(lock).toContain("class={['tab-lock', { disabled: lock.disabled }]}");
+    expect(lock).toContain(' disabled={lock.disabled}');
+  });
+
   it('forwards the pointer events of a tab and stops the browser drag', () => {
-    const tab = startTag('class="tab"');
+    const tab = startTag(/class=\{\[\s*'tab',/);
     for (const handler of [
       'onpointerdown=',
       'onpointermove=',

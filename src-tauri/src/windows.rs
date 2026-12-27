@@ -1497,6 +1497,8 @@ pub struct DocTabInfo {
   pub encoding: String,
   #[serde(default)]
   pub language: Option<String>,
+  #[serde(default)]
+  pub read_only_table: bool,
 }
 /// The open tabs of a document window, plus which one is active.
 #[derive(Default)]
@@ -1776,6 +1778,15 @@ mod tests {
   }
 
   #[test]
+  fn doc_tab_info_reads_the_read_only_table_flag() {
+    let off: DocTabInfo = serde_json::from_str(r#"{"tabIndex":0,"name":"x"}"#).unwrap();
+    assert!(!off.read_only_table);
+    let on: DocTabInfo =
+      serde_json::from_str(r#"{"tabIndex":0,"name":"x","readOnlyTable":true}"#).unwrap();
+    assert!(on.read_only_table);
+  }
+
+  #[test]
   fn active_tab_matches_by_index_or_none() {
     let tabs = DocWindowTabs {
       active: Some(2),
@@ -1787,6 +1798,7 @@ mod tests {
           line_ending: "LF".into(),
           encoding: "UTF-8".into(),
           language: None,
+          read_only_table: false,
         },
         DocTabInfo {
           tab_index: 2,
@@ -1795,6 +1807,7 @@ mod tests {
           line_ending: "CRLF".into(),
           encoding: "Big5".into(),
           language: Some("Rust".into()),
+          read_only_table: false,
         },
       ],
     };

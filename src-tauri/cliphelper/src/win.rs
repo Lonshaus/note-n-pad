@@ -10,7 +10,9 @@
 //!
 //! `cliphelper.exe release` asks every running helper to hand its text to the
 //! clipboard for real and exit; the installer runs it before replacing files.
+use crate::args::{route, Route};
 use crate::convert::stream_reader_utf16;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
@@ -331,11 +333,11 @@ fn release_all() -> i32 {
 }
 
 pub fn run() {
-  let args: Vec<String> = std::env::args().skip(1).collect();
-  let code = match args.as_slice() {
-    [command] if command == "release" => release_all(),
-    [clip] => serve(Path::new(clip)),
-    _ => 2,
+  let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+  let code = match route(&args) {
+    Route::Release => release_all(),
+    Route::Serve(clip) => serve(clip),
+    Route::Bad => 2,
   };
   std::process::exit(code);
 }

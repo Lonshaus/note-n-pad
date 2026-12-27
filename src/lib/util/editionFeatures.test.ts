@@ -29,11 +29,17 @@ describe('featureRows', () => {
       'edition.row.largeFiles',
       'edition.row.syntax',
       'edition.row.treeViews',
+      'edition.row.tableEdit',
+      'edition.row.markdown',
       'edition.row.themes',
       'edition.row.languageFiles',
       'edition.row.workspace',
       'edition.row.stickyPinApp',
     ]);
+  });
+
+  it('has no row under the old table key', () => {
+    expect(labels('macos')).not.toContain('edition.row.table');
   });
 
   it('notes that files over 100 MB open in the ordinary editor', () => {
@@ -72,8 +78,7 @@ describe('featureRows', () => {
     for (const label of [
       'edition.row.stickies',
       'edition.row.documents',
-      'edition.row.markdown',
-      'edition.row.table',
+      'edition.row.tableView',
       'edition.row.interfaceMode',
       'edition.row.languageEdit',
       'edition.row.trayIcon',
@@ -163,10 +168,12 @@ describe('the strings the table uses', () => {
       expect(strings['edition.row.treeViews']).toContain('JSON');
       expect(strings['edition.row.treeViews']).toContain('XML');
       expect(strings['edition.row.markdown']).toContain('Markdown');
-      expect(strings['edition.row.table']).toContain('CSV / TSV');
+      expect(strings['edition.row.tableView']).toContain('CSV / TSV');
+      expect(strings['edition.row.tableEdit']).toContain('CSV / TSV');
     }
     for (const seed of Object.values(seeds)) {
-      expect(seed.strings['edition.row.table']).toContain('CSV / TSV');
+      expect(seed.strings['edition.row.tableView']).toContain('CSV / TSV');
+      expect(seed.strings['edition.row.tableEdit']).toContain('CSV / TSV');
       expect(seed.strings['edition.row.markdown']).toContain('Markdown');
     }
   });

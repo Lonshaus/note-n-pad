@@ -7,6 +7,7 @@
 // Off Windows only the conversion and its tests are built.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod args;
 mod convert;
 #[cfg(windows)]
 mod win;

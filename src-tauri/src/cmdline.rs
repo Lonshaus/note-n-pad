@@ -7,7 +7,18 @@
 // single-instance handler in `lib.rs` can route a recognized launch without
 // re-parsing logic living inside Windows-only code.
 
+use std::ffi::OsString;
 use std::path::{Component, Path, MAIN_SEPARATOR_STR};
+/// The process arguments as text, each part that is not valid Unicode replaced
+/// by U+FFFD. Order and count are kept, the program path included.
+// Called on Windows/Linux; compiled (and tested) on every platform.
+#[allow(dead_code)]
+pub fn lossy_args(args: impl IntoIterator<Item = OsString>) -> Vec<String> {
+  args
+    .into_iter()
+    .map(|a| a.to_string_lossy().into_owned())
+    .collect()
+}
 /// A parsed command line, or `None` for anything not recognized (including a
 /// plain double-launch with no flags), which falls back to the existing
 /// "activate the running instance" behavior.
@@ -27,8 +38,8 @@ pub enum Action {
   None,
 }
 
-/// Parse `args` (as `std::env::args()` yields them, program path included as
-/// the first element) into an `Action`. The first token starting with `--` is
+/// Parse `args` (as `lossy_args` yields them, program path included as the
+/// first element) into an `Action`. The first token starting with `--` is
 /// taken as the flag; anything before it (the program path, always present in
 /// practice) is ignored. Malformed operands (missing, empty, or a non-numeric
 /// tab index) fall back to `Action::None` rather than partially acting.
@@ -161,6 +172,43 @@ pub fn absolute_files(action: Action, cwd: &Path) -> Action {
 mod tests {
   use super::*;
   use std::path::{PathBuf, MAIN_SEPARATOR as SEP};
+
+  #[test]
+  fn lossy_args_keeps_valid_arguments_in_order() {
+    let got = lossy_args(["app.exe", "a.txt", "--new-sticky"].map(OsString::from));
+    assert_eq!(got, vec!["app.exe", "a.txt", "--new-sticky"]);
+  }
+
+  fn invalid_argument() -> OsString {
+    #[cfg(unix)]
+    {
+      use std::os::unix::ffi::OsStrExt;
+      std::ffi::OsStr::from_bytes(b"a\xffb").to_os_string()
+    }
+    #[cfg(windows)]
+    {
+      use std::os::windows::ffi::OsStringExt;
+      OsString::from_wide(&[0x61, 0xD800, 0x62])
+    }
+  }
+
+  #[test]
+  #[cfg(any(unix, windows))]
+  fn lossy_args_replaces_the_invalid_part() {
+    let got = lossy_args([OsString::from("app"), invalid_argument()]);
+    assert_eq!(got, vec!["app", "a\u{FFFD}b"]);
+  }
+
+  #[test]
+  #[cfg(any(unix, windows))]
+  fn an_invalid_argument_is_still_a_file_to_open() {
+    let argv = lossy_args([OsString::from("app"), invalid_argument()]);
+    assert_eq!(
+      parse_args(&argv),
+      Action::OpenFiles(vec!["a\u{FFFD}b".into()])
+    );
+    assert!(crate::launch_windows::launch_carries_files_in_argv(&argv));
+  }
 
   #[test]
   fn lite_ignores_the_workspace_flag_only() {

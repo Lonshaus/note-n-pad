@@ -222,7 +222,7 @@ fn build_index<R: Read>(
         // A `\n` ends its line, so the next line starts one past it; a `\r`
         // is only settled by the byte after it, which starts the next line.
         let start = if b == b'\n' { pos + 1 } else { pos };
-        if interval != 0 && breaks.count() % interval as u64 == 0 {
+        if interval != 0 && breaks.count().is_multiple_of(interval as u64) {
           checkpoints.push((breaks.count(), start));
         }
       }
@@ -232,7 +232,7 @@ fn build_index<R: Read>(
   }
   // A `\r` that ends the file settles here and starts an empty last line.
   let line = breaks.finish();
-  if breaks.pending_cr() && interval != 0 && line % interval as u64 == 0 {
+  if breaks.pending_cr() && interval != 0 && line.is_multiple_of(interval as u64) {
     checkpoints.push((line, pos));
   }
   let total = if any { line + 1 } else { 0 };

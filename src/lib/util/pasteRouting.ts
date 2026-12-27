@@ -648,8 +648,9 @@ export async function runWindowedPaste<R>(
     }
   }
 }
-/** The part of a text field a paste touches. */
+/** The part of a text field a paste touches. A read-only field takes no paste. */
 export interface PasteField {
+  readOnly?: boolean;
   selectionStart: number | null;
   selectionEnd: number | null;
   setRangeText: (text: string, start: number, end: number, mode: 'end') => void;
@@ -670,12 +671,17 @@ export function hasClips(platform: string): boolean {
 /** A paste into a text field. A clip is refused (it is too big for a field);
  *  text from another app goes in at the selection the field had at the event.
  *  A field with no selection API (`type="number"`) takes it at its caret, as
- *  typed. Where there are no clips the field pastes as it does. */
+ *  typed. Where there are no clips the field pastes as it does. A read-only
+ *  field takes no paste. */
 export async function fieldPaste(
   e: { preventDefault: () => void },
   field: PasteField,
   deps: FieldDeps,
 ): Promise<void> {
+  if (field.readOnly === true) {
+    e.preventDefault();
+    return;
+  }
   if (!hasClips(deps.platform)) {
     return;
   }

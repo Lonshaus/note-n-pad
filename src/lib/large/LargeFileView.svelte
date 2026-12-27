@@ -1228,11 +1228,16 @@
       <div class="content" style="transform: translateY({contentOffset}px);">
         {#each loaded.lines as text, i (loaded.startLine + i)}
           <div
-            class="row"
-            class:hl={loaded.startLine + i === highlightLine}
-            class:sel={sel !== null &&
-              loaded.startLine + i >= sel.start &&
-              loaded.startLine + i <= sel.end}
+            class={[
+              'row',
+              {
+                hl: loaded.startLine + i === highlightLine,
+                sel:
+                  sel !== null &&
+                  loaded.startLine + i >= sel.start &&
+                  loaded.startLine + i <= sel.end,
+              },
+            ]}
           >
             <button
               type="button"
@@ -1261,18 +1266,18 @@
       </span>
       {#if editionUi(isLite()).rangeEdit}
         <button class="cm-button" onclick={() => void triggerRangeEdit()}>
-          <span class="marquee" use:marquee={t('large.range.edit')}>
+          <span class="marquee" {@attach marquee(() => t('large.range.edit'))}>
             <span>{t('large.range.edit')}</span>
           </span>
         </button>
       {/if}
       <button class="cm-button" onclick={() => void triggerRangeSaveAs()}>
-        <span class="marquee" use:marquee={t('large.range.saveAs')}>
+        <span class="marquee" {@attach marquee(() => t('large.range.saveAs'))}>
           <span>{t('large.range.saveAs')}</span>
         </span>
       </button>
       <button class="cm-button" onclick={clearSelection}>
-        <span class="marquee" use:marquee={t('common.cancel')}>
+        <span class="marquee" {@attach marquee(() => t('common.cancel'))}>
           <span>{t('common.cancel')}</span>
         </span>
       </button>

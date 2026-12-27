@@ -2,7 +2,7 @@
   // Copyright © 2026 Lonshaus
   // SPDX-License-Identifier: GPL-3.0-only
 
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import {
     serializeDsv,
     indexDsv,
@@ -48,10 +48,20 @@
     onredo: () => void;
     oncursor: (row: number, col: number) => void;
     dark: boolean;
+    /** Whether the table may change the document; false in the free edition. */
+    editable: boolean;
   }
 
-  let { content, delimiter, onchange, onundo, onredo, oncursor, dark }: Props =
-    $props();
+  let {
+    content,
+    delimiter,
+    onchange,
+    onundo,
+    onredo,
+    oncursor,
+    dark,
+    editable,
+  }: Props = $props();
 
   const index = $derived(indexDsv(content, delimiter));
   const colCount = $derived(index.colCount);
@@ -302,13 +312,13 @@
   }
 
   function emit(change: DsvChange | null): void {
-    if (change !== null) {
+    if (editable && change !== null) {
       onchange([change]);
     }
   }
 
   function emitAll(changes: DsvChange[]): void {
-    if (changes.length > 0) {
+    if (editable && changes.length > 0) {
       onchange(changes);
     }
   }
@@ -367,6 +377,9 @@
     y: number,
     variant: 'row' | 'col' | 'cell',
   ): void {
+    if (!editable) {
+      return;
+    }
     // Opening the menu invalidates any selection (a mutation may follow).
     selection = null;
     const w = 200;
@@ -415,10 +428,12 @@
   }
   // Pull a menu with long labels back inside the window; reads its width once.
   function fitMenu(node: HTMLElement): void {
-    const { width, right } = node.getBoundingClientRect();
-    if (menu !== null && right > window.innerWidth) {
-      menu = { ...menu, x: Math.max(0, window.innerWidth - width) };
-    }
+    untrack(() => {
+      const { width, right } = node.getBoundingClientRect();
+      if (menu !== null && right > window.innerWidth) {
+        menu = { ...menu, x: Math.max(0, window.innerWidth - width) };
+      }
+    });
   }
 
   function runMenu(action: string): void {
@@ -476,6 +491,9 @@
     const keyAction = overlayKeyAction(e, platform.os);
     if (keyAction === 'undo' || keyAction === 'redo') {
       e.preventDefault();
+      if (!editable) {
+        return;
+      }
       const focused = document.activeElement;
       if (
         focused instanceof HTMLInputElement &&
@@ -499,7 +517,7 @@
     } else if ((e.metaKey || e.ctrlKey) && (e.key === 'c' || e.key === 'C')) {
       e.preventDefault();
       copySelection();
-    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+    } else if (editable && (e.key === 'Delete' || e.key === 'Backspace')) {
       e.preventDefault();
       clearSelection();
     }
@@ -544,7 +562,7 @@
   // Clear the selected row's/column's cell CONTENTS (never removes the line);
   // the selection stays valid since indices do not shift.
   export function clearSelection(): void {
-    if (selection === null) {
+    if (!editable || selection === null) {
       return;
     }
     if (selection.kind === 'row') {
@@ -641,8 +659,7 @@
 {/snippet}
 
 <div
-  class="table-view"
-  class:dark
+  class={['table-view', { dark }]}
   role="grid"
   tabindex="-1"
   bind:this={rootEl}
@@ -656,7 +673,7 @@
     </label>
   </div>
   <div class="grid-scroll" bind:this={scrollEl} onscroll={onGridScroll}>
-    <div class="grid-shell">
+    <div class={['grid-shell', { readonly: !editable }]}>
       <table class="grid" bind:this={gridEl}>
         <tbody>
           {#if !headerRow}
@@ -664,8 +681,7 @@
                  the promoted first data row becomes the top sticky row instead. -->
             <tr>
               <th
-                class="corner"
-                class:sel={selection?.kind === 'all'}
+                class={['corner', { sel: selection?.kind === 'all' }]}
                 role="button"
                 tabindex="-1"
                 aria-label={t('table.selectAll')}
@@ -674,10 +690,15 @@
               ></th>
               {#each colIndexes as c (c)}
                 <th
-                  class="col-head"
-                  class:sel={selection?.kind === 'all' ||
-                    (selection?.kind === 'col' && selection.index === c)}
-                  class:hov={hover?.c === c}
+                  class={[
+                    'col-head',
+                    {
+                      sel:
+                        selection?.kind === 'all' ||
+                        (selection?.kind === 'col' && selection.index === c),
+                      hov: hover?.c === c,
+                    },
+                  ]}
                   role="button"
                   tabindex="-1"
                   aria-label={t('table.selectCol')}
@@ -707,36 +728,40 @@
               <td colspan={colCount + 1}></td>
             </tr>
           {/if}
-          <tr class="append-row">
-            <td class="append-cell" colspan={colCount + 1}>
-              <button
-                class="ins wide"
-                tabindex="-1"
-                title={t('table.addRow.title')}
-                aria-label={t('table.addRow.aria')}
-                onclick={() => {
-                  selection = null;
-                  emit(insertRowChange(content, index, rowCount, delimiter));
-                }}
-              >
-                {@render plusIcon()}
-              </button>
-            </td>
-          </tr>
+          {#if editable}
+            <tr class="append-row">
+              <td class="append-cell" colspan={colCount + 1}>
+                <button
+                  class="ins wide"
+                  tabindex="-1"
+                  title={t('table.addRow.title')}
+                  aria-label={t('table.addRow.aria')}
+                  onclick={() => {
+                    selection = null;
+                    emit(insertRowChange(content, index, rowCount, delimiter));
+                  }}
+                >
+                  {@render plusIcon()}
+                </button>
+              </td>
+            </tr>
+          {/if}
         </tbody>
       </table>
-      <button
-        class="ins col-strip"
-        tabindex="-1"
-        title={t('table.addCol.title')}
-        aria-label={t('table.addCol.aria')}
-        onclick={() => {
-          selection = null;
-          emitAll(insertColChange(content, index, colCount, delimiter));
-        }}
-      >
-        {@render plusIcon()}
-      </button>
+      {#if editable}
+        <button
+          class="ins col-strip"
+          tabindex="-1"
+          title={t('table.addCol.title')}
+          aria-label={t('table.addCol.aria')}
+          onclick={() => {
+            selection = null;
+            emitAll(insertColChange(content, index, colCount, delimiter));
+          }}
+        >
+          {@render plusIcon()}
+        </button>
+      {/if}
     </div>
   </div>
 </div>
@@ -747,8 +772,7 @@
       <!-- The header row's left gutter cell doubles as the select-all corner;
            a header row has no per-row selection entry. -->
       <th
-        class="corner"
-        class:sel={selection?.kind === 'all'}
+        class={['corner', { sel: selection?.kind === 'all' }]}
         role="button"
         tabindex="-1"
         aria-label={t('table.selectAll')}
@@ -757,10 +781,15 @@
       ></th>
     {:else}
       <td
-        class="row-head"
-        class:sel={selection?.kind === 'all' ||
-          (selection?.kind === 'row' && selection.index === r)}
-        class:hov={hover?.r === r}
+        class={[
+          'row-head',
+          {
+            sel:
+              selection?.kind === 'all' ||
+              (selection?.kind === 'row' && selection.index === r),
+            hov: hover?.r === r,
+          },
+        ]}
         role="button"
         tabindex="-1"
         aria-label={t('table.selectRow')}
@@ -774,9 +803,11 @@
     {/if}
     {#each colIndexes as c (c)}
       <td
-        class:header-cell={isHeaderCell(r)}
-        class:sel-cell={cellSelected(r, c)}
-        class:hov-cell={cellHovered(r, c)}
+        class={{
+          'header-cell': isHeaderCell(r),
+          'sel-cell': cellSelected(r, c),
+          'hov-cell': cellHovered(r, c),
+        }}
         onmouseenter={() => {
           if (!isHeaderCell(r)) {
             hover = { r, c };
@@ -789,6 +820,7 @@
           data-r={r}
           data-c={c}
           value={row[c] ?? ''}
+          readonly={!editable}
           spellcheck="false"
           onfocus={() => onCellFocus(r, c)}
           onmousedown={(e) => {
@@ -797,6 +829,9 @@
             }
           }}
           oninput={(e) => {
+            if (!editable) {
+              return;
+            }
             pendingEdit = {
               r,
               c,
@@ -814,7 +849,7 @@
   </tr>
 {/snippet}
 
-{#if menu !== null}
+{#if editable && menu !== null}
   <div
     class="menu-backdrop"
     role="presentation"
@@ -829,7 +864,7 @@
     role="menu"
     tabindex="-1"
     style="left: {menu.x}px; top: {menu.y}px;"
-    use:fitMenu
+    {@attach fitMenu}
   >
     {#if menu.variant !== 'col'}
       <button
@@ -838,7 +873,7 @@
         onclick={() => runMenu('row-above')}
       >
         {@render menuIcon('ins', 'none')}
-        <span class="marquee" use:marquee={t('table.menu.rowAbove')}>
+        <span class="marquee" {@attach marquee(() => t('table.menu.rowAbove'))}>
           <span>{t('table.menu.rowAbove')}</span>
         </span>
       </button>
@@ -848,7 +883,7 @@
         onclick={() => runMenu('row-below')}
       >
         {@render menuIcon('ins', 'scaleY(-1)')}
-        <span class="marquee" use:marquee={t('table.menu.rowBelow')}>
+        <span class="marquee" {@attach marquee(() => t('table.menu.rowBelow'))}>
           <span>{t('table.menu.rowBelow')}</span>
         </span>
       </button>
@@ -858,7 +893,10 @@
         onclick={() => runMenu('row-delete')}
       >
         {@render menuIcon('del', 'none')}
-        <span class="marquee" use:marquee={t('table.menu.rowDelete')}>
+        <span
+          class="marquee"
+          {@attach marquee(() => t('table.menu.rowDelete'))}
+        >
           <span>{t('table.menu.rowDelete')}</span>
         </span>
       </button>
@@ -873,7 +911,7 @@
         onclick={() => runMenu('col-left')}
       >
         {@render menuIcon('ins', 'rotate(-90deg)')}
-        <span class="marquee" use:marquee={t('table.menu.colLeft')}>
+        <span class="marquee" {@attach marquee(() => t('table.menu.colLeft'))}>
           <span>{t('table.menu.colLeft')}</span>
         </span>
       </button>
@@ -883,7 +921,7 @@
         onclick={() => runMenu('col-right')}
       >
         {@render menuIcon('ins', 'rotate(90deg)')}
-        <span class="marquee" use:marquee={t('table.menu.colRight')}>
+        <span class="marquee" {@attach marquee(() => t('table.menu.colRight'))}>
           <span>{t('table.menu.colRight')}</span>
         </span>
       </button>
@@ -893,7 +931,10 @@
         onclick={() => runMenu('col-delete')}
       >
         {@render menuIcon('del', 'rotate(90deg)')}
-        <span class="marquee" use:marquee={t('table.menu.colDelete')}>
+        <span
+          class="marquee"
+          {@attach marquee(() => t('table.menu.colDelete'))}
+        >
           <span>{t('table.menu.colDelete')}</span>
         </span>
       </button>
@@ -906,7 +947,7 @@
         onclick={() => runMenu('row-below')}
       >
         {@render menuIcon('ins', 'scaleY(-1)')}
-        <span class="marquee" use:marquee={t('table.menu.rowBelow')}>
+        <span class="marquee" {@attach marquee(() => t('table.menu.rowBelow'))}>
           <span>{t('table.menu.rowBelow')}</span>
         </span>
       </button>
@@ -919,7 +960,7 @@
         onclick={() => runMenu('col-right')}
       >
         {@render menuIcon('ins', 'rotate(90deg)')}
-        <span class="marquee" use:marquee={t('table.menu.colRight')}>
+        <span class="marquee" {@attach marquee(() => t('table.menu.colRight'))}>
           <span>{t('table.menu.colRight')}</span>
         </span>
       </button>
@@ -1016,6 +1057,9 @@
     display: inline-block;
     /* Reserve the lane for the vertical append strip on the right. */
     padding-right: 21px;
+  }
+  .grid-shell.readonly {
+    padding-right: 0;
   }
   .ins.col-strip {
     position: absolute;

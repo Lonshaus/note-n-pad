@@ -23,6 +23,16 @@ describe('editionUi', () => {
     expect(editionUi(false).rangeEdit).toBe(true);
   });
 
+  it('hides CSV/TSV table editing in lite and shows it in full', () => {
+    expect(editionUi(true).tableEdit).toBe(false);
+    expect(editionUi(false).tableEdit).toBe(true);
+  });
+
+  it('hides the Markdown preview setting in lite and shows it in full', () => {
+    expect(editionUi(true).markdownPreview).toBe(false);
+    expect(editionUi(false).markdownPreview).toBe(true);
+  });
+
   it('hides "Show hidden files" in lite and shows it in full', () => {
     expect(editionUi(true).showHiddenFiles).toBe(false);
     expect(editionUi(false).showHiddenFiles).toBe(true);
