@@ -31,6 +31,7 @@ export function featureRows(os: string): FeatureRow[] {
     { label: 'edition.row.languageFiles', lite: false },
     { label: 'edition.row.workspace', lite: false },
     { label: 'edition.row.stickyPinApp', lite: false },
+    { label: 'edition.row.stickyFormat', lite: false },
     {
       label: 'edition.row.stickies',
       lite: true,

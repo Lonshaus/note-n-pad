@@ -162,7 +162,7 @@ fn build_stickies(
   let stickies = new_collection()?;
   let mut any = false;
   for note in notes.iter().filter(|n| n.kind == "sticky") {
-    let label = sticky_label(&note.content, blank);
+    let label = sticky_label(&note.content, blank, crate::edition::is_lite());
     let link = make_link(exe, &format!("--note {}", note.id), &label)?;
     unsafe { stickies.AddObject(&link)? };
     any = true;

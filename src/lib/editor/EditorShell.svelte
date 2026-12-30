@@ -5,6 +5,7 @@
   import type { Extension } from '@codemirror/state';
   import type { EditorView } from '@codemirror/view';
   import Editor from './Editor.svelte';
+  import type { StickyFormat } from '../sticky/format';
   import { loadLanguage, MAX_HIGHLIGHT_CHARS } from './language';
 
   interface Props {
@@ -14,6 +15,9 @@
     minimal?: boolean;
     onchange: (v: string) => void;
     onview?: (view: EditorView | null) => void;
+    /** A sticky note's format; read once, with `value`. */
+    format?: StickyFormat | null;
+    onformat?: (format: StickyFormat | null) => void;
   }
 
   let {
@@ -23,6 +27,8 @@
     minimal = false,
     onchange,
     onview,
+    format = null,
+    onformat,
   }: Props = $props();
 
   // Highlighting is forced off for oversized content regardless of stored language.
@@ -51,4 +57,13 @@
   });
 </script>
 
-<Editor {value} lang={loadedExt} {dark} {minimal} {onchange} {onview} />
+<Editor
+  {value}
+  lang={loadedExt}
+  {dark}
+  {minimal}
+  {onchange}
+  {onview}
+  {format}
+  {onformat}
+/>

@@ -35,6 +35,7 @@ describe('featureRows', () => {
       'edition.row.languageFiles',
       'edition.row.workspace',
       'edition.row.stickyPinApp',
+      'edition.row.stickyFormat',
     ]);
   });
 

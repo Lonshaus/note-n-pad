@@ -68,6 +68,11 @@ pub struct AppSettings {
   pub default_sticky_paper: String,
   #[serde(default = "default_editor_font_size")]
   pub editor_font_size: f64,
+  /// The font a new sticky starts with; empty is the system font.
+  #[serde(default)]
+  pub sticky_font_family: String,
+  #[serde(default = "default_sticky_font_size")]
+  pub sticky_font_size: f64,
   #[serde(default = "default_editor_word_wrap")]
   pub editor_word_wrap: bool,
   #[serde(default = "default_editor_line_numbers")]
@@ -202,6 +207,10 @@ fn default_editor_font_size() -> f64 {
   13.0
 }
 
+pub(crate) fn default_sticky_font_size() -> f64 {
+  13.0
+}
+
 fn default_editor_word_wrap() -> bool {
   true
 }
@@ -285,6 +294,8 @@ impl Default for AppSettings {
       default_sticky_height: default_sticky_height(),
       default_sticky_paper: default_sticky_paper(),
       editor_font_size: default_editor_font_size(),
+      sticky_font_family: String::new(),
+      sticky_font_size: default_sticky_font_size(),
       editor_word_wrap: default_editor_word_wrap(),
       editor_line_numbers: default_editor_line_numbers(),
       worker_highlight: default_worker_highlight(),
@@ -526,6 +537,10 @@ fn repair(settings: &mut AppSettings) -> Vec<String> {
     settings.editor_font_size = default_editor_font_size();
     repaired.push("editor_font_size".to_string());
   }
+  if !(9.0..=32.0).contains(&settings.sticky_font_size) {
+    settings.sticky_font_size = default_sticky_font_size();
+    repaired.push("sticky_font_size".to_string());
+  }
   if !matches!(settings.default_line_ending.as_str(), "LF" | "CRLF") {
     settings.default_line_ending = default_line_ending();
     repaired.push("default_line_ending".to_string());
@@ -588,6 +603,9 @@ fn validate(settings: &AppSettings) -> Result<(), String> {
   }
   if !(9.0..=32.0).contains(&settings.editor_font_size) {
     return Err("editor font size out of range".to_string());
+  }
+  if !(9.0..=32.0).contains(&settings.sticky_font_size) {
+    return Err("sticky font size out of range".to_string());
   }
   match settings.default_line_ending.as_str() {
     "LF" | "CRLF" => {}
@@ -757,6 +775,13 @@ fn tolerant_settings(
       obj,
       "editor_font_size",
       default_editor_font_size,
+      &mut dropped,
+    ),
+    sticky_font_family: field_or_default(obj, "sticky_font_family", String::new, &mut dropped),
+    sticky_font_size: field_or_default(
+      obj,
+      "sticky_font_size",
+      default_sticky_font_size,
       &mut dropped,
     ),
     editor_word_wrap: field_or_default(
@@ -1463,6 +1488,8 @@ mod tests {
       default_sticky_height: 353.0,
       default_sticky_paper: "pink".into(),
       editor_font_size: 16.0,
+      sticky_font_family: "Zapfino".into(),
+      sticky_font_size: 24.0,
       editor_word_wrap: false,
       editor_line_numbers: false,
       worker_highlight: true,
@@ -2076,6 +2103,57 @@ mod tests {
       ..AppSettings::default()
     };
     assert!(save_to(&path, &too_big).is_err());
+  }
+
+  #[test]
+  fn the_sticky_font_defaults_for_an_older_file_and_is_patched() {
+    let settings = load_json("{}");
+    assert_eq!(
+      (
+        settings.sticky_font_family.as_str(),
+        settings.sticky_font_size
+      ),
+      ("", 13.0)
+    );
+    let patch = serde_json::json!({ "sticky_font_family": "Menlo", "sticky_font_size": 18.0 });
+    let merged = merge_settings(&AppSettings::default(), &patch).unwrap();
+    assert_eq!(
+      (merged.sticky_font_family.as_str(), merged.sticky_font_size),
+      ("Menlo", 18.0)
+    );
+  }
+
+  #[test]
+  fn a_bad_sticky_font_is_repaired_and_refused_on_save() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    for stored in ["8", "33", "\"big\""] {
+      std::fs::write(&path, format!(r#"{{"sticky_font_size": {stored}}}"#)).unwrap();
+      let (settings, repaired) = load_from_with_report(&path).unwrap();
+      assert_eq!(settings.sticky_font_size, 13.0, "{stored}");
+      assert!(
+        repaired.contains(&"sticky_font_size".to_string()),
+        "{stored}"
+      );
+    }
+    std::fs::write(&path, r#"{"sticky_font_family": 3}"#).unwrap();
+    let (settings, repaired) = load_from_with_report(&path).unwrap();
+    assert_eq!(settings.sticky_font_family, "");
+    assert!(repaired.contains(&"sticky_font_family".to_string()));
+    for size in [8.0, 33.0] {
+      let bad = AppSettings {
+        sticky_font_size: size,
+        ..AppSettings::default()
+      };
+      assert!(save_to(&path, &bad).is_err());
+    }
+    for size in [9.0, 32.0] {
+      let good = AppSettings {
+        sticky_font_size: size,
+        ..AppSettings::default()
+      };
+      assert!(save_to(&path, &good).is_ok());
+    }
   }
 
   #[test]
