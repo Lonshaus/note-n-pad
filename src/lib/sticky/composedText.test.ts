@@ -2783,15 +2783,19 @@ describe('random compositions', () => {
     expect(now()).toBe(JSON.stringify(model));
   }
 
-  it('keep text, format and ranges, in both orders, with undo and redo', async () => {
-    for (let seed = 0; seed < 400; seed += 1) {
-      try {
-        await one(seed);
-      } catch (error) {
-        throw new Error(`seed ${seed}: ${String(error)}`, { cause: error });
+  // Spread over several cases to keep each well under the time limit of one.
+  for (let first = 0; first < 400; first += 50) {
+    const last = first + 49;
+    it(`keep text, format and ranges, in both orders, with undo and redo, seeds ${first} to ${last}`, async () => {
+      for (let seed = first; seed <= last; seed += 1) {
+        try {
+          await one(seed);
+        } catch (error) {
+          throw new Error(`seed ${seed}: ${String(error)}`, { cause: error });
+        }
       }
-    }
-  });
+    });
+  }
 });
 
 describe('the wait after an end from outside', () => {
