@@ -1,0 +1,2291 @@
+[
+  {
+    "name": "two carets typing, then more typing and a pause",
+    "input": "hello world\nsecond line\nthird line here\nfourth",
+    "start": {
+      "ranges": [
+        {
+          "anchor": 5,
+          "head": 5
+        },
+        {
+          "anchor": 14,
+          "head": 14
+        }
+      ],
+      "main": 1
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": "x"
+          },
+          {
+            "from": 14,
+            "to": 14,
+            "insert": "x"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 14,
+              "head": 14
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["hellox world", "sexcond line", "third line here", "fourth"]
+      },
+      {
+        "kind": "edit",
+        "t": 1100,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 6,
+            "to": 6,
+            "insert": "y"
+          },
+          {
+            "from": 16,
+            "to": 16,
+            "insert": "y"
+          }
+        ],
+        "newGroup": false,
+        "joined": true,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 7,
+              "head": 7
+            },
+            {
+              "anchor": 18,
+              "head": 18
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["helloxy world", "sexycond line", "third line here", "fourth"]
+      },
+      {
+        "kind": "edit",
+        "t": 5000,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 7,
+            "to": 7,
+            "insert": "z"
+          },
+          {
+            "from": 18,
+            "to": 18,
+            "insert": "z"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 7,
+              "head": 7
+            },
+            {
+              "anchor": 18,
+              "head": 18
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 8,
+              "head": 8
+            },
+            {
+              "anchor": 20,
+              "head": 20
+            }
+          ],
+          "main": 1
+        },
+        "lines": [
+          "helloxyz world",
+          "sexyzcond line",
+          "third line here",
+          "fourth"
+        ]
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 7,
+            "to": 8,
+            "insert": ""
+          },
+          {
+            "from": 19,
+            "to": 20,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 8,
+              "head": 8
+            },
+            {
+              "anchor": 20,
+              "head": 20
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 7,
+              "head": 7
+            },
+            {
+              "anchor": 18,
+              "head": 18
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["helloxy world", "sexycond line", "third line here", "fourth"]
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 7,
+            "to": 7,
+            "insert": "z"
+          },
+          {
+            "from": 18,
+            "to": 18,
+            "insert": "z"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 7,
+              "head": 7
+            },
+            {
+              "anchor": 18,
+              "head": 18
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 8,
+              "head": 8
+            },
+            {
+              "anchor": 20,
+              "head": 20
+            }
+          ],
+          "main": 1
+        },
+        "lines": [
+          "helloxyz world",
+          "sexyzcond line",
+          "third line here",
+          "fourth"
+        ]
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 7,
+            "to": 8,
+            "insert": ""
+          },
+          {
+            "from": 19,
+            "to": 20,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 8,
+              "head": 8
+            },
+            {
+              "anchor": 20,
+              "head": 20
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 7,
+              "head": 7
+            },
+            {
+              "anchor": 18,
+              "head": 18
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["helloxy world", "sexycond line", "third line here", "fourth"]
+      }
+    ]
+  },
+  {
+    "name": "three carets typing",
+    "input": "hello world\nsecond line\nthird line here\nfourth",
+    "start": {
+      "ranges": [
+        {
+          "anchor": 0,
+          "head": 0
+        },
+        {
+          "anchor": 12,
+          "head": 12
+        },
+        {
+          "anchor": 30,
+          "head": 30
+        }
+      ],
+      "main": 0
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 0,
+            "to": 0,
+            "insert": "ab"
+          },
+          {
+            "from": 12,
+            "to": 12,
+            "insert": "ab"
+          },
+          {
+            "from": 30,
+            "to": 30,
+            "insert": "ab"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 0
+            },
+            {
+              "anchor": 12,
+              "head": 12
+            },
+            {
+              "anchor": 30,
+              "head": 30
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 2,
+              "head": 2
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            },
+            {
+              "anchor": 36,
+              "head": 36
+            }
+          ],
+          "main": 0
+        },
+        "lines": [
+          "abhello world",
+          "absecond line",
+          "third abline here",
+          "fourth"
+        ]
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 2,
+            "insert": ""
+          },
+          {
+            "from": 14,
+            "to": 16,
+            "insert": ""
+          },
+          {
+            "from": 34,
+            "to": 36,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 2,
+              "head": 2
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            },
+            {
+              "anchor": 36,
+              "head": 36
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 0
+            },
+            {
+              "anchor": 12,
+              "head": 12
+            },
+            {
+              "anchor": 30,
+              "head": 30
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 0,
+            "insert": "ab"
+          },
+          {
+            "from": 12,
+            "to": 12,
+            "insert": "ab"
+          },
+          {
+            "from": 30,
+            "to": 30,
+            "insert": "ab"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 0
+            },
+            {
+              "anchor": 12,
+              "head": 12
+            },
+            {
+              "anchor": 30,
+              "head": 30
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 2,
+              "head": 2
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            },
+            {
+              "anchor": 36,
+              "head": 36
+            }
+          ],
+          "main": 0
+        },
+        "lines": [
+          "abhello world",
+          "absecond line",
+          "third abline here",
+          "fourth"
+        ]
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 2,
+            "insert": ""
+          },
+          {
+            "from": 14,
+            "to": 16,
+            "insert": ""
+          },
+          {
+            "from": 34,
+            "to": 36,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 2,
+              "head": 2
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            },
+            {
+              "anchor": 36,
+              "head": 36
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 0
+            },
+            {
+              "anchor": 12,
+              "head": 12
+            },
+            {
+              "anchor": 30,
+              "head": 30
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      }
+    ]
+  },
+  {
+    "name": "a selection over several ranges deleted",
+    "input": "hello world\nsecond line\nthird line here\nfourth",
+    "start": {
+      "ranges": [
+        {
+          "anchor": 3,
+          "head": 5
+        },
+        {
+          "anchor": 10,
+          "head": 8
+        },
+        {
+          "anchor": 14,
+          "head": 17
+        }
+      ],
+      "main": 1
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "delete.selection",
+        "changes": [
+          {
+            "from": 3,
+            "to": 5,
+            "insert": ""
+          },
+          {
+            "from": 8,
+            "to": 10,
+            "insert": ""
+          },
+          {
+            "from": 14,
+            "to": 17,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 3,
+              "head": 5
+            },
+            {
+              "anchor": 10,
+              "head": 8
+            },
+            {
+              "anchor": 14,
+              "head": 17
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 3,
+              "head": 3
+            },
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 10,
+              "head": 10
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["hel wod", "sed line", "third line here", "fourth"]
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 3,
+            "to": 3,
+            "insert": "lo"
+          },
+          {
+            "from": 6,
+            "to": 6,
+            "insert": "rl"
+          },
+          {
+            "from": 10,
+            "to": 10,
+            "insert": "con"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 3,
+              "head": 3
+            },
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 10,
+              "head": 10
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 3,
+              "head": 5
+            },
+            {
+              "anchor": 10,
+              "head": 8
+            },
+            {
+              "anchor": 14,
+              "head": 17
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 3,
+            "to": 5,
+            "insert": ""
+          },
+          {
+            "from": 8,
+            "to": 10,
+            "insert": ""
+          },
+          {
+            "from": 14,
+            "to": 17,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 3,
+              "head": 5
+            },
+            {
+              "anchor": 10,
+              "head": 8
+            },
+            {
+              "anchor": 14,
+              "head": 17
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 3,
+              "head": 3
+            },
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 10,
+              "head": 10
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["hel wod", "sed line", "third line here", "fourth"]
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 3,
+            "to": 3,
+            "insert": "lo"
+          },
+          {
+            "from": 6,
+            "to": 6,
+            "insert": "rl"
+          },
+          {
+            "from": 10,
+            "to": 10,
+            "insert": "con"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 3,
+              "head": 3
+            },
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 10,
+              "head": 10
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 10,
+              "head": 10
+            },
+            {
+              "anchor": 17,
+              "head": 17
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      }
+    ]
+  },
+  {
+    "name": "several ranges typed over",
+    "input": "hello world\nsecond line\nthird line here\nfourth",
+    "start": {
+      "ranges": [
+        {
+          "anchor": 0,
+          "head": 5
+        },
+        {
+          "anchor": 6,
+          "head": 11
+        }
+      ],
+      "main": 0
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 0,
+            "to": 5,
+            "insert": "bye"
+          },
+          {
+            "from": 6,
+            "to": 11,
+            "insert": "all"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 5
+            },
+            {
+              "anchor": 6,
+              "head": 11
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 3,
+              "head": 3
+            },
+            {
+              "anchor": 7,
+              "head": 7
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["bye all", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 3,
+            "insert": "hello"
+          },
+          {
+            "from": 4,
+            "to": 7,
+            "insert": "world"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 3,
+              "head": 3
+            },
+            {
+              "anchor": 7,
+              "head": 7
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 5
+            },
+            {
+              "anchor": 6,
+              "head": 11
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 5,
+            "insert": "bye"
+          },
+          {
+            "from": 6,
+            "to": 11,
+            "insert": "all"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 5
+            },
+            {
+              "anchor": 6,
+              "head": 11
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 3
+            },
+            {
+              "anchor": 4,
+              "head": 7
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["bye all", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 0,
+            "to": 3,
+            "insert": "hello"
+          },
+          {
+            "from": 4,
+            "to": 7,
+            "insert": "world"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 3
+            },
+            {
+              "anchor": 4,
+              "head": 7
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 5
+            },
+            {
+              "anchor": 6,
+              "head": 11
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      }
+    ]
+  },
+  {
+    "name": "a selection change of several ranges after a step, then typing",
+    "input": "hello world\nsecond line\nthird line here\nfourth",
+    "start": {
+      "ranges": [
+        {
+          "anchor": 5,
+          "head": 5
+        },
+        {
+          "anchor": 14,
+          "head": 14
+        }
+      ],
+      "main": 1
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": "a"
+          },
+          {
+            "from": 14,
+            "to": 14,
+            "insert": "a"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 14,
+              "head": 14
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["helloa world", "seacond line", "third line here", "fourth"]
+      },
+      {
+        "kind": "select",
+        "t": 1200,
+        "userEvent": "select",
+        "changes": [],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 3
+            },
+            {
+              "anchor": 20,
+              "head": 22
+            },
+            {
+              "anchor": 30,
+              "head": 30
+            }
+          ],
+          "main": 2
+        },
+        "lines": ["helloa world", "seacond line", "third line here", "fourth"]
+      },
+      {
+        "kind": "edit",
+        "t": 1300,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 3,
+            "to": 3,
+            "insert": "b"
+          },
+          {
+            "from": 22,
+            "to": 22,
+            "insert": "b"
+          },
+          {
+            "from": 30,
+            "to": 30,
+            "insert": "b"
+          }
+        ],
+        "newGroup": false,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 3
+            },
+            {
+              "anchor": 20,
+              "head": 22
+            },
+            {
+              "anchor": 30,
+              "head": 30
+            }
+          ],
+          "main": 2
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 4,
+              "head": 4
+            },
+            {
+              "anchor": 24,
+              "head": 24
+            },
+            {
+              "anchor": 33,
+              "head": 33
+            }
+          ],
+          "main": 2
+        },
+        "lines": [
+          "helbloa world",
+          "seacond lbine",
+          "thirbd line here",
+          "fourth"
+        ]
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 3,
+            "to": 4,
+            "insert": ""
+          },
+          {
+            "from": 23,
+            "to": 24,
+            "insert": ""
+          },
+          {
+            "from": 32,
+            "to": 33,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 4,
+              "head": 4
+            },
+            {
+              "anchor": 24,
+              "head": 24
+            },
+            {
+              "anchor": 33,
+              "head": 33
+            }
+          ],
+          "main": 2
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 3
+            },
+            {
+              "anchor": 20,
+              "head": 22
+            },
+            {
+              "anchor": 30,
+              "head": 30
+            }
+          ],
+          "main": 2
+        },
+        "lines": ["helloa world", "seacond line", "third line here", "fourth"]
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 3,
+            "to": 3,
+            "insert": "b"
+          },
+          {
+            "from": 22,
+            "to": 22,
+            "insert": "b"
+          },
+          {
+            "from": 30,
+            "to": 30,
+            "insert": "b"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 3
+            },
+            {
+              "anchor": 20,
+              "head": 22
+            },
+            {
+              "anchor": 30,
+              "head": 30
+            }
+          ],
+          "main": 2
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 3
+            },
+            {
+              "anchor": 21,
+              "head": 23
+            },
+            {
+              "anchor": 33,
+              "head": 33
+            }
+          ],
+          "main": 2
+        },
+        "lines": [
+          "helbloa world",
+          "seacond lbine",
+          "thirbd line here",
+          "fourth"
+        ]
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 3,
+            "to": 4,
+            "insert": ""
+          },
+          {
+            "from": 23,
+            "to": 24,
+            "insert": ""
+          },
+          {
+            "from": 32,
+            "to": 33,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 3
+            },
+            {
+              "anchor": 21,
+              "head": 23
+            },
+            {
+              "anchor": 33,
+              "head": 33
+            }
+          ],
+          "main": 2
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 0,
+              "head": 3
+            },
+            {
+              "anchor": 20,
+              "head": 22
+            },
+            {
+              "anchor": 30,
+              "head": 30
+            }
+          ],
+          "main": 2
+        },
+        "lines": ["helloa world", "seacond line", "third line here", "fourth"]
+      }
+    ]
+  },
+  {
+    "name": "ranges that merge on the redo mapping",
+    "input": "hello world\nsecond line\nthird line here\nfourth",
+    "start": {
+      "ranges": [
+        {
+          "anchor": 5,
+          "head": 5
+        },
+        {
+          "anchor": 6,
+          "head": 6
+        }
+      ],
+      "main": 1
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "delete.backward",
+        "changes": [
+          {
+            "from": 5,
+            "to": 6,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 6,
+              "head": 6
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["helloworld", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": " "
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 6,
+              "head": 6
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 6,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 6,
+              "head": 6
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["helloworld", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": " "
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 6,
+              "head": 6
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      }
+    ]
+  },
+  {
+    "name": "a merge on the redo mapping keeps the main range",
+    "input": "hello world\nsecond line\nthird line here\nfourth",
+    "start": {
+      "ranges": [
+        {
+          "anchor": 4,
+          "head": 4
+        },
+        {
+          "anchor": 5,
+          "head": 5
+        },
+        {
+          "anchor": 9,
+          "head": 9
+        }
+      ],
+      "main": 2
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "delete.backward",
+        "changes": [
+          {
+            "from": 4,
+            "to": 5,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 4,
+              "head": 4
+            },
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 9,
+              "head": 9
+            }
+          ],
+          "main": 2
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 4,
+              "head": 4
+            },
+            {
+              "anchor": 8,
+              "head": 8
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["hell world", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 4,
+            "to": 4,
+            "insert": "o"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 4,
+              "head": 4
+            },
+            {
+              "anchor": 8,
+              "head": 8
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 4,
+              "head": 4
+            },
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 9,
+              "head": 9
+            }
+          ],
+          "main": 2
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 4,
+            "to": 5,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 4,
+              "head": 4
+            },
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 9,
+              "head": 9
+            }
+          ],
+          "main": 2
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 4,
+              "head": 4
+            },
+            {
+              "anchor": 8,
+              "head": 8
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["hell world", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 4,
+            "to": 4,
+            "insert": "o"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 4,
+              "head": 4
+            },
+            {
+              "anchor": 8,
+              "head": 8
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 9,
+              "head": 9
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      }
+    ]
+  },
+  {
+    "name": "ranges that touch after the mapping stay apart",
+    "input": "hello world\nsecond line\nthird line here\nfourth",
+    "start": {
+      "ranges": [
+        {
+          "anchor": 2,
+          "head": 5
+        },
+        {
+          "anchor": 6,
+          "head": 9
+        },
+        {
+          "anchor": 14,
+          "head": 14
+        }
+      ],
+      "main": 0
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "delete.backward",
+        "changes": [
+          {
+            "from": 5,
+            "to": 6,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 2,
+              "head": 5
+            },
+            {
+              "anchor": 6,
+              "head": 9
+            },
+            {
+              "anchor": 14,
+              "head": 14
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["helloworld", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": " "
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 2,
+              "head": 5
+            },
+            {
+              "anchor": 6,
+              "head": 9
+            },
+            {
+              "anchor": 14,
+              "head": 14
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 6,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 2,
+              "head": 5
+            },
+            {
+              "anchor": 6,
+              "head": 9
+            },
+            {
+              "anchor": 14,
+              "head": 14
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 2,
+              "head": 5
+            },
+            {
+              "anchor": 5,
+              "head": 8
+            },
+            {
+              "anchor": 13,
+              "head": 13
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["helloworld", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": " "
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 2,
+              "head": 5
+            },
+            {
+              "anchor": 5,
+              "head": 8
+            },
+            {
+              "anchor": 13,
+              "head": 13
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 2,
+              "head": 5
+            },
+            {
+              "anchor": 6,
+              "head": 9
+            },
+            {
+              "anchor": 14,
+              "head": 14
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      }
+    ]
+  },
+  {
+    "name": "after an undo, a selection move of several ranges, then redo",
+    "input": "hello world\nsecond line\nthird line here\nfourth",
+    "start": {
+      "ranges": [
+        {
+          "anchor": 5,
+          "head": 5
+        },
+        {
+          "anchor": 14,
+          "head": 14
+        }
+      ],
+      "main": 0
+    },
+    "rows": [
+      {
+        "kind": "edit",
+        "t": 1000,
+        "userEvent": "input.type",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": "x"
+          },
+          {
+            "from": 14,
+            "to": 14,
+            "insert": "x"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 14,
+              "head": 14
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["hellox world", "sexcond line", "third line here", "fourth"]
+      },
+      {
+        "kind": "undo",
+        "t": 2000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 6,
+            "insert": ""
+          },
+          {
+            "from": 15,
+            "to": 16,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 14,
+              "head": 14
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "select",
+        "t": 2500,
+        "userEvent": "select",
+        "changes": [],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 14,
+              "head": 14
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 1,
+              "head": 1
+            },
+            {
+              "anchor": 20,
+              "head": 20
+            },
+            {
+              "anchor": 25,
+              "head": 25
+            }
+          ],
+          "main": 1
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "redo",
+        "t": 3000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": "x"
+          },
+          {
+            "from": 14,
+            "to": 14,
+            "insert": "x"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 1,
+              "head": 1
+            },
+            {
+              "anchor": 20,
+              "head": 20
+            },
+            {
+              "anchor": 25,
+              "head": 25
+            }
+          ],
+          "main": 1
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["hellox world", "sexcond line", "third line here", "fourth"]
+      },
+      {
+        "kind": "undo",
+        "t": 9000,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 6,
+            "insert": ""
+          },
+          {
+            "from": 15,
+            "to": 16,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 14,
+              "head": 14
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      },
+      {
+        "kind": "redo",
+        "t": 9100,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 5,
+            "insert": "x"
+          },
+          {
+            "from": 14,
+            "to": 14,
+            "insert": "x"
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 14,
+              "head": 14
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["hellox world", "sexcond line", "third line here", "fourth"]
+      },
+      {
+        "kind": "undo",
+        "t": 9200,
+        "userEvent": "",
+        "changes": [
+          {
+            "from": 5,
+            "to": 6,
+            "insert": ""
+          },
+          {
+            "from": 15,
+            "to": 16,
+            "insert": ""
+          }
+        ],
+        "newGroup": true,
+        "joined": false,
+        "selBefore": {
+          "ranges": [
+            {
+              "anchor": 6,
+              "head": 6
+            },
+            {
+              "anchor": 16,
+              "head": 16
+            }
+          ],
+          "main": 0
+        },
+        "selAfter": {
+          "ranges": [
+            {
+              "anchor": 5,
+              "head": 5
+            },
+            {
+              "anchor": 14,
+              "head": 14
+            }
+          ],
+          "main": 0
+        },
+        "lines": ["hello world", "second line", "third line here", "fourth"]
+      }
+    ]
+  }
+]
