@@ -61,6 +61,7 @@ describe("the sticky's editor", () => {
       'dragTracking,',
       'keepUpright,',
       'viewWatch,',
+      'composedText,',
       'fullCompartment.of(fullExtension(isLite())),',
     ]) {
       expect(sticky).toContain(part);
@@ -77,6 +78,64 @@ describe("the sticky's editor", () => {
   it('draws formats and lists in the full version', () => {
     expect(body('function fullExtension(lite: boolean): Extension {')).toMatch(
       /return lite\s*\? \[\]\s*: \[\s*fullFeatures\.of\(true\),\s*formatDrawing,\s*listExtension,\s*redrawAfterComposition,\s*\];/,
+    );
+  });
+
+  it('takes a composition ahead of every other extension', () => {
+    expect(source('lib', 'sticky', 'composedText.ts')).toMatch(
+      /export const composedText: Extension = Prec\.highest\(\[\s*plugin,\s*EditorView\.inputHandler\.of\(\s*\(view\) => view\.plugin\(plugin\)\?\.take\(true\) \?\? false,?\s*\),\s*EditorView\.domEventObservers\(composedObservers\),\s*\]\);/,
+    );
+  });
+
+  it('writes the composed text before a paste from the menu', () => {
+    expect(editor).toMatch(
+      /registerPasteTarget\(v, \(text\) => \{\s*settleComposed\(v\);\s*paste\.pasteText\(STICKY_KEY, v\.state, text\);/,
+    );
+  });
+
+  it('ends a composition before the phrases set the state anew', () => {
+    expect(editor).toMatch(
+      /if \(view !== undefined && sig !== appliedPhrases\) \{\s*void applyPhrases\(view, ext, sig\);/,
+    );
+    const apply = body('async function applyPhrases(');
+    // A composition is ended first, and a waiting one is left to a microtask.
+    expect(apply).toMatch(
+      /const composing = shown\.compositionStarted;\s*const waits = !composing && composedWaits\(shown\);\s*if \(composing\) \{\s*if \(shown\.root\.activeElement === shown\.contentDOM\) \{\s*phraseFocus = true;\s*\}\s*await settleViewComposition\(shown\);\s*\} else if \(waits\) \{\s*await Promise\.resolve\(\);\s*\}/,
+    );
+    expect(apply).toMatch(
+      /if \(sig === cmPhraseSignature\(\) && sig !== appliedPhrases\) \{\s*if \(composing \|\| waits\) \{\s*settleComposed\(shown\);\s*\}\s*appliedPhrases = sig;[\s\S]*shown\.dispatch\(\{ effects: phraseCompartment\.reconfigure\(ext\) \}\);/,
+    );
+  });
+
+  it('gives the focus back on every way out for the shown view', () => {
+    const apply = body('async function applyPhrases(');
+    // Kept beyond one call, so that the first to come to its end gives it back.
+    expect(editor).toMatch(/\n  let phraseFocus = false;\n/);
+    expect(apply).not.toContain('let phraseFocus');
+    // The one early way out is for a view no longer shown.
+    expect(apply.match(/return/g)).toHaveLength(1);
+    expect(apply).toMatch(
+      /if \(view !== shown\) \{\s*phraseFocus = false;\s*return;\s*\}/,
+    );
+    // Outside the branch that applies the phrases, at the end.
+    expect(apply).toMatch(
+      /\n    \}\s*if \(phraseFocus\) \{\s*phraseFocus = false;\s*refocusEditor\(\);\s*\}$/,
+    );
+    expect(apply).not.toContain('focus();');
+  });
+
+  it('puts the scroll position back after the phrases', () => {
+    expect(body('async function applyPhrases(')).toMatch(
+      /const top = shown\.scrollDOM\.scrollTop;\s*shown\.dispatch\([^;]*;\s*requestAnimationFrame\(\(\) => \{\s*shown\.scrollDOM\.scrollTop = top;/,
+    );
+  });
+
+  it('writes the composed text before Undo, Redo and Cut of the menu', () => {
+    for (const command of ['undo(view);', 'redo(view);']) {
+      expect(sticky).toContain(`settleComposed(view);\n            ${command}`);
+    }
+    expect(sticky).toMatch(
+      /case 'cut':\s*settleComposed\(view\);\s*void editorCut\(view\);/,
     );
   });
 
@@ -200,6 +259,12 @@ describe('the markers as drawn', () => {
 
   it('has a plain pointer over a checkbox', () => {
     expect(marker('.cm-list-check)')).toMatch(/\scursor: default;/);
+  });
+
+  it('rounds a small checkbox by the share of its side', () => {
+    expect(marker('.cm-list-check)::before')).toMatch(
+      /\sborder-radius: min\(3px, 0\.2715em\);/,
+    );
   });
 
   it('keeps the hidden characters as wide ticked or not', () => {

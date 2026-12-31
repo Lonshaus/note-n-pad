@@ -76,6 +76,19 @@ describe('the redraw after a composition', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it('is left to a composition whose rest still waits', () => {
+    for (const waits of [true, false]) {
+      const dispatch = vi.fn();
+      end({
+        compositionStarted: false,
+        inputState: { composed: { waits } },
+        dispatch,
+      } as unknown as EditorView);
+      vi.runAllTimers();
+      expect(dispatch.mock.calls).toEqual(waits ? [] : [[{}]]);
+    }
+  });
+
   it('leaves undo and redo as they are without it', () => {
     const act = (redrawn: boolean): string[] => {
       const editor = new TestEditor('- a|');

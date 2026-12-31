@@ -33,6 +33,7 @@ export class TestEditor {
   composing = false;
   /** Characters to a visual row, for the commands that ask where one starts. */
   wrap = Infinity;
+  private made: EditorView | null = null;
   /** `|` marks the caret, or the two ends of a selection. */
   constructor(marked: string, options: TestOptions = {}) {
     const first = marked.indexOf('|');
@@ -99,13 +100,15 @@ export class TestEditor {
 
   dispatch = (...specs: (Transaction | TransactionSpec)[]): void => {
     const only = specs[0];
-    this.state =
+    const tr =
       specs.length === 1 && only instanceof Transaction
-        ? only.state
-        : this.state.update(...(specs as TransactionSpec[])).state;
+        ? only
+        : this.state.update(...(specs as TransactionSpec[]));
+    this.state = tr.state;
+    const { changes } = tr;
     // As a view calls its update listeners.
     for (const listener of this.state.facet(EditorView.updateListener)) {
-      listener({ state: this.state, view: this.view } as ViewUpdate);
+      listener({ state: this.state, view: this.view, changes } as ViewUpdate);
     }
   };
 
@@ -120,10 +123,10 @@ export class TestEditor {
   redo(): void {
     this.run(redo);
   }
-  /** What the list commands see of a view. */
+  /** What the list commands see of a view; one object for each editor. */
   get view(): EditorView {
     const editor = (): TestEditor => this;
-    return {
+    this.made ??= {
       get state() {
         return editor().state;
       },
@@ -156,6 +159,7 @@ export class TestEditor {
           : EditorSelection.cursor(start, 1);
       },
     } as unknown as EditorView;
+    return this.made;
   }
   /** A key press, offered to the bindings in the order the editor asks them. */
   press(key: string, shift = false): boolean {

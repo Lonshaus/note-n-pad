@@ -7,8 +7,9 @@
 
 import {
   EditorSelection,
+  MapMode,
   Prec,
-  RangeSetBuilder,
+  type Range,
   type ChangeDesc,
   type EditorState,
   type Extension,
@@ -45,7 +46,14 @@ import {
   typedMarker,
 } from './lists';
 import { parseMarker } from './marker';
+import {
+  composedWaits,
+  keepBox,
+  pressedBox,
+  writeWaiting,
+} from './composedText';
 import { renewCaret } from './redraw';
+import { watchView } from './viewWatch';
 
 function run(command: (view: EditorView) => TransactionSpec | null): Command {
   return (view) => {
@@ -149,36 +157,71 @@ const typingRules = EditorView.inputHandler.of(
     return true;
   },
 );
-/** A click on the box of line `number`. A composition is ended first, and the
- *  box found again by its line. */
+/** A click on the box whose character is at `box`. A composition is ended and
+ *  its rest written first, and the box followed: what is written then can join
+ *  lines. */
 export async function clickCheckbox(
   view: EditorView,
-  number: number,
+  box: number,
 ): Promise<void> {
   const locked = (): boolean => pasteLocks.has(STICKY_KEY);
   if (locked()) {
     return;
   }
-  if (view.compositionStarted) {
-    await settleViewComposition(view);
-    view.focus();
+  // While it is there.
+  let at: number | null = box;
+  if (view.compositionStarted || composedWaits(view)) {
+    const unwatch = watchView(view, (update) => {
+      at = at === null ? null : update.changes.mapPos(at, 1, MapMode.TrackDel);
+    });
+    if (view.compositionStarted) {
+      await settleViewComposition(view);
+      view.focus();
+    }
+    // WebKit never waits: a box kept there would outlive its press.
+    if (composedWaits(view)) {
+      keepBox(view, at);
+    }
+    writeWaiting(view);
+    unwatch();
   }
-  const spec = locked() ? null : toggleCheck(view.state, number);
+  if (at === null || locked()) {
+    return;
+  }
+  const line = view.state.doc.lineAt(at);
+  const marker = parseMarker(line.text);
+  // Joined to another line, the box pressed is plain text.
+  if (marker === null || line.from + marker.indent + 3 !== at) {
+    return;
+  }
+  const spec = toggleCheck(view.state, line.number);
   if (spec !== null) {
     view.dispatch(spec);
   }
 }
-const boxClicks = EditorView.domEventHandlers({
-  mousedown: (event, view) => {
-    const box = (event.target as Element).closest?.('.cm-list-check');
-    if (event.button !== 0 || box === null || box === undefined) {
+export const boxHandlers = {
+  mousedown: (event: MouseEvent, view: EditorView): boolean => {
+    if (event.button !== 0) {
       return false;
     }
+    // A further click is for the box of the first, which may have moved.
+    let at = event.detail > 1 ? pressedBox(view) : undefined;
+    if (at === undefined) {
+      const box = (event.target as Element).closest?.('.cm-list-check');
+      if (box === null || box === undefined) {
+        return false;
+      }
+      // The mark starts at the marker; the character in the box is 3 on.
+      at = view.posAtDOM(box) + 3;
+    }
     event.preventDefault();
-    void clickCheckbox(view, view.state.doc.lineAt(view.posAtDOM(box)).number);
+    if (at !== null) {
+      void clickCheckbox(view, at);
+    }
     return true;
   },
-});
+};
+const boxClicks = EditorView.domEventHandlers(boxHandlers);
 /** The hidden characters of a bullet or box, and the format they are drawn in.
  */
 interface DrawnMarker {
@@ -197,13 +240,15 @@ function movedMarkers(
   });
 }
 /** The marks over the markers of the visible lines, the runs of the format with
- *  the markers' own, and the ranges the cursor steps over. While composing the
- *  markers only move with the text. */
+ *  the markers' own, and the ranges the cursor steps over. While composing, and
+ *  until its rest is written, the markers only move with the text. */
 export class ListMarks {
   decorations: DecorationSet = Decoration.none;
   runs: DecorationSet = Decoration.none;
   atomic: DecorationSet = Decoration.none;
   private markers: DrawnMarker[] = [];
+  /** The lines the markers were looked for in. */
+  private built: { from: number; to: number }[] = [];
   private stale = false;
   private renew = false;
 
@@ -218,11 +263,20 @@ export class ListMarks {
       update.startState.field(formatField, false) !==
         update.state.field(formatField, false);
     this.renew = false;
-    if (update.view.compositionStarted) {
+    const waits = composedWaits(update.view);
+    if (update.view.compositionStarted || waits) {
       if (changed) {
         this.decorations = this.decorations.map(update.changes);
         this.atomic = this.atomic.map(update.changes);
         this.markers = movedMarkers(this.markers, update.changes);
+        this.built = this.built.map(({ from, to }) => ({
+          from: update.changes.mapPos(from, -1),
+          to: update.changes.mapPos(to, 1),
+        }));
+        // Lines newly in view have no marker yet.
+        if (waits && update.viewportChanged) {
+          this.join(update.view);
+        }
         this.draw(update.state);
         this.stale = true;
       }
@@ -257,21 +311,59 @@ export class ListMarks {
       held?.attrs ?? sliceRuns(runs, next.from, next.from + 1)[0] ?? {};
     this.renew = runStyle(before) !== runStyle(next.attrs);
   }
+  /** Adds the markers of the lines outside those looked at before. */
+  private join(view: EditorView): void {
+    const found = this.scan(view, (at) =>
+      this.built.every(({ from, to }) => at < from || at > to),
+    );
+    this.decorations = this.decorations.update({
+      add: found.marks,
+      sort: true,
+    });
+    this.atomic = this.atomic.update({ add: found.atomic, sort: true });
+    this.markers = [...this.markers, ...found.markers].sort(
+      (a, b) => a.from - b.from,
+    );
+    this.built = [...this.built, ...found.built];
+  }
 
   private build(view: EditorView): void {
-    const marks = new RangeSetBuilder<Decoration>();
-    const atomic = new RangeSetBuilder<Decoration>();
+    const found = this.scan(view);
+    this.decorations = Decoration.set(found.marks);
+    this.atomic = Decoration.set(found.atomic);
+    this.markers = found.markers;
+    this.built = found.built;
+    this.stale = false;
+    this.draw(view.state);
+  }
+  /** The markers of the visible lines that `wanted` takes. */
+  private scan(
+    view: EditorView,
+    wanted: (lineFrom: number) => boolean = () => true,
+  ): {
+    marks: Range<Decoration>[];
+    atomic: Range<Decoration>[];
+    markers: DrawnMarker[];
+    built: { from: number; to: number }[];
+  } {
+    const marks: Range<Decoration>[] = [];
+    const atomic: Range<Decoration>[] = [];
     const markers: DrawnMarker[] = [];
+    const built: { from: number; to: number }[] = [];
     const { doc } = view.state;
     const { runs } = view.state.field(formatField);
     let next = 1;
     for (const visible of view.visibleRanges) {
       const last = doc.lineAt(visible.to).number;
       let n = Math.max(next, doc.lineAt(visible.from).number);
+      built.push({
+        from: doc.lineAt(visible.from).from,
+        to: doc.lineAt(visible.to).to,
+      });
       for (; n <= last; n += 1) {
         const line = doc.line(n);
         const marker = parseMarker(line.text);
-        if (marker === null || marker.kind === 'number') {
+        if (marker === null || marker.kind === 'number' || !wanted(line.from)) {
           continue;
         }
         const from = line.from + marker.indent;
@@ -288,25 +380,19 @@ export class ListMarks {
             : marker.checked
               ? 'cm-list-check cm-list-checked'
               : 'cm-list-check';
-        marks.add(
-          from,
-          to - 1,
+        marks.push(
           Decoration.mark({
             class: kind,
             ...(size === undefined
               ? {}
               : { attributes: { style: `font-size: ${size}px;` } }),
-          }),
+          }).range(from, to - 1),
         );
-        atomic.add(from, to, Decoration.mark({}));
+        atomic.push(Decoration.mark({}).range(from, to));
       }
       next = n;
     }
-    this.decorations = marks.finish();
-    this.atomic = atomic.finish();
-    this.markers = markers;
-    this.stale = false;
-    this.draw(view.state);
+    return { marks, atomic, markers, built };
   }
   /** The runs as stored, with each marker's own format in place of what is
    *  there. */

@@ -4,6 +4,7 @@
 // after it, and an update once a composition is over.
 
 import { EditorView } from '@codemirror/view';
+import { composedWaits } from './composedText';
 /** Sets the DOM selection to the caret anew. After a redraw a browser can go on
  *  from another place than it reports. The place is the same, so CodeMirror
  *  reads no change. */
@@ -25,8 +26,9 @@ export const compositionRedraw = {
   compositionend(_event: Event, view: EditorView): void {
     // By then CodeMirror has read what the composition left.
     setTimeout(() => {
-      // The next one brings the redraw with its own end.
-      if (!view.compositionStarted) {
+      // The next one brings the redraw with its own end, and a waiting one with
+      // the writing of its rest.
+      if (!view.compositionStarted && !composedWaits(view)) {
         view.dispatch({});
       }
     }, 0);

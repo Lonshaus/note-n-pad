@@ -56,6 +56,7 @@
   import ConvertDialogs from './lib/ConvertDialogs.svelte';
   import { convertController } from './lib/state/convertController.svelte';
   import { STICKY_KEY } from './lib/util/pasteFlow';
+  import { settleComposed } from './lib/sticky/composedText';
   import { pasteLocks } from './lib/util/pasteLock';
 
   interface RunningApp {
@@ -326,11 +327,13 @@
         case 'undo':
           // A paste in flight holds the note.
           if (!pasteLocks.has(STICKY_KEY)) {
+            settleComposed(view);
             undo(view);
           }
           break;
         case 'redo':
           if (!pasteLocks.has(STICKY_KEY)) {
+            settleComposed(view);
             redo(view);
           }
           break;
@@ -341,6 +344,7 @@
           editorCopy(view);
           break;
         case 'cut':
+          settleComposed(view);
           void editorCut(view);
           break;
         case 'paste':

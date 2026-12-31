@@ -1,7 +1,7 @@
 // Copyright © 2026 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   EditorSelection,
   EditorState,
@@ -23,11 +23,18 @@ import { loadLanguage } from '../editor/language';
 import { keymapExtension } from '../editor/keymap';
 import { pasteLocks } from '../util/pasteLock';
 import { STICKY_KEY } from '../util/pasteFlow';
-import { clickCheckbox, listExtension, ListMarks } from './listExtension';
+import { ComposedText, keepBox, pressedBox } from './composedText';
+import {
+  boxHandlers,
+  clickCheckbox,
+  listExtension,
+  ListMarks,
+} from './listExtension';
 import { isListKind, toggleCheck, toggleList, typedMarker } from './lists';
 import { parseMarker, type ListKind } from './marker';
 import { renumberChanges } from './renumber';
 import { TestEditor, type TestOptions } from './testEditor';
+import { viewWatch } from './viewWatch';
 /** The editor's own order: the list keys, the sticky's keys, the language. */
 const markdown = await loadLanguage('Markdown', false);
 function editor(marked: string, options: TestOptions = {}): TestEditor {
@@ -502,8 +509,8 @@ describe('a checkbox click', () => {
 
   it('ticks and unticks in the text', async () => {
     const made = editor('- [ ] a\n  - [x] b|');
-    await clickCheckbox(made.view, 1);
-    await clickCheckbox(made.view, 2);
+    await clickCheckbox(made.view, 3);
+    await clickCheckbox(made.view, 13);
     expect(made.doc).toBe('- [x] a\n  - [ ] b');
     expect(toggleCheck(editor('- a').state, 1)).toBeNull();
     expect(toggleCheck(made.state, 9)).toBeNull();
@@ -530,6 +537,7 @@ describe('a checkbox click', () => {
         },
       },
       focus: () => log.push('focus'),
+      plugin: () => null,
       dispatch: (spec: TransactionSpec) => {
         log.push('toggle');
         made.dispatch(spec);
@@ -541,9 +549,81 @@ describe('a checkbox click', () => {
   it('ends a composition first', async () => {
     const made = editor('- [ ] a');
     const { view, log } = composing(made, () => {});
-    await clickCheckbox(view, 1);
+    await clickCheckbox(view, 3);
     expect(log).toEqual(['blur', 'focus', 'toggle']);
     expect(made.doc).toBe('- [x] ab');
+  });
+
+  /** What the end of a composition writes, then a click on the box whose
+   *  character is at `box`. */
+  const clickOver = async (
+    marked: string,
+    box: number,
+    changes: { from: number; to?: number; insert?: string },
+  ): Promise<string> => {
+    const made = new TestEditor(marked, { extensions: viewWatch });
+    const { view } = composing(made, () => made.dispatch({ changes }));
+    await clickCheckbox(view, box);
+    return made.doc;
+  };
+
+  it('follows the box when lines above are joined', async () => {
+    // By number, the press would now tick the item after it.
+    expect(
+      await clickOver('xxxxxxxx\ny\n- [ ] a\n- [ ] z|', 14, { from: 0, to: 9 }),
+    ).toBe('y\n- [x] a\n- [ ] zb');
+    // Onto the line above: the box is plain text then, and nothing is ticked.
+    expect(await clickOver('- [ ] x\n- [ ] a|', 11, { from: 7, to: 8 })).toBe(
+      '- [ ] x- [ ] ab',
+    );
+  });
+
+  it('follows the box when lines below are joined', async () => {
+    expect(
+      await clickOver('- [ ] a\n- [ ] z\ny|', 3, { from: 15, to: 16 }),
+    ).toBe('- [x] a\n- [ ] zyb');
+  });
+
+  it('ticks no other box that comes to where a deleted one was', async () => {
+    // The character in the box of `z` comes to where that of `a` was.
+    expect(
+      await clickOver('- [ ] a\n- [ ] z|', 3, {
+        from: 0,
+        to: 11,
+        insert: '- [',
+      }),
+    ).toBe('- [ ] zb');
+  });
+
+  it('ticks nothing when the box is gone', async () => {
+    expect(await clickOver('- [ ] a\n- [ ] z|', 3, { from: 0, to: 8 })).toBe(
+      '- [ ] zb',
+    );
+  });
+
+  it('follows the box of an indented item when its indent goes', async () => {
+    expect(
+      await clickOver('- [ ] a\n    - [ ] z|', 15, { from: 8, to: 12 }),
+    ).toBe('- [ ] a\n- [x] zb');
+  });
+
+  it('follows the character in the box when text comes ahead of it', async () => {
+    // What is written there puts the character on the next line.
+    expect(await clickOver('- [ ] a|', 3, { from: 3, insert: ']\n- [' })).toBe(
+      '- []\n- [x] ab',
+    );
+  });
+
+  it('follows the box no longer than the composition', async () => {
+    const made = new TestEditor('- [ ] a', { extensions: viewWatch });
+    const { view } = composing(made, () => {});
+    await clickCheckbox(view, 3);
+    const later = made.state.update({ changes: { from: 0, insert: 'x' } });
+    // Its own mapping is done before the watch for more.
+    expect(later.state.doc.toString()).toBe('x- [x] ab');
+    const followed = vi.spyOn(later.changes, 'mapPos');
+    made.dispatch(later);
+    expect(followed).not.toHaveBeenCalled();
   });
 
   it('does nothing when a paste locks the note as the composition ends', async () => {
@@ -551,15 +631,520 @@ describe('a checkbox click', () => {
     const { view } = composing(made, () => {
       pasteLocks.begin(STICKY_KEY, 'wait');
     });
-    await clickCheckbox(view, 1);
+    await clickCheckbox(view, 3);
     expect(made.doc).toBe('- [ ] ab');
   });
 
   it('does nothing while a paste locks the note', async () => {
     const made = editor('- [ ] a');
     pasteLocks.begin(STICKY_KEY, 'wait');
-    await clickCheckbox(made.view, 1);
+    await clickCheckbox(made.view, 3);
     expect(made.doc).toBe('- [ ] a');
+  });
+
+  it('leaves a composition alone while a paste locks the note', async () => {
+    const made = editor('- [ ] a');
+    const { view, log } = composing(made, () => {});
+    pasteLocks.begin(STICKY_KEY, 'wait');
+    await clickCheckbox(view, 3);
+    expect(log).toEqual([]);
+    expect(made.composing).toBe(true);
+    expect(made.doc).toBe('- [ ] a');
+  });
+});
+
+describe('a checkbox press while composing or waiting', () => {
+  afterEach(() => void vi.unstubAllGlobals());
+  /** `chromium`: the composition is finished from outside and the rest waits.
+   *  `running`: the same order, and it still runs at the press. `webkit`:
+   *  WebKit's order, and it still runs. `none`: there is none. */
+  type Engine = 'chromium' | 'running' | 'webkit' | 'none';
+  interface Setup {
+    over?: [number, number][];
+    caret?: number;
+    engine?: Engine;
+    /** The composed text is announced, and read only as the composition ends. */
+    unread?: boolean;
+  }
+  /** `か` composed at the main caret, over the ranges too. One over two lines
+   *  that shares one with the caret is not written yet. `under` is where the
+   *  mark under the pointer starts. */
+  const composed = async (doc: string, under: number, setup: Setup = {}) => {
+    const { over = [[1, 4]], caret = 0, engine = 'chromium', unread } = setup;
+    const webkit = engine === 'webkit';
+    vi.stubGlobal('navigator', {
+      vendor: webkit ? 'Apple Computer, Inc.' : '',
+    });
+    const made = new TestEditor(doc, { extensions: viewWatch });
+    const main = EditorSelection.cursor(caret);
+    const selection = EditorSelection.create(
+      [main, ...over.map(([a, b]) => EditorSelection.range(a, b))],
+      0,
+    );
+    made.dispatch({ selection });
+    const heard = new Map<string, (event: object) => void>();
+    const listen = (type: string, listener: (event: object) => void): void => {
+      heard.set(type, listener);
+    };
+    let found: object | null = null;
+    const inside = {};
+    const view = made.view;
+    let ended = (): void => {};
+    const contentDOM = {
+      contains: () => true,
+      ownerDocument: {
+        addEventListener: listen,
+        removeEventListener: () => {},
+        getSelection: () => null,
+      },
+      addEventListener: (_type: string, done: () => void) => (ended = done),
+      removeEventListener: () => {},
+      // WebKit commits as the editor loses the focus. Chromium keeps the text
+      // that is there.
+      blur: () => {
+        if (webkit) {
+          fire('beforeinput', { inputType: 'deleteCompositionText' });
+          plugin.take(false);
+          fire('beforeinput', {
+            inputType: 'insertFromComposition',
+            data: 'か',
+          });
+          plugin.take(false);
+        }
+        plugin.compositionend();
+        made.composing = false;
+        ended();
+      },
+    };
+    Object.assign(view, {
+      dom: { addEventListener: listen, removeEventListener: () => {} },
+      contentDOM,
+      root: { activeElement: null },
+      inputState: {
+        lastFocusTime: 0,
+        get composed() {
+          return found;
+        },
+        set composed(value: object | null) {
+          found = value;
+        },
+      },
+      plugin: () => plugin,
+      posAtDOM: () => under,
+      focus: () => {},
+      observer: { flush: () => {} },
+    });
+    const plugin = new ComposedText(view);
+    const dispatch = made.dispatch;
+    made.dispatch = (...specs): void => {
+      const startState = made.state;
+      const tr = startState.update(...(specs as TransactionSpec[]));
+      dispatch(tr);
+      plugin.update({
+        transactions: [tr],
+        state: tr.state,
+        startState,
+      } as never);
+    };
+    Object.assign(view, { dispatch: made.dispatch });
+    const fire = (type: string, init: object = {}): void =>
+      heard.get(type)!({ type, target: inside, ...init });
+    if (engine !== 'none') {
+      made.composing = engine !== 'chromium';
+      fire('compositionstart');
+      fire('beforeinput', { inputType: 'insertCompositionText', data: 'か' });
+      if (!unread) {
+        plugin.take(false);
+      }
+      if (engine === 'chromium') {
+        plugin.compositionend();
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+    }
+    /** Puts the pointer over the box of the line that has `label`. */
+    const aim = (label: string): void => {
+      under = made.state.doc.lineAt(made.doc.indexOf(label)).from;
+    };
+    /** A press on the box, or elsewhere, heard by the document first. */
+    const press = async (detail: number, on: boolean): Promise<boolean> => {
+      fire('mousedown', { detail, button: 0, buttons: 1 });
+      const preventDefault = vi.fn();
+      const handled = boxHandlers.mousedown(
+        {
+          button: 0,
+          detail,
+          target: { closest: () => (on ? inside : null) },
+          preventDefault,
+        } as unknown as MouseEvent,
+        view,
+      );
+      // Prevented exactly when the press is a box's.
+      expect(preventDefault).toHaveBeenCalledTimes(handled ? 1 : 0);
+      await new Promise((done) => setTimeout(done, 0));
+      return handled;
+    };
+    return { made, view, press, aim };
+  };
+  const waiting = (
+    doc: string,
+    under: number,
+    over: [number, number] = [1, 4],
+  ) => composed(doc, under, { over: [over] });
+  const doc = 'ab\ncd\n- [ ] x\n- [ ] y';
+
+  it('follows the box, and has the composition whole before the tick', async () => {
+    const { made, view } = await waiting(doc, 7);
+    expect(made.doc).toBe('かab\ncd\n- [ ] x\n- [ ] y');
+    await clickCheckbox(view, 10);
+    const composed = 'かaかd\n- [ ] x\n- [ ] y';
+    const ticked = 'かaかd\n- [x] x\n- [ ] y';
+    expect(made.doc).toBe(ticked);
+    made.undo();
+    expect(made.doc).toBe(composed);
+    made.undo();
+    expect(made.doc).toBe(doc);
+    made.redo();
+    expect(made.doc).toBe(composed);
+    made.redo();
+    expect(made.doc).toBe(ticked);
+  });
+
+  // Without following it, the old place of the box is on the line below.
+  it('ticks the box where it is once the rest is written', async () => {
+    const { made, view } = await waiting(
+      'abcdefgh\nijklmnop\n- [ ] x\n- [ ] y',
+      19,
+      [1, 16],
+    );
+    await clickCheckbox(view, 22);
+    expect(made.doc).toBe('かaかp\n- [x] x\n- [ ] y');
+  });
+
+  it('gives the further clicks of a press to the same box', async () => {
+    // The mark of `x` starts at 7 while waiting, the one of `y` comes after.
+    const { made, view, press } = await waiting(doc, 7);
+    expect(await press(1, true)).toBe(true);
+    expect(made.doc).toBe('かaかd\n- [x] x\n- [ ] y');
+    expect(pressedBox(view)).toBe(8);
+    // Over no box, and then over what would read as another.
+    expect(await press(2, false)).toBe(true);
+    expect(made.doc).toBe('かaかd\n- [ ] x\n- [ ] y');
+    Object.assign(view, { posAtDOM: () => 13 });
+    expect(await press(3, true)).toBe(true);
+    expect(made.doc).toBe('かaかd\n- [x] x\n- [ ] y');
+    // A new click is for the box pressed.
+    expect(await press(1, true)).toBe(true);
+    expect(pressedBox(view)).toBeUndefined();
+    expect(made.doc).toBe('かaかd\n- [x] x\n- [x] y');
+  });
+
+  it('takes no press off a box as one for it', async () => {
+    const { made, press } = await waiting(doc, 7);
+    expect(await press(1, false)).toBe(false);
+    expect(await press(2, false)).toBe(false);
+    expect(made.doc).toBe('かab\ncd\n- [ ] x\n- [ ] y');
+  });
+
+  interface Note extends Setup {
+    doc: string;
+    caret: number;
+    over: [number, number][];
+    /** A line of the box pressed, and the note once the rest is written. */
+    box: string;
+    rest: string;
+  }
+  const items: Note = {
+    doc: '- [ ] abcd\n- [ ] efgh',
+    caret: 19,
+    over: [[8, 11]],
+    box: 'ef',
+    rest: '- [ ] abか- [ ] efかgh',
+  };
+  const plain: Note = {
+    doc: 'abcd\n- [ ] efgh',
+    caret: 13,
+    over: [[2, 5]],
+    box: 'ef',
+    rest: 'abか- [ ] efかgh',
+  };
+  const above: Note = {
+    doc: 'abcd\nefgh\n- [ ] one\n- [ ] two',
+    caret: 7,
+    over: [[2, 5]],
+    box: 'one',
+    rest: 'abかefかgh\n- [ ] one\n- [ ] two',
+  };
+  // The range below is written with the first step.
+  const around: Note = {
+    doc: 'abcd\nefgh\n- [ ] one\nij\nkl',
+    caret: 7,
+    over: [
+      [2, 5],
+      [21, 24],
+    ],
+    box: 'one',
+    rest: 'abかefかgh\n- [ ] one\niかl',
+  };
+  const gone: Note = {
+    doc: 'abcd\n- [ ] x\n- [ ] y',
+    caret: 12,
+    over: [[2, 9]],
+    box: 'x',
+    rest: 'abか] xか\n- [ ] y',
+  };
+  const on = async (note: Note, engine: Engine) => {
+    const made = await composed(note.doc, 0, { ...note, engine });
+    made.aim(note.box);
+    return made;
+  };
+  const ticked = (note: Note, label: string): string =>
+    note.rest.replace(`[ ] ${label}`, `[x] ${label}`);
+
+  for (const engine of ['chromium', 'running'] as const) {
+    describe(engine, () => {
+      for (const [name, note] of [
+        ['an item above', items],
+        ['a line that is no item', plain],
+      ] as const) {
+        it(`ticks no box that joins ${name}, by neither click`, async () => {
+          const { made, press } = await on(note, engine);
+          expect(await press(1, true)).toBe(true);
+          expect(made.doc).toBe(note.rest);
+          expect(await press(2, true)).toBe(true);
+          expect(made.doc).toBe(note.rest);
+        });
+      }
+
+      for (const [name, note] of [
+        ['above it', above],
+        ['above and below it', around],
+      ] as const) {
+        it(`ticks the box whose line stays with lines joining ${name}`, async () => {
+          const { made, press } = await on(note, engine);
+          await press(1, true);
+          expect(made.doc).toBe(ticked(note, 'one'));
+          await press(2, true);
+          expect(made.doc).toBe(note.rest);
+        });
+      }
+
+      it('ticks the box that an item below joins', async () => {
+        const { made, press, aim } = await on(items, engine);
+        aim('ab');
+        await press(1, true);
+        expect(made.doc).toBe('- [x] abか- [ ] efかgh');
+      });
+
+      for (const [name, under] of [
+        ['another box', true],
+        ['no box', false],
+      ] as const) {
+        it(`ticks back the box of the first click over ${name}`, async () => {
+          const { made, press, aim } = await on(above, engine);
+          await press(1, true);
+          aim('two');
+          expect(await press(2, under)).toBe(true);
+          expect(made.doc).toBe(above.rest);
+        });
+      }
+
+      const states = [
+        ['a box kept', above, 'number'],
+        ['a box gone', gone, 'object'],
+        ['none kept', above, 'undefined'],
+      ] as const;
+      for (const [name, note, type] of states) {
+        for (const detail of [2, 1]) {
+          it(`takes a press of detail ${detail} with ${name}`, async () => {
+            const { made, view, press, aim } = await on(note, engine);
+            const fresh = type === 'undefined';
+            if (!fresh) {
+              await press(1, true);
+            }
+            expect(typeof pressedBox(view)).toBe(type);
+            const before = made.doc;
+            const other = note === gone ? 'y' : 'two';
+            aim(other);
+            expect(await press(detail, true)).toBe(true);
+            const own = detail === 2 && !fresh;
+            if (own) {
+              // The box of the first click, or nothing where it is gone.
+              expect(made.doc).toBe(note === gone ? before : note.rest);
+            } else {
+              const rest = fresh ? note.rest : before;
+              expect(made.doc).toBe(
+                rest.replace(`[ ] ${other}`, `[x] ${other}`),
+              );
+            }
+          });
+        }
+      }
+
+      it('ticks nothing by any further click of a box that is gone', async () => {
+        const { made, view, press, aim } = await on(gone, engine);
+        await press(1, true);
+        expect(made.doc).toBe(gone.rest);
+        expect(pressedBox(view)).toBeNull();
+        aim('y');
+        expect(await press(2, true)).toBe(true);
+        expect(await press(3, false)).toBe(true);
+        expect(made.doc).toBe(gone.rest);
+      });
+    });
+  }
+
+  // The composition's end reads the text before the wait for it is over.
+  it('follows the box while the last text is read', async () => {
+    const { made, press, aim } = await on(
+      { ...above, unread: true },
+      'running',
+    );
+    expect(made.doc).toBe(above.doc);
+    expect(await press(1, true)).toBe(true);
+    expect(made.doc).toBe(ticked(above, 'one'));
+    aim('two');
+    expect(await press(2, true)).toBe(true);
+    expect(made.doc).toBe(above.rest);
+  });
+
+  it('keeps that a box went with the last text read', async () => {
+    const whole: Note = {
+      doc: 'ab\n- [ ] x\n- [ ] y',
+      caret: 0,
+      over: [[3, 10]],
+      box: 'x',
+      rest: 'かab\nか\n- [ ] y',
+    };
+    const { made, view, press, aim } = await on(
+      { ...whole, unread: true },
+      'running',
+    );
+    expect(made.doc).toBe(whole.doc);
+    expect(await press(1, true)).toBe(true);
+    expect(made.doc).toBe(whole.rest);
+    expect(pressedBox(view)).toBeNull();
+    aim('y');
+    expect(await press(2, true)).toBe(true);
+    expect(made.doc).toBe(whole.rest);
+  });
+
+  // Nothing waits there, so a box kept would outlive its press.
+  describe('webkit', () => {
+    const engine = 'webkit';
+    for (const [name, note, after] of [
+      ['an item above', items, items.rest],
+      ['a line that is no item', plain, plain.rest],
+      ['lines above it', above, ticked(above, 'one')],
+      ['lines above and below it', around, ticked(around, 'one')],
+    ] as const) {
+      it(`follows the box of one press with ${name}`, async () => {
+        const { made, press } = await on(note, engine);
+        expect(await press(1, true)).toBe(true);
+        expect(made.doc).toBe(after);
+      });
+    }
+
+    it('ticks the box that an item below joins', async () => {
+      const { made, press, aim } = await on(items, engine);
+      aim('ab');
+      await press(1, true);
+      expect(made.doc).toBe('- [x] abか- [ ] efかgh');
+    });
+
+    for (const [name, note] of [
+      ['a box that stays', above],
+      ['a box that is gone', gone],
+    ] as const) {
+      it(`remembers nothing of ${name}`, async () => {
+        const { view, press } = await on(note, engine);
+        await press(1, true);
+        expect(pressedBox(view)).toBeUndefined();
+      });
+    }
+
+    it('gives a press of detail 2 to the box under the pointer', async () => {
+      const { made, press, aim } = await on(gone, engine);
+      await press(1, true);
+      expect(made.doc).toBe(gone.rest);
+      aim('y');
+      expect(await press(2, true)).toBe(true);
+      expect(made.doc).toBe(ticked(gone, 'y'));
+    });
+
+    it('does not take a press of detail 2 on no box', async () => {
+      const { made, press } = await on(above, engine);
+      await press(1, true);
+      expect(await press(2, false)).toBe(false);
+      expect(made.doc).toBe(ticked(above, 'one'));
+    });
+
+    // The first click in a window that is not active is not heard.
+    it('leaves a tick alone at a double click after another window', async () => {
+      const { made, press, aim } = await on(above, engine);
+      await press(1, true);
+      aim('two');
+      expect(await press(2, false)).toBe(false);
+      expect(made.doc).toBe(ticked(above, 'one'));
+      expect(await press(2, true)).toBe(true);
+      expect(made.doc).toBe(ticked(above, 'one').replace('[ ] two', '[x] two'));
+    });
+  });
+
+  it('takes a first click for the box pressed, whatever is kept', async () => {
+    const note = '- [ ] a\n- [ ] b';
+    const setup: Setup = { caret: note.length, over: [], engine: 'none' };
+    const { made, view } = await composed(note, 8, setup);
+    keepBox(view, 3);
+    // The handler alone, with no reset by the listener on the document.
+    boxHandlers.mousedown(
+      {
+        button: 0,
+        detail: 1,
+        target: { closest: () => ({}) },
+        preventDefault: () => {},
+      } as unknown as MouseEvent,
+      view,
+    );
+    expect(made.doc).toBe('- [ ] a\n- [x] b');
+  });
+
+  for (const [name, button] of [
+    ['middle', 1],
+    ['right', 2],
+  ] as const) {
+    it(`takes no press of the ${name} button`, async () => {
+      const note = '- [ ] a\n- [ ] b';
+      const setup: Setup = { caret: note.length, over: [], engine: 'none' };
+      const { made, view } = await composed(note, 8, setup);
+      const preventDefault = vi.fn();
+      const handled = boxHandlers.mousedown(
+        {
+          button,
+          detail: 1,
+          target: { closest: () => ({}) },
+          preventDefault,
+        } as unknown as MouseEvent,
+        view,
+      );
+      expect(handled).toBe(false);
+      expect(preventDefault).not.toHaveBeenCalled();
+      expect(made.doc).toBe(note);
+    });
+  }
+
+  it('ticks and unticks by a double click without a composition', async () => {
+    const note = '  - [ ] a\n- [ ] b';
+    const { made, view, press } = await composed(note, 2, {
+      caret: note.length,
+      over: [],
+      engine: 'none',
+    });
+    await press(1, true);
+    expect(made.doc).toBe('  - [x] a\n- [ ] b');
+    await press(2, true);
+    expect(made.doc).toBe(note);
+    expect(pressedBox(view)).toBeUndefined();
   });
 });
 
@@ -734,6 +1319,103 @@ describe('the drawn marks', () => {
     expect(drawn(marks.decorations, made.state.doc.length)).toEqual([
       [0, 1, 'cm-list-bullet'],
       [5, 6, 'cm-list-bullet'],
+    ]);
+  });
+  /** The marks as they are while the rest of a composition waits. */
+  const waits = (
+    marks: ListMarks,
+    made: TestEditor,
+    spec: TransactionSpec,
+    viewport?: { from: number; to: number }[],
+  ): void => {
+    const tr = made.state.update(spec);
+    made.state = tr.state;
+    marks.update({
+      view: {
+        ...view(made),
+        ...(viewport === undefined ? {} : { visibleRanges: viewport }),
+        inputState: { composed: { waits: true } },
+      },
+      docChanged: tr.docChanged,
+      viewportChanged: viewport !== undefined,
+      changes: tr.changes,
+      startState: tr.startState,
+      state: tr.state,
+    } as never);
+  };
+
+  for (const [name, spec] of [
+    ['a change', { changes: { from: 0, insert: 'z' } }],
+    ['none', {}],
+  ] as const) {
+    it(`only move while the rest waits, and are drawn after it, with ${name}`, () => {
+      const made = editor('a\n- b');
+      const marks = new ListMarks(view(made) as never);
+      made.composing = true;
+      update(marks, made, { changes: { from: 0, insert: '- x' } });
+      made.composing = false;
+      const moved = [[5, 6, 'cm-list-bullet']];
+      waits(marks, made, { selection: { anchor: 1 } });
+      expect(drawn(marks.decorations, made.state.doc.length)).toEqual(moved);
+      waits(marks, made, { changes: { from: 2, insert: 'q' } });
+      expect(drawn(marks.decorations, made.state.doc.length)).toEqual([
+        [6, 7, 'cm-list-bullet'],
+      ]);
+      update(marks, made, spec);
+      expect(drawn(marks.decorations, made.state.doc.length)).toEqual(
+        'changes' in spec
+          ? [[7, 8, 'cm-list-bullet']]
+          : [
+              [0, 1, 'cm-list-bullet'],
+              [6, 7, 'cm-list-bullet'],
+            ],
+      );
+    });
+  }
+
+  it('draw the lines that come into view while the rest waits', () => {
+    const made = editor('a\n- b\n- c\n- [ ] d');
+    const shown = [{ from: 0, to: 5 }];
+    const marks = new ListMarks({
+      ...view(made),
+      visibleRanges: shown,
+    } as never);
+    // A marker the composition made on a line that was looked at already.
+    made.composing = true;
+    update(marks, made, { changes: { from: 0, insert: '- ' } });
+    made.composing = false;
+    const all = (): unknown[] =>
+      drawn(marks.decorations, made.state.doc.length);
+    expect(all()).toEqual([[4, 5, 'cm-list-bullet']]);
+    const wider = [{ from: 0, to: made.state.doc.length }];
+    waits(marks, made, {}, wider);
+    const after = [
+      [4, 5, 'cm-list-bullet'],
+      [8, 9, 'cm-list-bullet'],
+      [12, 17, 'cm-list-check'],
+    ];
+    expect(all()).toEqual(after);
+    expect(drawn(marks.atomic, made.state.doc.length)).toHaveLength(3);
+    // Looked at once: nothing comes twice.
+    waits(marks, made, {}, wider);
+    expect(all()).toEqual(after);
+  });
+
+  it('move the lines looked at with the text while the rest waits', () => {
+    const made = editor('xxxxxxxx\n- b\n- c\n- d');
+    const marks = new ListMarks({
+      ...view(made),
+      visibleRanges: [{ from: 9, to: 16 }],
+    } as never);
+    const all = (): unknown[] =>
+      drawn(marks.decorations, made.state.doc.length);
+    // Not moved, the lines looked at would be `d`, and not `b` and `c`.
+    waits(marks, made, { changes: { from: 0, to: 8 } });
+    waits(marks, made, {}, [{ from: 0, to: made.state.doc.length }]);
+    expect(all()).toEqual([
+      [1, 2, 'cm-list-bullet'],
+      [5, 6, 'cm-list-bullet'],
+      [9, 10, 'cm-list-bullet'],
     ]);
   });
 

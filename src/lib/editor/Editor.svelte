@@ -26,7 +26,11 @@
   import { keymapExtension } from './keymap';
   import { dialogMarquee } from './dialogMarquee';
   import { gotoLine } from '@codemirror/search';
-  import { compositionCancel, compositionKey } from './composition';
+  import {
+    compositionCancel,
+    compositionKey,
+    settleViewComposition,
+  } from './composition';
   import { isGotoLineKey, isUndoKey } from './imeShortcuts';
   import { cmPhraseExtension, cmPhraseSignature } from './cmPhrases';
   import { shortcutsState } from '../state/shortcuts.svelte';
@@ -63,6 +67,11 @@
   import { dragTracking, editFilter } from '../sticky/editFilter';
   import { listExtension } from '../sticky/listExtension';
   import { redrawAfterComposition } from '../sticky/redraw';
+  import {
+    composedText,
+    composedWaits,
+    settleComposed,
+  } from '../sticky/composedText';
   import { copyWithFormat } from '../sticky/clip';
   import { viewWatch } from '../sticky/viewWatch';
   import { keepUpright } from '../sticky/selection';
@@ -146,6 +155,7 @@
       dragTracking,
       keepUpright,
       viewWatch,
+      composedText,
       fullCompartment.of(fullExtension(isLite())),
     ];
   }
@@ -161,7 +171,7 @@
   let appliedPhrases = cmPhraseSignature();
   // Keys of the locks after which the editor takes the focus back.
   const refocusIds = new Set<string>();
-  // The focus an unlocked editor lost is taken back unless it went elsewhere.
+  // The focus the editor lost is taken back unless it went elsewhere.
   function refocusEditor(): void {
     const active = document.activeElement;
     if (
@@ -283,9 +293,10 @@
       }),
     });
     view = v;
-    const forget = registerPasteTarget(v, (text) =>
-      paste.pasteText(STICKY_KEY, v.state, text),
-    );
+    const forget = registerPasteTarget(v, (text) => {
+      settleComposed(v);
+      paste.pasteText(STICKY_KEY, v.state, text);
+    });
     onview?.(v);
     // DEV-only: expose this view to the automation hook. Dynamic import so the
     // registry (and its callers) are absent from the production bundle.
@@ -336,17 +347,51 @@
     const ext = cmPhraseExtension();
     const sig = cmPhraseSignature();
     if (view !== undefined && sig !== appliedPhrases) {
-      appliedPhrases = sig;
-      // The phrase change rebuilds the view, so put the scroll position back.
-      const top = view.scrollDOM.scrollTop;
-      view.dispatch({ effects: phraseCompartment.reconfigure(ext) });
-      const restoring = view;
-      // Runs after CodeMirror's own measure pass, which moves the scroll.
-      requestAnimationFrame(() => {
-        restoring.scrollDOM.scrollTop = top;
-      });
+      void applyPhrases(view, ext, sig);
     }
   });
+  // A composition took the focus away to end, and it is still to be given back.
+  let phraseFocus = false;
+  async function applyPhrases(
+    shown: EditorView,
+    ext: Extension,
+    sig: string,
+  ): Promise<void> {
+    const composing = shown.compositionStarted;
+    const waits = !composing && composedWaits(shown);
+    // CodeMirror sets its whole state anew, so a composition is ended first.
+    if (composing) {
+      if (shown.root.activeElement === shown.contentDOM) {
+        phraseFocus = true;
+      }
+      await settleViewComposition(shown);
+    } else if (waits) {
+      // Nothing is written inside the effect.
+      await Promise.resolve();
+    }
+    if (view !== shown) {
+      phraseFocus = false;
+      return;
+    }
+    if (sig === cmPhraseSignature() && sig !== appliedPhrases) {
+      if (composing || waits) {
+        settleComposed(shown);
+      }
+      appliedPhrases = sig;
+      // The phrase change rebuilds the view, so put the scroll position back.
+      const top = shown.scrollDOM.scrollTop;
+      shown.dispatch({ effects: phraseCompartment.reconfigure(ext) });
+      // Runs after CodeMirror's own measure pass, which moves the scroll.
+      requestAnimationFrame(() => {
+        shown.scrollDOM.scrollTop = top;
+      });
+    }
+    // Also with nothing to apply: the language may have been changed back.
+    if (phraseFocus) {
+      phraseFocus = false;
+      refocusEditor();
+    }
+  }
   // Swap the language extension in place; never recreate the view.
   $effect(() => {
     const next = lang;
@@ -439,7 +484,7 @@
     width: 1em;
     height: 1em;
     border: 1px solid var(--sticky-fg);
-    border-radius: 3px;
+    border-radius: min(3px, 0.2715em);
     color: var(--sticky-fg);
     font-family: system-ui, sans-serif;
     font-size: 0.85em;
