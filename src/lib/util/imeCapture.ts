@@ -5,7 +5,12 @@
 // CodeMirror clamps the caret; its changes are captured, undone when it ends,
 // and the committed text is replayed at the real caret.
 
-import { ChangeSet, type EditorSelection, type Text } from '@codemirror/state';
+import {
+  ChangeSet,
+  type EditorSelection,
+  type SelectionRange,
+  type Text,
+} from '@codemirror/state';
 /** The changes a composition made since the capture began, composed into one
  *  change set over the document the capture started from. */
 export interface ImeCapture {
@@ -25,16 +30,43 @@ export function accumulate(
 }
 /** The text the composition committed and the changes that put the document back
  *  as it was when the capture began. A composition that was cancelled leaves
- *  nothing to commit and nothing to revert. */
+ *  nothing to commit and nothing to revert. `startSelection` is the main
+ *  selection the composition began on. */
 export function finishCapture(
   startDoc: Text,
+  startSelection: SelectionRange,
   changes: ChangeSet,
 ): { committed: string; revert: ChangeSet } {
-  let committed = '';
-  changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
-    committed += inserted.toString();
+  return {
+    committed: committedText(startDoc, startSelection, changes),
+    revert: changes.invert(startDoc),
+  };
+}
+function committedText(
+  startDoc: Text,
+  { from, to }: SelectionRange,
+  changes: ChangeSet,
+): string {
+  if (changes.empty) {
+    return '';
+  }
+  // What stands in place of the selection, when the rest is as it was. The
+  // change set does not tell: a preview equal to the next character can be
+  // cancelled by deleting that character instead.
+  const end = changes.apply(startDoc);
+  const tail = startDoc.length - to;
+  if (
+    end.length >= from + tail &&
+    end.sliceString(0, from) === startDoc.sliceString(0, from) &&
+    end.sliceString(end.length - tail) === startDoc.sliceString(to)
+  ) {
+    return end.sliceString(from, end.length - tail);
+  }
+  let inserted = '';
+  changes.iterChanges((_fromA, _toA, _fromB, _toB, text) => {
+    inserted += text.toString();
   });
-  return { committed, revert: changes.invert(startDoc) };
+  return inserted;
 }
 /** Whether a pointer selection joins the replay queue: the input before it has
  *  not reached the core yet, or a composition is open. */
@@ -137,7 +169,7 @@ export function updateActions(s: {
  *  the window back to the caret does not stop it either: the keys typed while it
  *  runs compose in the old window, and the new one goes in after the commit. Any
  *  other swap running, or a queue being replayed, does stop it, except while
- *  the replay waits for the core to answer a bracket key. */
+ *  the drain waits with its item still queued. */
 export function captureStartAllowed(s: {
   capturing: boolean;
   locked: boolean;
@@ -152,18 +184,19 @@ export function captureStartAllowed(s: {
   outside: boolean;
   /** A Select All waits to run, which takes no new input. */
   selectAllPending: boolean;
-  /** The drain waits for the core to answer a bracket key. A composition that
-   *  starts then is captured, and its text keeps its place behind the key. */
-  bracketPending: boolean;
+  /** The drain waits for a queued selection, a mapping or the core's answer to
+   *  a key. A composition that starts then is captured, and its text keeps its
+   *  place behind the item waited for. */
+  drainWaits: boolean;
 }): boolean {
   return (
     !s.selectAllPending &&
     !s.capturing &&
     !s.locked &&
-    (!s.draining || s.bracketPending) &&
+    (!s.draining || s.drainWaits) &&
     s.holds === 0 &&
     s.wanted &&
-    (s.replaySwap || (!s.swapping && s.outside) || s.bracketPending)
+    (s.replaySwap || (!s.swapping && s.outside) || s.drainWaits)
   );
 }
 /** What the focus-out timer does when it fires for a capture: 'end' ends it,

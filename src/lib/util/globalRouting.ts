@@ -110,6 +110,7 @@ import {
 import { offscreenArrowKeys } from '../editor/offscreenArrow';
 import { shiftTabKey, tabKey } from '../editor/keymap';
 import {
+  COALESCE_MS,
   decideNewGroup,
   type GroupCurrent,
   type GroupPrev,
@@ -261,6 +262,21 @@ export function groupDecision(s: {
     return false;
   }
   return s.forceNewGroup || decideNewGroup(s.prev, s.current);
+}
+/** Whether a composing edit goes on with the undo group of the composition
+ *  before it. Text replayed from a captured composition does so only directly
+ *  behind it: soon after, and with no other change to the core in between. */
+export function joinsComposition(s: {
+  prevComposing: boolean;
+  /** This edit or the one before it is replayed. */
+  replayed: boolean;
+  elapsed: number;
+  coreChanged: boolean;
+}): boolean {
+  return (
+    s.prevComposing &&
+    (!s.replayed || (s.elapsed <= COALESCE_MS && !s.coreChanged))
+  );
 }
 /** Whether the flag that joins the next edit to the global delete before it
  *  survives the drain's next step: only a step that waits for the edit or runs
@@ -884,8 +900,8 @@ export interface DequeueInput {
   win: WindowLines;
   /** The view was left where it is on purpose (see `drainStep`). */
   keptScroll?: boolean | undefined;
-  /** A step moved the selection and may not have shown it: the window is read
-   *  around the selection before a bracket key looks for its partner. */
+  /** A step moved the selection and the window does not hold it: the window is
+   *  read around the selection before a bracket key, an undo or a redo. */
   revealOwed?: boolean | undefined;
 }
 /** The next step for the queue's head. An item that works on the whole file is
@@ -908,6 +924,15 @@ export function dequeueStep(i: DequeueInput): {
           win: i.win,
         });
   const busy = i.swapping || i.holds > 0;
+  // An undo acts on what the window shows, so the window follows first.
+  const undoes =
+    i.item?.kind === 'undo' ||
+    i.item?.kind === 'redo' ||
+    action.type === 'undo' ||
+    action.type === 'redo';
+  if (undoes && !busy && !i.composing && i.revealOwed === true && !i.ready) {
+    return { step: 'swap', action };
+  }
   switch (action.type) {
     case 'drop':
       return { step: 'drop', action };
@@ -963,6 +988,10 @@ export function shadowStep(
   i: Omit<DequeueInput, 'swapping' | 'holds' | 'composing'>,
 ): ReturnType<typeof dequeueStep> {
   const r = dequeueStep({ ...i, swapping: false, holds: 0, composing: false });
+  // The shadow's window has no reveal to wait for before a bracket key.
+  if (r.action.type === 'bracket') {
+    return { step: 'bracket', action: r.action };
+  }
   return r.step === 'clipCopy' ? { step: 'global', action: r.action } : r;
 }
 /** What the drain does once the core has answered a bracket key. 'here' sets

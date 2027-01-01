@@ -130,6 +130,7 @@
     replayStartAction,
     replayWanted as replayStateWanted,
     resumeAction,
+    stillOwed,
     settledState,
     swapEndAction,
     undoStart,
@@ -165,6 +166,7 @@
     globalSelectAction,
     globalStartAction,
     groupDecision,
+    joinsComposition,
     inputOutside as inputOutsideOf,
     isReindentChain,
     joinAfterStep,
@@ -614,6 +616,10 @@
   let globalCalls = 0;
   let bracketCalls = 0;
   let prevComposing = false;
+  // Whether that edit was the text of a replayed composition, and the head of
+  // the change log in front of it.
+  let prevReplayed = false;
+  let prevLogHead = -1;
   // Applies queued or running, for the exits that must not leave with one in
   // flight.
   let pendingApplies = 0;
@@ -959,7 +965,13 @@
           pendingIme: () => pendingIme,
           late: () => Date.now() < lateUntil,
           replayPending: () => replayPending,
-          draining: () => draining,
+          draining: () =>
+            draining &&
+            !(
+              drainWaits &&
+              lateBehind !== null &&
+              replayQueue.includes(lateBehind)
+            ),
           keyActive: () => keyActive,
           keydown: () => currentKeydown,
           globalSel: () => globalSel,
@@ -1279,8 +1291,19 @@
     return edits;
   }
   // Whether the edit opens a new undo group, shared by both views.
-  function groupFor(update: ViewUpdate, composing: boolean): boolean {
+  function groupFor(update: ViewUpdate, viewComposing: boolean): boolean {
     const now = Date.now();
+    const replayed = update.transactions.some(
+      (tr) => tr.annotation(composedMark) === true,
+    );
+    const composing = viewComposing || replayed;
+    const joins = joinsComposition({
+      prevComposing,
+      replayed: replayed || prevReplayed,
+      elapsed: now - lastApplyTime,
+      // The edit before this one added a single entry to the log.
+      coreChanged: logHead() !== prevLogHead + 1,
+    });
     const kind = editKind(update);
     // A Replace is a step of its own, however soon it follows other typing; the
     // text typed over a selection joins the global delete that cleared it.
@@ -1296,7 +1319,7 @@
         time: now,
         kind,
         composing,
-        compositionStart: composing && !prevComposing,
+        compositionStart: composing && !joins,
       },
     });
     joinNextApply = false;
@@ -1304,6 +1327,8 @@
     lastApplyTime = now;
     lastEditKind = kind;
     prevComposing = composing;
+    prevReplayed = replayed;
+    prevLogHead = logHead();
     return newGroup;
   }
   // Hand edits made in a view to the core. `shown` is whether the main view
@@ -1416,7 +1441,13 @@
     }
     const start = undoStart({
       replayingKey,
-      queued: replayPending || capture !== null || swapping || shadow !== null,
+      // An earlier undo's hold lasts until the window it leaves is in.
+      queued:
+        replayPending ||
+        capture !== null ||
+        swapping ||
+        shadow !== null ||
+        queuingHolds > 0,
       composing: composingInWindow({
         started: view?.compositionStarted === true,
         capturing: capture !== null,
@@ -1785,7 +1816,8 @@
     mapping: Promise<void> | null;
   }
   type ReplayItem =
-    | { kind: 'text'; text: string; userEvent: string }
+    // `composed` marks what a captured composition committed.
+    | { kind: 'text'; text: string; userEvent: string; composed?: true }
     | {
         kind: 'key';
         event: KeyboardEvent;
@@ -1837,11 +1869,16 @@
   const captureMark = Annotation.define<boolean>();
   // Marks a transaction the replay dispatches for input accepted earlier.
   const replayDispatchMark = Annotation.define<boolean>();
+  // Marks the replayed text of a composition.
+  const composedMark = Annotation.define<boolean>();
   // An input method key came and no composition has started yet.
   let pendingIme = false;
   // Until then, the last text of a capture that ended may still arrive.
   let lateUntil = 0;
   const LATE_MS = 100;
+  // The queue item that text stands behind. Once it has left the queue, the
+  // composition is in the view and the text belongs there too.
+  let lateBehind: ReplayItem | null = null;
   // A capture whose composition runs this long with focus away is ended.
   const FOCUS_OUT_CAPTURE_LIMIT_MS = 30_000;
   // Counts the captures started, so a timer can tell its capture from a later one.
@@ -2130,7 +2167,11 @@
     if (heldCaret === null && last === null) {
       heldCaret = { anchor: prev.anchor, head: prev.head };
     }
+    const tail = replayQueue.items[replayQueue.length - 1];
     replayQueue.enqueueSelect(item);
+    if (lateBehind !== null && lateBehind === tail && tail.kind === 'select') {
+      lateBehind = item;
+    }
     if (unmoved.length > 0) {
       const jobs = unmoved.map((key) => coreEndOf(globalSel[key]));
       item.mapping = mapEnds(
@@ -2237,16 +2278,20 @@
     releaseResolved();
     heldCaret = null;
     reloadAsked = null;
-    replayPending = false;
+    endQueue();
     replaySwapActive = false;
-    keptScroll = false;
-    revealOwed = false;
     partnerOwed = null;
     clearTimeout(replayTimer);
     replayTimer = undefined;
     trimLog();
     wakeShadow();
     notifySettled();
+  }
+  // The queue is through or dropped: nothing is owed to it any more.
+  function endQueue(): void {
+    replayPending = false;
+    revealOwed = false;
+    keptScroll = false;
   }
   // The line the window is read around to show the selection: a selection no
   // window holds, or one with an end the window cannot show, is shown at its
@@ -2295,6 +2340,7 @@
       reloadAsked = asked;
     }
     replaySwapActive = true;
+    keptScroll = false;
     void loadWindow(target, 'reveal');
     // The keys that got here may have come with focus on <body>.
     hadFocusAtSwap = true;
@@ -2370,12 +2416,34 @@
       editSeq,
     );
   }
+  // Whether the window `win` holds the selection `sel`, or shows its head when
+  // an operation on it runs in the core.
+  function windowHoldsSel(sel: LineSelection, win: WindowLines): boolean {
+    return replayReady(
+      sel,
+      win.startLine,
+      win.lineCount,
+      win.holes,
+      undefined,
+      win.endsFile,
+    );
+  }
+  // Whether the window has still to follow the selection.
+  function owedNow(): boolean {
+    return (
+      revealOwed &&
+      view !== undefined &&
+      !windowHoldsSel(globalSel, windowFor(view.state))
+    );
+  }
   // Carry on with the queued input once nothing holds it back: swap back to
   // the selection when the queue's head needs the caret and the window does not
-  // hold it, else drain the queue.
+  // hold it, else drain the queue. Nothing runs in a view that a captured
+  // composition is changing: its end carries on.
   function resumeReplay(): void {
     if (
       !replayPending ||
+      capture !== null ||
       swapping ||
       draining ||
       shadow !== null ||
@@ -2391,6 +2459,8 @@
     const action = resumeAction(
       replayQueue.head?.kind ?? null,
       replayWindowReady(view),
+      keptScroll,
+      owedNow(),
     );
     if (action === 'swap') {
       startReplaySwap();
@@ -2443,7 +2513,10 @@
         {
           userEvent: item.userEvent,
           scrollIntoView: true,
-          annotations: replayDispatchMark.of(true),
+          annotations:
+            item.composed === true
+              ? [replayDispatchMark.of(true), composedMark.of(true)]
+              : replayDispatchMark.of(true),
         },
       );
     } else if (item.kind === 'key') {
@@ -2582,33 +2655,72 @@
     lastLive = liveSelection(v.state);
     heldCaret = null;
   }
+  // What a step of the drain does once it has waited with `item` left at the
+  // queue's head: 'again' judges the queue anew, 'stop' leaves it to a captured
+  // composition, 'go' carries on. Nothing may be awaited before what follows.
+  function lookAfterWait(
+    v: EditorView,
+    item: ReplayItem,
+  ): 'again' | 'stop' | 'go' {
+    if (
+      locked ||
+      swapping ||
+      holds > 0 ||
+      view !== v ||
+      replayQueue.head !== item
+    ) {
+      return 'again';
+    }
+    return capture !== null ? 'stop' : 'go';
+  }
   // A pointer selection that has caught up with the core takes effect: the
   // view shows it when its window holds both ends, and the global selection is
   // set either way. Otherwise the next step brings the window to it.
-  async function runSelect(v: EditorView, item: SelectItem): Promise<void> {
-    await applyChain;
-    await mapped(item);
-    if (locked || view !== v) {
-      return;
-    }
-    const place = await placeSelect(v, mainGeometry(), item);
-    if (locked || view !== v) {
-      return;
-    }
-    heldCaret = null;
-    if (place.doc !== null) {
-      setViewSelection(v, place.doc.anchor, place.doc.head, item.undirectional);
-      lastLive = liveSelection(v.state);
-      setGlobalSel(toGlobalSelection(lastLive, windowStartLine), 'runSelectA');
-    } else {
-      setGlobalSel(
-        placedGlobal(place.global, item.undirectional),
-        'runSelectB',
-      );
-      if (place.onLoadedLines) {
-        // An end is hidden: the view draws it at the edge of its marker.
-        alignViewToGlobal(v);
+  async function runSelect(
+    v: EditorView,
+    item: SelectItem,
+  ): Promise<'again' | 'stop' | 'go'> {
+    drainWaits = true;
+    try {
+      await applyChain;
+      await mapped(item);
+      // A view that holds a composition's preview must not be read.
+      const before = lookAfterWait(v, item);
+      if (before !== 'go') {
+        return before;
       }
+      const place = await placeSelect(v, mainGeometry(), item);
+      const after = lookAfterWait(v, item);
+      if (after !== 'go') {
+        return after;
+      }
+      replayQueue.take();
+      heldCaret = null;
+      if (place.doc !== null) {
+        setViewSelection(
+          v,
+          place.doc.anchor,
+          place.doc.head,
+          item.undirectional,
+        );
+        lastLive = liveSelection(v.state);
+        setGlobalSel(
+          toGlobalSelection(lastLive, windowStartLine),
+          'runSelectA',
+        );
+      } else {
+        setGlobalSel(
+          placedGlobal(place.global, item.undirectional),
+          'runSelectB',
+        );
+        if (place.onLoadedLines) {
+          // An end is hidden: the view draws it at the edge of its marker.
+          alignViewToGlobal(v);
+        }
+      }
+      return 'go';
+    } finally {
+      drainWaits = false;
     }
   }
   // --- Global operations -----------------------------------------------------
@@ -2653,9 +2765,13 @@
     }
     const route = routeOf(item, globalSel);
     // A bracket key is judged by the selection once an earlier step has shown
-    // it.
-    if (route.type === 'bracket') {
-      return !revealOwed;
+    // it, and so is an undo key routed by a selection too large for a window.
+    if (
+      route.type === 'bracket' ||
+      route.type === 'undo' ||
+      route.type === 'redo'
+    ) {
+      return !owedNow();
     }
     return route.type !== 'normal';
   }
@@ -3136,10 +3252,17 @@
     v: EditorView,
     item: ReplayItem,
     spec: SelectSpec,
-  ): Promise<void> {
-    const end = await selectEnd(spec);
-    if (locked || view !== v) {
-      return;
+  ): Promise<'again' | 'stop' | 'go'> {
+    let end: LinePos;
+    drainWaits = true;
+    try {
+      end = await selectEnd(spec);
+    } finally {
+      drainWaits = false;
+    }
+    const next = lookAfterWait(v, item);
+    if (next !== 'go') {
+      return next;
     }
     const out = globalSelectAction(spec, globalSel, end);
     heldCaret = null;
@@ -3153,6 +3276,7 @@
         }),
       });
     }
+    return 'go';
   }
   // Replay swaps in a row that left the selection outside the window.
   let swapStreak = 0;
@@ -3160,13 +3284,14 @@
   // scroll ran, or a Re-indent key that does nothing was dropped. The drain's
   // empty queue then ends without a swap back to the selection.
   let keptScroll = false;
-  // A step of the drain moved the selection and may not have shown it. A
-  // bracket key then waits for the swap that shows it, and a Re-indent key that
-  // does nothing does not keep the view where it is.
+  // A step of the queue moved the selection, and no window has been read around
+  // it since or holds it. Read through `owedNow`: a bracket key, an undo and a
+  // redo then wait for the swap that shows it, and a Re-indent key that does
+  // nothing does not keep the view where it is.
   let revealOwed = false;
-  // The drain waits for the core to answer a bracket key; a composition that
-  // starts meanwhile is captured and keeps its place behind the key.
-  let bracketPending = false;
+  // The drain waits with its item still queued; a composition that starts
+  // meanwhile is captured and keeps its place behind the item.
+  let drainWaits = false;
   // Replay the queue in order once the swap is over. New input keeps being
   // queued until the queue is empty. A swap or an undo that begins meanwhile
   // pauses the drain; its end resumes it. An item that needs the caret finding
@@ -3215,7 +3340,7 @@
           totalLines,
           win: mainWindow(),
           keptScroll,
-          revealOwed,
+          revealOwed: owedNow(),
         });
         joinNextApply = joinAfterStep(joinNextApply, step);
         keptScroll = keptScrollAfter(
@@ -3224,14 +3349,14 @@
             head?.kind === 'key' &&
             isReindentChain(commandsOf(head), panelOpen(), ownCommands),
           keptScroll,
-          revealOwed,
+          owedNow(),
         );
         if (step === 'wait') {
           return;
         }
         if (step === 'done') {
           swapStreak = 0;
-          replayPending = false;
+          endQueue();
           return;
         }
         if (step === 'swap') {
@@ -3313,12 +3438,18 @@
             // A copy leaves the selection where it was, so with nothing
             // queued behind it the window stays too.
             swapStreak = 0;
-            replayPending = false;
+            endQueue();
             return;
           }
         } else if (step === 'keySelect') {
           if (action.type === 'select') {
-            await runKeySelect(v, head, action.select);
+            const next = await runKeySelect(v, head, action.select);
+            if (next === 'stop') {
+              return;
+            }
+            if (next === 'again') {
+              continue;
+            }
           }
           revealOwed = !replayWindowReady(v);
         } else if (step === 'bracket') {
@@ -3334,12 +3465,25 @@
           }
         } else if (step === 'map') {
           if (head.kind === 'select' && head.mapping !== null) {
-            await head.mapping;
+            drainWaits = true;
+            try {
+              await head.mapping;
+            } finally {
+              drainWaits = false;
+            }
+            if (lookAfterWait(v, head) === 'stop') {
+              return;
+            }
           }
         } else if (step === 'select') {
-          replayQueue.take();
           if (head.kind === 'select') {
-            await runSelect(v, head);
+            const next = await runSelect(v, head);
+            if (next === 'stop') {
+              return;
+            }
+            if (next === 'again') {
+              continue;
+            }
           }
           trimLog();
           revealOwed = !replayWindowReady(v);
@@ -3411,7 +3555,7 @@
     if (gate.type === 'core') {
       const seq = editSeq;
       const asked = heldSelection(globalSel).head;
-      bracketPending = true;
+      drainWaits = true;
       try {
         await applyChain;
         if (locked || view !== v) {
@@ -3434,7 +3578,7 @@
         }
         return 'again';
       } finally {
-        bracketPending = false;
+        drainWaits = false;
       }
       if (
         locked ||
@@ -3532,6 +3676,8 @@
     // An undo a replayed key started.
     keyUndo: Promise<void> | null;
     busy: boolean;
+    // Its window has still to follow its selection (see `revealOwed`).
+    left: boolean;
   }
   let shadow: Shadow | null = null;
 
@@ -3664,9 +3810,18 @@
     sh.live = liveSelection(sh.view.state);
     sh.g.endLine = sh.g.startLine + sh.view.state.doc.lines;
   }
+  function shadowHolds(sh: Shadow): boolean {
+    return windowHoldsSel(sh.sel, {
+      startLine: sh.g.startLine,
+      lineCount: sh.view.state.doc.lines,
+      holes: windowHoles(sh.view.state, sh.g.startLine),
+      endsFile: sh.endsFile,
+    });
+  }
   function createShadow(
     res: WindowRead,
     readFor: LineSelection | null,
+    owes: boolean,
   ): Shadow {
     devTrace(`createShadow start=${res.start_line} chars=${res.text.length}`);
     const host = document.createElement('div');
@@ -3705,10 +3860,12 @@
       wake: null,
       keyUndo: null,
       busy: false,
+      left: owes,
     };
     shadow = sh;
     try {
       placeShadow(sh, res, readFor);
+      sh.left = sh.left && !shadowHolds(sh);
     } catch (e) {
       // runShadow never gets the instance, so nothing else would remove it.
       shadow = null;
@@ -4079,6 +4236,7 @@
           decision,
           totalLines,
           win,
+          revealOwed: sh.left,
         });
         joinNextApply = joinAfterStep(joinNextApply, step);
         if (step === 'wait' || step === 'done') {
@@ -4098,6 +4256,7 @@
               ? windowStartFor(sh.sel, totalLines) + MARGIN_LINES
               : sh.sel.head.line,
           );
+          sh.left = false;
           continue;
         }
         streak = 0;
@@ -4166,6 +4325,9 @@
             await undone;
           }
         }
+        sh.left =
+          (sh.left || step === 'keySelect' || step === 'select') &&
+          !shadowHolds(sh);
         notifyFlushWaiters();
       }
     } finally {
@@ -4180,8 +4342,9 @@
   async function runShadow(
     res: WindowRead,
     readFor: LineSelection | null,
+    owes: boolean,
   ): Promise<GlobalStop | null> {
-    const sh = createShadow(res, readFor);
+    const sh = createShadow(res, readFor, owes);
     try {
       for (;;) {
         const stop = await shadowDrain(sh);
@@ -4652,7 +4815,7 @@
         wanted: replayWanted(),
         outside: inputOutside(v.state),
         selectAllPending: selectAllGate.pending(),
-        bracketPending,
+        drainWaits,
       })
     ) {
       return;
@@ -4705,7 +4868,7 @@
     }
     let committed = '';
     if (v !== undefined && !locked) {
-      const done = finishCapture(start.doc, cap.changes);
+      const done = finishCapture(start.doc, start.selection.main, cap.changes);
       committed = done.committed;
       if (!cap.changes.empty) {
         // A composition over a placeholder dropped its hole: the revert puts the
@@ -4747,7 +4910,10 @@
       kind: 'text',
       text: committed,
       userEvent: 'input.type',
+      composed: true,
     };
+    lateBehind =
+      committed !== '' ? text : (replayQueue.items[slot - 1] ?? null);
     if (slot === -1) {
       if (committed !== '') {
         replayQueue.enqueue(text);
@@ -4764,7 +4930,7 @@
       holds === 0 &&
       replayTimer === undefined
     ) {
-      replayPending = false;
+      endQueue();
     }
     wakeShadow();
     notifySettled();
@@ -4774,8 +4940,8 @@
     // A swap or the shadow still running carries on with the queue. With the
     // window already on the caret the queue goes in now, so the next
     // composition of the run is typed after it as plain input. A drain that
-    // waits for the core's answer to a bracket key carries on itself.
-    if (swapping || shadow !== null || bracketPending) {
+    // waits with its item queued carries on itself.
+    if (swapping || shadow !== null || drainWaits) {
       return;
     }
     if (replayQueue.length > 0 && v !== undefined && inputOutside(v.state)) {
@@ -5166,6 +5332,11 @@
     pendingIme = false;
     let pendingOp = op;
     let globalRan = false;
+    // The selection the range was chosen around, when it was.
+    let around: LineSelection | null =
+      mode === 'reveal' && opts?.keepScroll !== true ? globalSel : null;
+    // A shadow moves the selection, maybe after the range was chosen.
+    let shadowRan = false;
     try {
       let res: WindowRead;
       let readFor: LineSelection | null = null;
@@ -5222,6 +5393,7 @@
             WINDOW_LINES,
             MARGIN_LINES,
           );
+          around = opts?.keepScroll === true ? null : globalSel;
         }
         const seq = editSeq;
         try {
@@ -5253,7 +5425,18 @@
           // anything changed the core since the read, read again. A whole-file
           // operation the shadow stopped at runs here, and the window is read
           // again around the selection it leaves.
-          const stop = await runShadow(res, readFor);
+          const stop = await runShadow(
+            res,
+            readFor,
+            stillOwed({
+              pending: replayPending,
+              owed: revealOwed,
+              shadowRan,
+              around: sameSelection(around, globalSel),
+              ready: false,
+            }),
+          );
+          shadowRan = true;
           await applyChain;
           if (locked || view === undefined) {
             endSwap();
@@ -5273,6 +5456,7 @@
                 WINDOW_LINES,
                 MARGIN_LINES,
               );
+              around = globalSel;
               continue;
             }
           }
@@ -5346,6 +5530,7 @@
             WINDOW_LINES,
             MARGIN_LINES,
           );
+          around = globalSel;
           continue;
         }
         if (verdict === 'mark' && owed !== null) {
@@ -5367,7 +5552,6 @@
       // the view shows the caret again.
       unshownFrom = null;
       heldCaret = null;
-      revealOwed = false;
       trimLog();
       // buildState reads `swapping`, so the fresh state starts read-only (or,
       // in the swap back to the caret, open to a captured composition only)
@@ -5392,6 +5576,18 @@
         lineLength: (local) => lineLength(fresh, local),
       });
       setGlobalSel(swapped.global, 'selectionAfterSwap');
+      revealOwed = stillOwed({
+        pending: replayPending,
+        owed: revealOwed,
+        shadowRan,
+        around: sameSelection(around, globalSel),
+        ready: windowHoldsSel(globalSel, {
+          startLine: windowStartLine,
+          lineCount: fresh.doc.lines,
+          holes: windowHoles(fresh, windowStartLine),
+          endsFile: windowEndsFile,
+        }),
+      });
       devTrace(
         `loadWindow setState before lines=${fresh.doc.lines} chars=${fresh.doc.length}`,
       );
@@ -7284,7 +7480,8 @@
   }
   // Resolves once everything queued before the open composition (all of it,
   // with none open) is in the core, leaving the composition open. Starts the
-  // swap back to the caret when input is queued and nothing runs. What is
+  // swap back to the caret when input is queued and nothing runs; with a
+  // composition captured its shadow is what runs the queue. What is
   // queued behind the composition's slot follows its commit.
   export async function flushed(): Promise<void> {
     for (;;) {
@@ -7313,6 +7510,8 @@
         if (replayTimer !== undefined) {
           clearTimeout(replayTimer);
           replayTimer = undefined;
+          startReplaySwap();
+        } else if (capture !== null) {
           startReplaySwap();
         } else {
           resumeReplay();
