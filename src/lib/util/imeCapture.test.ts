@@ -59,7 +59,11 @@ describe('finishCapture', () => {
       { from: 0, to: 1, insert: 'にほ' },
       { from: 0, to: 2, insert: 'にほん' },
     ]);
-    const done = finishCapture(start.doc, capture.changes);
+    const done = finishCapture(
+      start.doc,
+      start.selection.main,
+      capture.changes,
+    );
     expect(done.committed).toBe('にほん');
     expect(end.doc.toString()).toBe('にほんabc\ndef');
     expect(end.update({ changes: done.revert }).state.doc.toString()).toBe(
@@ -73,7 +77,11 @@ describe('finishCapture', () => {
       [{ from: 0, to: 3, insert: 'あ' }],
       EditorSelection.single(0, 3),
     );
-    const done = finishCapture(start.doc, capture.changes);
+    const done = finishCapture(
+      start.doc,
+      start.selection.main,
+      capture.changes,
+    );
     expect(done.committed).toBe('あ');
     expect(end.doc.toString()).toBe('あ\ndef');
     expect(end.update({ changes: done.revert }).state.doc.toString()).toBe(
@@ -87,14 +95,22 @@ describe('finishCapture', () => {
       { from: 0, to: 1, insert: 'に' },
       { from: 0, to: 1, insert: '' },
     ]);
-    const done = finishCapture(start.doc, capture.changes);
+    const done = finishCapture(
+      start.doc,
+      start.selection.main,
+      capture.changes,
+    );
     expect(done.committed).toBe('');
     expect(done.revert.empty).toBe(true);
   });
 
   it('has nothing to commit before any change came', () => {
     const start = EditorState.create({ doc: 'abc' });
-    const done = finishCapture(start.doc, startCapture(3).changes);
+    const done = finishCapture(
+      start.doc,
+      start.selection.main,
+      startCapture(3).changes,
+    );
     expect(done.committed).toBe('');
     expect(done.revert.empty).toBe(true);
   });
@@ -103,7 +119,9 @@ describe('finishCapture', () => {
     const { start, capture } = compose('abc', [
       { from: 0, to: 0, insert: '　' },
     ]);
-    expect(finishCapture(start.doc, capture.changes).committed).toBe('　');
+    expect(
+      finishCapture(start.doc, start.selection.main, capture.changes).committed,
+    ).toBe('　');
   });
 
   it('commits the text at the far end of the window as well', () => {
@@ -112,11 +130,96 @@ describe('finishCapture', () => {
       [{ from: 7, to: 7, insert: 'ん' }],
       EditorSelection.single(7),
     );
-    const done = finishCapture(start.doc, capture.changes);
+    const done = finishCapture(
+      start.doc,
+      start.selection.main,
+      capture.changes,
+    );
     expect(done.committed).toBe('ん');
     expect(end.update({ changes: done.revert }).state.doc.toString()).toBe(
       'abc\ndef',
     );
+  });
+
+  it('commits nothing when no change came, whatever is selected', () => {
+    for (const selection of [
+      EditorSelection.single(1),
+      EditorSelection.single(0, 3),
+    ]) {
+      const start = EditorState.create({ doc: 'abc', selection });
+      const done = finishCapture(
+        start.doc,
+        start.selection.main,
+        startCapture(3).changes,
+      );
+      expect(done.committed).toBe('');
+    }
+  });
+
+  // The DOM may report the next character deleted in place of the preview.
+  it('commits nothing for a cancelled preview equal to the next character', () => {
+    const { start, end, capture } = compose('ab', [
+      { from: 0, to: 0, insert: 'a' },
+      { from: 1, to: 2, insert: '' },
+    ]);
+    expect(end.doc.toString()).toBe('ab');
+    expect(
+      finishCapture(start.doc, start.selection.main, capture.changes).committed,
+    ).toBe('');
+  });
+
+  it('commits what is left of a shortened preview equal to the next character', () => {
+    const { start, end, capture } = compose('bc', [
+      { from: 0, to: 0, insert: 'ab' },
+      { from: 2, to: 3, insert: '' },
+    ]);
+    expect(end.doc.toString()).toBe('abc');
+    expect(
+      finishCapture(start.doc, start.selection.main, capture.changes).committed,
+    ).toBe('a');
+  });
+
+  it('commits the whole new text over a selection that ends like it', () => {
+    const { start, end, capture } = compose(
+      'abcz',
+      [{ from: 0, to: 1, insert: 'x' }],
+      EditorSelection.single(0, 2),
+    );
+    expect(end.doc.toString()).toBe('xbcz');
+    expect(
+      finishCapture(start.doc, start.selection.main, capture.changes).committed,
+    ).toBe('xb');
+  });
+
+  it('commits nothing when a composition over a selection is cancelled', () => {
+    const { start, capture } = compose(
+      'abc',
+      [
+        { from: 0, to: 2, insert: 'に' },
+        { from: 0, to: 1, insert: '' },
+      ],
+      EditorSelection.single(0, 2),
+    );
+    expect(
+      finishCapture(start.doc, start.selection.main, capture.changes).committed,
+    ).toBe('');
+  });
+
+  it('commits the inserted text of a change outside the selection', () => {
+    for (const [selection, from] of [
+      [EditorSelection.single(0), 2],
+      [EditorSelection.single(3), 0],
+    ] as const) {
+      const { start, capture } = compose(
+        'abc',
+        [{ from, to: from, insert: 'z' }],
+        selection,
+      );
+      expect(
+        finishCapture(start.doc, start.selection.main, capture.changes)
+          .committed,
+      ).toBe('z');
+    }
   });
 });
 
@@ -322,7 +425,7 @@ describe('captureStartAllowed', () => {
     wanted: true,
     outside: true,
     selectAllPending: false,
-    bracketPending: false,
+    drainWaits: false,
   };
   it('captures a composition that starts with the caret outside', () => {
     expect(captureStartAllowed(ready)).toBe(true);
@@ -375,8 +478,8 @@ describe('captureStartAllowed', () => {
       expect(captureStartAllowed({ ...ready, ...over })).toBe(false);
     });
   }
-  describe('while the drain waits for the answer to a bracket key', () => {
-    const waiting = { ...ready, draining: true, bracketPending: true };
+  describe('while the drain waits with its item queued', () => {
+    const waiting = { ...ready, draining: true, drainWaits: true };
     it('captures a composition although the queue is being replayed', () => {
       expect(captureStartAllowed(waiting)).toBe(true);
     });
@@ -458,7 +561,7 @@ describe('the shadow leaves the capture and late-input rules as they were', () =
     wanted: true,
     outside: false,
     selectAllPending: false,
-    bracketPending: false,
+    drainWaits: false,
   };
   it('captures the next composition of the run', () => {
     expect(captureStartAllowed(duringShadow)).toBe(true);
@@ -610,7 +713,7 @@ describe('compositionStartAction', () => {
       wanted: true,
       outside: true,
       selectAllPending: false,
-      bracketPending: false,
+      drainWaits: false,
     };
     expect(captureStartAllowed(afterEnd)).toBe(true);
     expect(captureStartAllowed({ ...afterEnd, draining: true })).toBe(false);

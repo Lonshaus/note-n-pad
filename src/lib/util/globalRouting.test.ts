@@ -48,6 +48,7 @@ import {
   globalSelectAction,
   globalStartAction,
   groupDecision,
+  joinsComposition,
   inputOutside,
   isReindentChain,
   joinAfterStep,
@@ -69,6 +70,7 @@ import {
   type SelectSpec,
   type WindowLines,
 } from './globalRouting';
+import { COALESCE_MS } from './windowedEdit';
 import {
   commandChain,
   composingInWindow,
@@ -904,6 +906,36 @@ describe('undoJump', () => {
 
   it('jumps to the change for a selection that was not tracked', () => {
     expect(undoJump(undefined, null)).toEqual({ sel: null, mode: 'goto' });
+  });
+});
+
+describe('joinsComposition', () => {
+  const near = {
+    prevComposing: true,
+    replayed: true,
+    elapsed: COALESCE_MS,
+    coreChanged: false,
+  };
+  it('joins a replayed composition directly behind another', () => {
+    expect(joinsComposition(near)).toBe(true);
+  });
+  it.each([
+    ['no composition came before', { prevComposing: false }],
+    ['more time has passed', { elapsed: COALESCE_MS + 1 }],
+    ['the core changed in between', { coreChanged: true }],
+  ])('opens a step when %s', (_name, change) => {
+    expect(joinsComposition({ ...near, ...change })).toBe(false);
+  });
+  it('always joins two made in the loaded window', () => {
+    const loaded = { ...near, replayed: false };
+    expect(
+      joinsComposition({
+        ...loaded,
+        elapsed: COALESCE_MS + 1,
+        coreChanged: true,
+      }),
+    ).toBe(true);
+    expect(joinsComposition({ ...loaded, prevComposing: false })).toBe(false);
   });
 });
 
@@ -1783,6 +1815,69 @@ describe('shadowStep', () => {
     expect(shadowStep({ ...base, item, sel: LARGE, ready: true }).step).toBe(
       'global',
     );
+  });
+});
+describe('an undo or redo behind a move the window has not followed', () => {
+  const base = {
+    sel: LARGE,
+    commands: [] as Command[],
+    panelOpen: false,
+    own,
+    headMapping: false,
+    ready: false,
+    totalLines: TOTAL,
+    win: WIN,
+  };
+  const main = { ...base, swapping: false, holds: 0, composing: false };
+  const chain = (e: Ev) => commandChain(layersFor('macos'), e, 'macos');
+  const heads: [string, RoutedItem, Command[]][] = [
+    ['an undo item', { kind: 'undo' }, []],
+    ['a redo item', { kind: 'redo' }, []],
+    ['an undo key', { kind: 'key' }, chain(ev('z', 90, { metaKey: true }))],
+    [
+      'a redo key',
+      { kind: 'key' },
+      chain(ev('z', 90, { metaKey: true, shiftKey: true })),
+    ],
+  ];
+  it('is read for first', () => {
+    for (const [name, item, commands] of heads) {
+      const owed = { ...main, item, commands, revealOwed: true };
+      expect(dequeueStep(owed).step, name).toBe('swap');
+      expect(dequeueStep({ ...owed, ready: true }).step, name).toBe('undo');
+      expect(dequeueStep({ ...owed, revealOwed: false }).step, name).toBe(
+        'undo',
+      );
+    }
+  });
+  it('waits for a swap, a hold or a composition no capture covers', () => {
+    for (const [name, item, commands] of heads) {
+      const owed = { ...main, item, commands, revealOwed: true };
+      expect(dequeueStep({ ...owed, swapping: true }).step, name).toBe('wait');
+      expect(dequeueStep({ ...owed, holds: 1 }).step, name).toBe('wait');
+      expect(dequeueStep({ ...owed, composing: true }).step, name).toBe('wait');
+    }
+  });
+  it('is the same in the shadow', () => {
+    for (const [name, item, commands] of heads) {
+      const owed = { ...base, item, commands, revealOwed: true };
+      expect(shadowStep(owed).step, name).toBe('swap');
+      expect(shadowStep({ ...owed, ready: true }).step, name).toBe('undo');
+      expect(shadowStep({ ...owed, revealOwed: false }).step, name).toBe(
+        'undo',
+      );
+    }
+  });
+  it('leaves a bracket key in the shadow as it was', () => {
+    const commands = chain(ev('|', 220, { metaKey: true, shiftKey: true }));
+    const owed = {
+      ...base,
+      item: { kind: 'key' } as RoutedItem,
+      commands,
+      revealOwed: true,
+    };
+    expect(shadowStep(owed).step).toBe('bracket');
+    expect(dequeueStep({ ...main, ...owed }).step).toBe('swap');
   });
 });
 describe('a move to the start or end of the file from inside the window', () => {

@@ -41,6 +41,7 @@ import {
   pushSelect,
   replayStartAction,
   resumeAction,
+  stillOwed,
   replayWanted,
   settledState,
   swapEndAction,
@@ -1121,7 +1122,6 @@ describe('keptScrollAfter', () => {
       'run',
       'select',
       'map',
-      'undo',
       'swap',
       'done',
       'global',
@@ -1132,6 +1132,40 @@ describe('keptScrollAfter', () => {
       expect(keptScrollAfter(step, true, true), step).toBe(false);
       expect(keptScrollAfter(step, false, true), step).toBe(false);
     }
+  });
+  it('is set by an undo, unless a reveal is owed', () => {
+    for (const kept of [true, false]) {
+      expect(keptScrollAfter('undo', false, kept)).toBe(true);
+      expect(keptScrollAfter('undo', false, kept, false)).toBe(true);
+      expect(keptScrollAfter('undo', false, kept, true)).toBe(false);
+    }
+  });
+});
+
+describe('stillOwed', () => {
+  const owing = {
+    pending: true,
+    owed: true,
+    shadowRan: false,
+    around: false,
+    ready: false,
+  };
+  it('holds for a reveal owed before, and for a shadow run since', () => {
+    expect(stillOwed(owing)).toBe(true);
+    expect(stillOwed({ ...owing, owed: false, shadowRan: true })).toBe(true);
+    expect(stillOwed({ ...owing, shadowRan: true })).toBe(true);
+  });
+  it('does not hold with neither', () => {
+    expect(stillOwed({ ...owing, owed: false })).toBe(false);
+  });
+  it('does not hold with nothing queued', () => {
+    expect(stillOwed({ ...owing, pending: false })).toBe(false);
+  });
+  it('does not hold after a range chosen around the selection', () => {
+    expect(stillOwed({ ...owing, around: true })).toBe(false);
+  });
+  it('does not hold with a window that holds the selection', () => {
+    expect(stillOwed({ ...owing, ready: true })).toBe(false);
   });
 });
 
@@ -1166,6 +1200,23 @@ describe('resumeAction', () => {
   it('swaps for an empty queue only to bring an outside selection into view', () => {
     expect(resumeAction(null, false)).toBe('swap');
     expect(resumeAction(null, true)).toBe('drain');
+  });
+  it('drains an empty queue where the view is left where it is', () => {
+    expect(resumeAction(null, false, true)).toBe('drain');
+    expect(resumeAction(null, true, true)).toBe('drain');
+    expect(resumeAction(null, false, false)).toBe('swap');
+    expect(resumeAction('text', false, true)).toBe('swap');
+  });
+  it('swaps first for an undo or redo the window has still to follow', () => {
+    for (const kind of ['undo', 'redo'] as const) {
+      expect(resumeAction(kind, false, false, true)).toBe('swap');
+      expect(resumeAction(kind, true, false, true)).toBe('drain');
+      expect(resumeAction(kind, false, false, false)).toBe('drain');
+      expect(resumeAction(kind, true, false, false)).toBe('drain');
+    }
+    for (const kind of ['select', 'slot'] as const) {
+      expect(resumeAction(kind, false, false, true)).toBe('drain');
+    }
   });
 });
 

@@ -166,9 +166,9 @@ export function drainStep(s: {
   return s.ready ? 'run' : 'swap';
 }
 /** Whether the view is still to be left where it is after the drain's `step`:
- *  a dropped Re-indent key sets it unless an earlier step still owes the
- *  selection a reveal (`revealOwed`), a wait keeps it, any other step clears
- *  it. */
+ *  an undo or redo, and a dropped Re-indent key, set it unless an earlier step
+ *  still owes the selection a reveal (`revealOwed`), a wait keeps it, any other
+ *  step clears it. */
 export function keptScrollAfter(
   step: string,
   isReindentKey: boolean,
@@ -178,7 +178,24 @@ export function keptScrollAfter(
   if (step === 'wait') {
     return kept;
   }
+  if (step === 'undo') {
+    return !revealOwed;
+  }
   return step === 'drop' && isReindentKey && !revealOwed;
+}
+/** Whether the window has still to follow a selection that a queued step moved,
+ *  once a window is read. It has not with nothing queued (`pending`), with no
+ *  reveal owed before and no shadow run since the range was chosen
+ *  (`shadowRan`), with the range chosen `around` the present selection, or with
+ *  a window that holds it (`ready`). */
+export function stillOwed(s: {
+  pending: boolean;
+  owed: boolean;
+  shadowRan: boolean;
+  around: boolean;
+  ready: boolean;
+}): boolean {
+  return s.pending && (s.owed || s.shadowRan) && !s.around && !s.ready;
 }
 /** Whether a composition the window holds (one no capture covers) is open and
  *  not given up. */
@@ -204,14 +221,24 @@ export function undoStart(s: {
   return s.replayingKey && s.composing ? 'front' : 'run';
 }
 /** How `resumeReplay` carries on: 'swap' back to the selection when the head
- *  needs the caret (or nothing is left and the selection is outside the
- *  window), 'drain' otherwise: an undo, a redo, a pointer selection or a slot
- *  at the head runs without the window on the caret. */
+ *  needs the caret (or nothing is left, the selection is outside the window and
+ *  the view is not left where it is: `keptScroll`), 'drain' otherwise: an undo,
+ *  a redo, a pointer selection or a slot at the head runs without the window on
+ *  the caret. An undo or redo swaps while the window has still to follow the
+ *  selection (`owed`). */
 export function resumeAction(
   head: ReplayItemKind | null,
   ready: boolean,
+  keptScroll = false,
+  owed = false,
 ): 'swap' | 'drain' {
+  if ((head === 'undo' || head === 'redo') && owed && !ready) {
+    return 'swap';
+  }
   if (head !== null && !needsCaret(head)) {
+    return 'drain';
+  }
+  if (head === null && keptScroll) {
     return 'drain';
   }
   return ready ? 'drain' : 'swap';

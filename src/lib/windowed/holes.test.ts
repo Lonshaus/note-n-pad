@@ -201,7 +201,11 @@ describe('the hole field', () => {
     });
     capture = accumulate(capture, composed.changes);
     expect(placedHoles(composed.state)).toEqual([]);
-    const done = finishCapture(start.doc, capture.changes);
+    const done = finishCapture(
+      start.doc,
+      start.selection.main,
+      capture.changes,
+    );
     const reverted = composed.state.update({
       changes: done.revert,
       selection: start.selection,
