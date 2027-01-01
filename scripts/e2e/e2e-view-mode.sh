@@ -70,6 +70,11 @@ tab_count() {
 wait_tab_active() {
   e2e_wait_eval "$DL" "String(__auto.getTabs().some((t)=>t.path==='$1' && t.active))" "true"
 }
+# Switches to tab $1 and waits until it is active: the switch first waits for the last snapshot write, so a fixed sleep can end too early.
+switch_tab() {
+  evl "$DL" "__auto.switchTab($1)" >/dev/null
+  e2e_wait_eval "$DL" "String(__auto.getTabs()[$1]?.active)" "true"
+}
 # The view-mode switcher is the only select in the status bar's right-hand
 # group, so its options can be counted without a test-only marker. 0 means the
 # switcher is not rendered at all.
@@ -1118,20 +1123,17 @@ check "three tabs open" "$(tab_count)" "3"
 # every tab; 'source' is the non-default for a .csv, which also proves the
 # switch took effect rather than silently no-opping.
 for i in 0 1 2; do
-  evl "$DL" "__auto.switchTab($i)" >/dev/null
-  sleep 1
+  switch_tab "$i"
   evl "$DL" "__auto.setViewMode('source')" >/dev/null
   sleep 1
 done
 check "all three tabs remembered" "$(entry_count)" "3"
 
 echo "=== B. closing clean tabs forgets their modes ==="
-evl "$DL" "__auto.switchTab(2)" >/dev/null
-sleep 1
+switch_tab 2
 evl "$DL" "__auto.closeActiveTab()" >/dev/null
 sleep 2
-evl "$DL" "__auto.switchTab(1)" >/dev/null
-sleep 1
+switch_tab 1
 evl "$DL" "__auto.closeActiveTab()" >/dev/null
 sleep 2
 check "one tab left" "$(tab_count)" "1"
