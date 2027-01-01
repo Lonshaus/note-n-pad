@@ -46,6 +46,7 @@
     pickableFontFamilies,
   } from './lib/util/font';
   import { invoke } from '@tauri-apps/api/core';
+  import { clampSize, fontChoices } from './lib/sticky/format';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { nativeFieldHistory, nativeSelectAll } from './lib/util/menuBar';
   import { ENCODINGS, type LineEnding } from './lib/util/text';
@@ -310,6 +311,31 @@
 
   function stepFontSize(delta: number): void {
     commitFontSize(String(settingsState.editorFontSize + delta));
+  }
+  // Every installed family, asked for when the sticky page first shows it.
+  let stickyFamilies = $state.raw<string[] | null>(null);
+  const stickyFonts = $derived(
+    fontChoices(stickyFamilies ?? [], [settingsState.stickyFontFamily]),
+  );
+
+  function loadStickyFamilies(): void {
+    void invoke<string[]>('list_font_families')
+      .catch(() => [] as string[])
+      .then((found) => {
+        stickyFamilies = found;
+      });
+  }
+
+  function commitStickyFontSize(raw: string): void {
+    const n = Number(raw);
+    if (Number.isNaN(n)) {
+      return;
+    }
+    void settingsState.setStickyFontSize(clampSize(n));
+  }
+
+  function stepStickyFontSize(delta: number): void {
+    commitStickyFontSize(String(settingsState.stickyFontSize + delta));
   }
   // Font picker rows. '' is the built-in stack whose label is translated; the
   // built-in faces are detected per host in onMount (only the ones actually
@@ -1062,6 +1088,55 @@
           </button>
         </div>
       </div>
+      {#if ui.stickyFormat}
+        <div class="field">
+          <span class="field-label">{t('settings.sticky.defaultFont')}</span>
+          <select
+            class="select"
+            value={settingsState.stickyFontFamily}
+            onchange={(e) =>
+              settingsState.setStickyFontFamily(e.currentTarget.value)}
+            {@attach loadStickyFamilies}
+          >
+            <option value="">{t('sticky.format.systemFont')}</option>
+            {#each stickyFonts as family (family)}
+              <option value={family}>{family}</option>
+            {/each}
+          </select>
+        </div>
+        <div class="field">
+          <span class="field-label">
+            {t('settings.sticky.defaultFontSize')}
+          </span>
+          <div class="stepper">
+            <button
+              class="step"
+              title={t('settings.editor.fontSizeDecrease')}
+              aria-label={t('settings.editor.fontSizeDecrease')}
+              onclick={() => stepStickyFontSize(-1)}
+            >
+              −
+            </button>
+            <input
+              class="num"
+              type="number"
+              min="9"
+              max="32"
+              value={settingsState.stickyFontSize}
+              onchange={(e) => commitStickyFontSize(e.currentTarget.value)}
+              onpaste={(e) => void fieldPaste(e, e.currentTarget, pasteEnv)}
+            />
+            <button
+              class="step"
+              title={t('settings.editor.fontSizeIncrease')}
+              aria-label={t('settings.editor.fontSizeIncrease')}
+              onclick={() => stepStickyFontSize(1)}
+            >
+              +
+            </button>
+          </div>
+        </div>
+      {/if}
     {:else if section === 'shortcuts'}
       <p class="hint">{t('settings.sticky.recordHint')}</p>
       <div class="shortcut-actions">

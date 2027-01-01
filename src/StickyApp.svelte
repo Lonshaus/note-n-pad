@@ -8,15 +8,16 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { open, save } from '@tauri-apps/plugin-dialog';
   import EditorShell from './lib/editor/EditorShell.svelte';
+  import FormatTool from './lib/sticky/FormatTool.svelte';
   import ConfirmModal, { isModalOpen } from './lib/ConfirmModal.svelte';
   import { popupClosesOnEscape } from './lib/util/popupEscape';
   import { menuActionAllowed } from './lib/util/menuActionGate';
   import { strayHistoryKey } from './lib/util/overlayKeys';
   import { marquee } from './lib/util/marquee';
   import {
+    documentRecord,
     stickyNote,
     type PinMode,
-    type NoteSnapshot,
   } from './lib/state/stickyNote.svelte';
   import { settingsState } from './lib/state/settings.svelte';
   import { platform } from './lib/state/platform.svelte';
@@ -31,6 +32,7 @@
   import { themeRegistry } from './lib/theme/themeRegistry.svelte';
   import { localeRegistry } from './lib/i18n/localeRegistry.svelte';
   import { focusEditorIfIdle } from './lib/util/editorFocus';
+  import { windowFocused } from './lib/sticky/editorTurn';
   import { t } from './lib/i18n';
   import { debounce } from './lib/util/debounce';
   import { saveDialogOptions } from './lib/util/saveDialog';
@@ -54,6 +56,7 @@
   import ConvertDialogs from './lib/ConvertDialogs.svelte';
   import { convertController } from './lib/state/convertController.svelte';
   import { STICKY_KEY } from './lib/util/pasteFlow';
+  import { settleComposed } from './lib/sticky/composedText';
   import { pasteLocks } from './lib/util/pasteLock';
 
   interface RunningApp {
@@ -204,22 +207,10 @@
         return false;
       }
       stickyNote.discard();
-      // The converted document becomes a fresh single-tab window; its group id
-      // is the note's own id so the entry regroups cleanly on restart.
-      const docNote: NoteSnapshot = {
-        ...note,
-        file_path: path,
-        pin_mode: 'none',
-        pin_app: null,
-        kind: 'document',
-        // A new document window takes the remembered document size, not the sticky's.
-        width: null,
-        height: null,
-        dirty: false,
-        window_group: note.id,
-        tab_index: 0,
-      };
-      await invoke('upsert_note', { note: docNote, seq: nextSeq() });
+      await invoke('upsert_note', {
+        note: documentRecord(note, path),
+        seq: nextSeq(),
+      });
       showModal = false;
       // Open a real `doc-` window and destroy this one, rather than navigating
       // this window in place. Every document behavior — the close handshake,
@@ -293,7 +284,7 @@
   // The sticky's CodeMirror view, supplied by EditorShell for the edit actions
   // below. Stickies have no search at all (no Find, no Find and Replace) but do
   // have Go to Line.
-  let editorView: EditorView | null = null;
+  let editorView = $state.raw<EditorView | null>(null);
   // A sticky has no tabs: the core decides which window takes the picked files.
   async function pickAndOpen(): Promise<void> {
     const selected = await open({ multiple: true, directory: false });
@@ -336,11 +327,13 @@
         case 'undo':
           // A paste in flight holds the note.
           if (!pasteLocks.has(STICKY_KEY)) {
+            settleComposed(view);
             undo(view);
           }
           break;
         case 'redo':
           if (!pasteLocks.has(STICKY_KEY)) {
+            settleComposed(view);
             redo(view);
           }
           break;
@@ -351,6 +344,7 @@
           editorCopy(view);
           break;
         case 'cut':
+          settleComposed(view);
           void editorCut(view);
           break;
         case 'paste':
@@ -464,7 +458,11 @@
     // the close dialog or an input field is holding it.
     const unlistenFocus = win.onFocusChanged(({ payload: focused }) => {
       if (focused) {
-        focusEditorIfIdle(editorView, showModal);
+        if (editorView !== null) {
+          windowFocused(editorView, showModal);
+        } else {
+          focusEditorIfIdle(editorView, showModal);
+        }
       } else {
         // Popovers close when the sticky loses focus, like a press outside.
         showSwatches = false;
@@ -784,6 +782,8 @@
         dark={paper === 'graphite'}
         minimal={true}
         onchange={onEditorChange}
+        format={stickyNote.note.sticky_format ?? null}
+        onformat={(format) => stickyNote.updateFormat(format)}
         onview={(v) => {
           editorView = v;
           // Claim keyboard focus on load so a freshly opened sticky types
@@ -793,6 +793,9 @@
           }
         }}
       />
+    {/if}
+    {#if editorView !== null}
+      <FormatTool view={editorView} />
     {/if}
   </main>
 

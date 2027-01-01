@@ -12,6 +12,8 @@
 // Upstream reads the scroll offset before the scroll target is applied, so the
 // next anchor is picked away from the target and a centered jump drifts.
 // Upstream merges a point that starts before the redraw into the previous widget whatever its widget; remove 'widget continuation only for the same widget' once @codemirror/view fixes that: its match then fails.
+// The four 'composed text' replacements serve the sticky's composedText: while it sets `inputState.composed`, the composed node is found from the live DOM selection and where that module says the text is, and, once it sets `waits`, the composed text stays drawn until the text changes; without it they do as upstream. Remove one when upstream no longer guesses or redraws there, or its match fails.
+// A redraw that puts a new tile on an element drops AttrsDirty, so what the input method took off is never written again. Remove the two 'attributes stay dirty on reuse' replacements once a release of @codemirror/view keeps the flag: their match then fails.
 const E1_OLD = `        if (viewportChange) {
             if (result & 2 /* UpdateFlag.Height */)
                 result |= this.updateScaler();
@@ -115,6 +117,117 @@ export const REPLACEMENTS: Replacement[] = [
                     if (openStart > active.length && prevWidget && prevWidget.isWidget() &&
                         prevWidget.widget.compare(deco.widget || (deco.block ? NullWidget.block : NullWidget.inline))) {
                         b.continueWidget(to - from);
+`,
+  },
+  {
+    name: 'attributes stay dirty on reuse (MarkTile.of)',
+    old: `        let tile = new MarkTile(dom || document.createElement(mark.tagName), mark);
+        if (!dom)
+            tile.flags |= 4 /* TileFlag.AttrsDirty */;
+`,
+    new: `        let had = dom && Tile.get(dom);
+        let tile = new MarkTile(dom || document.createElement(mark.tagName), mark);
+        if (!dom || (had && had.flags & 4 /* TileFlag.AttrsDirty */))
+            tile.flags |= 4 /* TileFlag.AttrsDirty */;
+`,
+  },
+  {
+    name: 'attributes stay dirty on reuse (Tile.setDOM)',
+    old: `    setDOM(dom) {
+        this.dom = dom;
+`,
+    new: `    setDOM(dom) {
+        let had = Tile.get(dom);
+        if (had && had.flags & 4 /* TileFlag.AttrsDirty */)
+            this.flags |= 4 /* TileFlag.AttrsDirty */;
+        this.dom = dom;
+`,
+  },
+  {
+    name: 'composed text node from the live caret',
+    old: `    let sel = view.observer.selectionRange;
+    if (!sel.focusNode)
+        return null;
+    let textBefore = textNodeBefore(sel.focusNode, sel.focusOffset);
+    let textAfter = textNodeAfter(sel.focusNode, sel.focusOffset);
+    let textNode = textBefore || textAfter;
+    if (textAfter && textBefore && textAfter.node != textBefore.node) {
+`,
+    new: `    let composed = view.inputState.composed, start = composed ? composed.from : -1;
+    let sel = start > -1 ? getSelection(view.root) : view.observer.selectionRange;
+    if (!sel.focusNode || start > -1 && !view.contentDOM.contains(sel.focusNode))
+        return null;
+    let textBefore = textNodeBefore(sel.focusNode, sel.focusOffset);
+    let textAfter = textNodeAfter(sel.focusNode, sel.focusOffset);
+    let textNode = textBefore || textAfter;
+    if (start > -1 && textAfter && textBefore && textAfter.node != textBefore.node) {
+        if (headPos <= start)
+            textNode = textAfter;
+    }
+    else if (textAfter && textBefore && textAfter.node != textBefore.node) {
+`,
+  },
+  {
+    name: 'composed text position in the redraw',
+    old: `        if (this.view.inputState.composing >= 0 && !this.view.observer.editContext) {
+            if ((_a = this.domChanged) === null || _a === void 0 ? void 0 : _a.newSel)
+`,
+    new: `        if (this.view.inputState.composing >= 0 && !this.view.observer.editContext) {
+            let composed = this.view.inputState.composed;
+            if (composed && composed.from > -1) {
+                if (this.domChanged) {
+                    if (this.domChanged.newSel)
+                        readCompositionAt = this.domChanged.newSel.head + composed.moved;
+                }
+                else {
+                    let sel = getSelection(this.view.root), node = sel.focusNode;
+                    if (node && this.view.contentDOM.contains(node)) {
+                        let before = textNodeBefore(node, sel.focusOffset), after = textNodeAfter(node, sel.focusOffset);
+                        let current = text => { let tile = Tile.get(text.node); return tile && tile.isText() && tile.text == text.node.nodeValue; };
+                        if ((before || after) && (!before || current(before)) && (!after || current(after)))
+                            readCompositionAt = update.changes.mapPos(this.posFromDOM(node, sel.focusOffset));
+                    }
+                }
+            }
+            else if ((_a = this.domChanged) === null || _a === void 0 ? void 0 : _a.newSel)
+`,
+  },
+  {
+    name: 'composed text stays drawn while waiting',
+    old: `        this.domChanged = null;
+        if (this.hasComposition) {
+            let { from, to } = this.hasComposition;
+            changedRanges = new ChangedRange(from, to, update.changes.mapPos(from, -1), update.changes.mapPos(to, 1))
+                .addToSet(changedRanges.slice());
+        }
+        this.hasComposition = composition ? { from: composition.range.fromB, to: composition.range.toB } : null;
+`,
+    new: `        this.domChanged = null;
+        let waiting = this.view.inputState.composed;
+        let drawn = !composition && update.changes.empty && waiting && waiting.waits;
+        if (this.hasComposition && !drawn) {
+            let { from, to } = this.hasComposition;
+            changedRanges = new ChangedRange(from, to, update.changes.mapPos(from, -1), update.changes.mapPos(to, 1))
+                .addToSet(changedRanges.slice());
+        }
+        if (!drawn)
+            this.hasComposition = composition ? { from: composition.range.fromB, to: composition.range.toB } : null;
+`,
+  },
+  {
+    name: 'composed text selection and node at a DOM change',
+    old: `function applyDOMChange(view, domChange) {
+    let change;
+`,
+    new: `function applyDOMChange(view, domChange) {
+    let composed = view.inputState.composed;
+    if (composed) {
+        let read = domChange.newSel;
+        composed.sel = read ? read.main : null;
+        let found = read && findCompositionNode(view, read.main.head);
+        composed.node = found ? { from: found.from, to: found.to } : null;
+    }
+    let change;
 `,
   },
 ];

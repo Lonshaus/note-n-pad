@@ -26,7 +26,11 @@
   import { keymapExtension } from './keymap';
   import { dialogMarquee } from './dialogMarquee';
   import { gotoLine } from '@codemirror/search';
-  import { compositionCancel, compositionKey } from './composition';
+  import {
+    compositionCancel,
+    compositionKey,
+    settleViewComposition,
+  } from './composition';
   import { isGotoLineKey, isUndoKey } from './imeShortcuts';
   import { cmPhraseExtension, cmPhraseSignature } from './cmPhrases';
   import { shortcutsState } from '../state/shortcuts.svelte';
@@ -46,6 +50,31 @@
     type PasteLock,
   } from '../util/pasteLock';
   import { isModalOpen, whenNoModal } from '../ConfirmModal.svelte';
+  import { isLite } from '../state/edition.svelte';
+  import {
+    cleanFormat,
+    storedFormat,
+    type StickyFormat,
+  } from '../sticky/format';
+  import {
+    formatDrawing,
+    formatField,
+    formatHistory,
+    fullFeatures,
+  } from '../sticky/formatField';
+  import { keepingScroll } from '../sticky/editorTurn';
+  import { clipboardHandlers } from '../sticky/clipboardHandlers';
+  import { dragTracking, editFilter } from '../sticky/editFilter';
+  import { listExtension } from '../sticky/listExtension';
+  import { redrawAfterComposition } from '../sticky/redraw';
+  import {
+    composedText,
+    composedWaits,
+    settleComposed,
+  } from '../sticky/composedText';
+  import { copyWithFormat } from '../sticky/clip';
+  import { viewWatch } from '../sticky/viewWatch';
+  import { keepUpright } from '../sticky/selection';
 
   interface Props {
     value: string;
@@ -54,6 +83,9 @@
     minimal?: boolean;
     onchange: (v: string) => void;
     onview?: ((view: EditorView | null) => void) | undefined;
+    /** A sticky note's format; read once, with `value`. */
+    format?: StickyFormat | null;
+    onformat?: ((format: StickyFormat | null) => void) | undefined;
   }
 
   let {
@@ -63,6 +95,8 @@
     minimal = false,
     onchange,
     onview,
+    format = null,
+    onformat,
   }: Props = $props();
   // Sticky notes have no search: swallow Mod-f, F3 and Shift-F3 so neither
   // the search panel nor a WebView2 find bar can open from a sticky.
@@ -100,11 +134,44 @@
   const phraseCompartment = new Compartment();
   // The paste lock of the note: its editor is its only tab.
   const editableCompartment = new Compartment();
+  // The sticky's full-version parts, following the edition.
+  const fullCompartment = new Compartment();
+  function fullExtension(lite: boolean): Extension {
+    return lite
+      ? []
+      : [
+          fullFeatures.of(true),
+          formatDrawing,
+          listExtension,
+          redrawAfterComposition,
+        ];
+  }
+  // A sticky's format is followed in both editions.
+  function stickyExtension(): Extension {
+    return [
+      formatField.init(() => cleanFormat(format, value.length)),
+      formatHistory,
+      editFilter,
+      dragTracking,
+      keepUpright,
+      viewWatch,
+      composedText,
+      fullCompartment.of(fullExtension(isLite())),
+    ];
+  }
+  function reportFormat(state: EditorState): void {
+    onformat?.(storedFormat(state.field(formatField)));
+  }
+  // In the full version the sticky's copy and cut take the format along.
+  function onCopy(event: ClipboardEvent, v: EditorView): boolean {
+    rememberCopy(v.state);
+    return v.state.facet(fullFeatures) && copyWithFormat(v, event);
+  }
   // Phrases baked into the state so far; a reconfigure is skipped when equal.
   let appliedPhrases = cmPhraseSignature();
-  // Keys of the locks that went on while the editor had the focus.
+  // Keys of the locks after which the editor takes the focus back.
   const refocusIds = new Set<string>();
-  // The focus an unlocked editor lost is taken back unless it went elsewhere.
+  // The focus the editor lost is taken back unless it went elsewhere.
   function refocusEditor(): void {
     const active = document.activeElement;
     if (
@@ -117,7 +184,8 @@
         modalOpen: isModalOpen(),
       })
     ) {
-      view.focus();
+      const shown = view;
+      keepingScroll(shown.scrollDOM, () => shown.focus());
     }
   }
   // A paste into the note: it stops the event, asks the core what the
@@ -129,10 +197,16 @@
       view?.dispatch(spec);
     },
     showLock: (id: string, lock: PasteLock | undefined) => {
+      const active = document.activeElement;
+      // A window left before the lock has put the toolbar away already.
+      const unheld =
+        !document.hasFocus() && (active === null || active === document.body);
       if (
         lock !== undefined &&
         view !== undefined &&
-        document.activeElement === view.contentDOM
+        (active === view.contentDOM ||
+          active?.closest('.format-tool') ||
+          unheld)
       ) {
         refocusIds.add(id);
       }
@@ -148,6 +222,12 @@
     eolOf: () => '\n',
   };
   const paste = new PasteFlow(pasteHost, pasteFlowDeps);
+  // CodeMirror's own paste reads the clipboard by itself; ours asks the core
+  // first, and reads it once.
+  function onPaste(event: ClipboardEvent, v: EditorView): boolean {
+    return paste.onPaste(STICKY_KEY, v, event);
+  }
+  const onClipboard = { paste: onPaste, copy: onCopy, cut: onCopy };
 
   function currentKeymap(): Extension {
     return keymapExtension('sticky', platform.os, (id) =>
@@ -172,6 +252,7 @@
           minimal
             ? [
                 minimalSetup,
+                stickyExtension(),
                 keymapCompartment.of(currentKeymap()),
                 // Go to Line while composing, which the keymap skips.
                 platform.isMacOS
@@ -181,9 +262,12 @@
             : basicSetup,
           // Undo while composing cancels the composition, as TextEdit does.
           platform.isMacOS
-            ? compositionCancel(isUndoKey, (v) =>
-                onchange(v.state.doc.toString()),
-              )
+            ? compositionCancel(isUndoKey, (v) => {
+                onchange(v.state.doc.toString());
+                if (minimal) {
+                  reportFormat(v.state);
+                }
+              })
             : [],
           phraseCompartment.of(cmPhraseExtension()),
           dialogMarquee,
@@ -192,31 +276,27 @@
           editableCompartment.of(
             editableWith(true, pasteLocks.get(STICKY_KEY)),
           ),
-          // CodeMirror's own paste reads the clipboard by itself; ours asks
-          // the core first, and reads it once.
-          EditorView.domEventHandlers({
-            paste: (e, v) => paste.onPaste(STICKY_KEY, v, e),
-            copy: (_e, v) => {
-              rememberCopy(v.state);
-              return false;
-            },
-            cut: (_e, v) => {
-              rememberCopy(v.state);
-              return false;
-            },
-          }),
+          EditorView.domEventHandlers(onClipboard),
+          clipboardHandlers.of(onClipboard),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               onchange(update.state.doc.toString());
+            }
+            if (
+              update.startState.field(formatField, false) !==
+              update.state.field(formatField, false)
+            ) {
+              reportFormat(update.state);
             }
           }),
         ],
       }),
     });
     view = v;
-    const forget = registerPasteTarget(v, (text) =>
-      paste.pasteText(STICKY_KEY, v.state, text),
-    );
+    const forget = registerPasteTarget(v, (text) => {
+      settleComposed(v);
+      paste.pasteText(STICKY_KEY, v.state, text);
+    });
     onview?.(v);
     // DEV-only: expose this view to the automation hook. Dynamic import so the
     // registry (and its callers) are absent from the production bundle.
@@ -255,22 +335,63 @@
       });
     }
   });
+  // A purchase while a note is open turns the full version's parts on.
+  $effect(() => {
+    const ext = fullExtension(isLite());
+    if (view !== undefined && minimal) {
+      view.dispatch({ effects: fullCompartment.reconfigure(ext) });
+    }
+  });
   // Swap the CodeMirror phrases when the UI language changes.
   $effect(() => {
     const ext = cmPhraseExtension();
     const sig = cmPhraseSignature();
     if (view !== undefined && sig !== appliedPhrases) {
-      appliedPhrases = sig;
-      // The phrase change rebuilds the view, so put the scroll position back.
-      const top = view.scrollDOM.scrollTop;
-      view.dispatch({ effects: phraseCompartment.reconfigure(ext) });
-      const restoring = view;
-      // Runs after CodeMirror's own measure pass, which moves the scroll.
-      requestAnimationFrame(() => {
-        restoring.scrollDOM.scrollTop = top;
-      });
+      void applyPhrases(view, ext, sig);
     }
   });
+  // A composition took the focus away to end, and it is still to be given back.
+  let phraseFocus = false;
+  async function applyPhrases(
+    shown: EditorView,
+    ext: Extension,
+    sig: string,
+  ): Promise<void> {
+    const composing = shown.compositionStarted;
+    const waits = !composing && composedWaits(shown);
+    // CodeMirror sets its whole state anew, so a composition is ended first.
+    if (composing) {
+      if (shown.root.activeElement === shown.contentDOM) {
+        phraseFocus = true;
+      }
+      await settleViewComposition(shown);
+    } else if (waits) {
+      // Nothing is written inside the effect.
+      await Promise.resolve();
+    }
+    if (view !== shown) {
+      phraseFocus = false;
+      return;
+    }
+    if (sig === cmPhraseSignature() && sig !== appliedPhrases) {
+      if (composing || waits) {
+        settleComposed(shown);
+      }
+      appliedPhrases = sig;
+      // The phrase change rebuilds the view, so put the scroll position back.
+      const top = shown.scrollDOM.scrollTop;
+      shown.dispatch({ effects: phraseCompartment.reconfigure(ext) });
+      // Runs after CodeMirror's own measure pass, which moves the scroll.
+      requestAnimationFrame(() => {
+        shown.scrollDOM.scrollTop = top;
+      });
+    }
+    // Also with nothing to apply: the language may have been changed back.
+    if (phraseFocus) {
+      phraseFocus = false;
+      refocusEditor();
+    }
+  }
   // Swap the language extension in place; never recreate the view.
   $effect(() => {
     const next = lang;
@@ -313,6 +434,68 @@
     font-family: system-ui, sans-serif;
     font-size: 13px;
     caret-color: var(--sticky-caret);
+  }
+  /* The marker's own characters stay, unseen, under the drawn bullet or box. */
+  .editor.minimal :global(.cm-list-bullet),
+  .editor.minimal :global(.cm-list-check) {
+    position: relative;
+  }
+  .editor.minimal :global(.cm-list-check) {
+    cursor: default;
+  }
+  /* The line's height comes from the blank and the text, as beside a box. */
+  .editor.minimal :global(.cm-list-bullet),
+  .editor.minimal :global(.cm-list-bullet *) {
+    line-height: 0;
+  }
+  /* Every character 0.2em wide: the five are as wide as the box, and ticking
+     never moves the text. */
+  .editor.minimal :global(.cm-list-check),
+  .editor.minimal :global(.cm-list-check *) {
+    font-family: ui-monospace, Menlo, Consolas, monospace !important;
+    line-height: 0;
+    letter-spacing: calc(0.2em - 1ch);
+  }
+  .editor.minimal :global(.cm-list-bullet),
+  .editor.minimal :global(.cm-list-bullet *),
+  .editor.minimal :global(.cm-list-check),
+  .editor.minimal :global(.cm-list-check *) {
+    color: transparent !important;
+    text-decoration: none !important;
+  }
+  /* In the line, so that it stands on the baseline at any size. */
+  .editor.minimal :global(.cm-list-bullet)::before {
+    content: '•';
+    display: inline-block;
+    width: 0;
+    line-height: 0;
+    color: var(--sticky-fg);
+    /* Not the line's own bold or italic. */
+    font-weight: normal;
+    font-style: normal;
+  }
+  .editor.minimal :global(.cm-list-check)::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    box-sizing: border-box;
+    width: 1em;
+    height: 1em;
+    border: 1px solid var(--sticky-fg);
+    border-radius: min(3px, 0.2715em);
+    color: var(--sticky-fg);
+    font-family: system-ui, sans-serif;
+    font-size: 0.85em;
+    font-weight: normal;
+    font-style: normal;
+    letter-spacing: normal;
+    line-height: calc(1em - 2px);
+    text-align: center;
+  }
+  .editor.minimal :global(.cm-list-checked)::before {
+    content: '✓';
   }
   .editor.minimal :global(.cm-cursor) {
     border-left-color: var(--sticky-caret);

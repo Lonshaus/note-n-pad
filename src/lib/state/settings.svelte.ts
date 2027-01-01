@@ -44,6 +44,8 @@ export interface AppSettings {
   theme: string;
   interface_mode: string;
   editor_font_size: number;
+  sticky_font_family: string;
+  sticky_font_size: number;
   editor_word_wrap: boolean;
   editor_line_numbers: boolean;
   worker_highlight: boolean;
@@ -113,6 +115,9 @@ export class SettingsState {
   /** App interface (chrome) appearance, independent of the editor theme. */
   interfaceMode = $state<InterfaceMode>('system');
   editorFontSize = $state(13);
+  /** A new sticky note's font, '' for the system's, and size. */
+  stickyFontFamily = $state('');
+  stickyFontSize = $state(13);
   editorWordWrap = $state(true);
   editorLineNumbers = $state(true);
   workerHighlight = $state(false);
@@ -187,6 +192,8 @@ export class SettingsState {
       ? s.interface_mode
       : 'system';
     this.editorFontSize = s.editor_font_size;
+    this.stickyFontFamily = s.sticky_font_family;
+    this.stickyFontSize = s.sticky_font_size;
     this.editorWordWrap = s.editor_word_wrap;
     this.editorLineNumbers = s.editor_line_numbers;
     this.workerHighlight = s.worker_highlight;
@@ -375,6 +382,16 @@ export class SettingsState {
   async setFontSize(size: number): Promise<void> {
     this.editorFontSize = size;
     await this.save({ editor_font_size: size });
+  }
+
+  async setStickyFontFamily(family: string): Promise<void> {
+    this.stickyFontFamily = family;
+    await this.save({ sticky_font_family: family });
+  }
+
+  async setStickyFontSize(size: number): Promise<void> {
+    this.stickyFontSize = size;
+    await this.save({ sticky_font_size: size });
   }
 
   async setWordWrap(on: boolean): Promise<void> {

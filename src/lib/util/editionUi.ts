@@ -16,6 +16,8 @@
  *  The free edition can view a CSV/TSV table but not change it.
  *  The free edition has no Markdown preview, so no preview link and image
  *  setting.
+ *  The free edition has no sticky note fonts or lists, so no default font and
+ *  size setting.
  *  Editing a language and restoring its default stay in the free edition. */
 export interface EditionUi {
   themeTab: boolean;
@@ -31,6 +33,7 @@ export interface EditionUi {
   localeExport: boolean;
   tableEdit: boolean;
   markdownPreview: boolean;
+  stickyFormat: boolean;
 }
 
 export function editionUi(lite: boolean): EditionUi {
@@ -49,6 +52,7 @@ export function editionUi(lite: boolean): EditionUi {
     localeExport: full,
     tableEdit: full,
     markdownPreview: full,
+    stickyFormat: full,
   };
 }
 

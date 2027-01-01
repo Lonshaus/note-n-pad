@@ -31,6 +31,36 @@ pub struct CheckpointIndex {
 /// and every `\r` not followed by `\n` (see `line_rule`).
 pub const LINE_RULE: u32 = 1;
 
+/// Fonts, sizes, bold and italic of a sticky note. The page owns what is in it; the core
+/// stores it and writes it only for a new note.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StickyFormat {
+  /// The whole note's family; empty is the system font.
+  pub font: String,
+  pub size: f64,
+  #[serde(default, deserialize_with = "lenient_flag")]
+  pub bold: bool,
+  #[serde(default, deserialize_with = "lenient_flag")]
+  pub italic: bool,
+  /// The format of parts of the text, as the page wrote them.
+  pub runs: Vec<serde_json::Value>,
+}
+/// Anything but a boolean is off, as the page reads it.
+fn lenient_flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+  Ok(serde_json::Value::deserialize(deserializer)?.as_bool() == Some(true))
+}
+/// A format of the wrong shape reads as none, never as an unreadable note.
+fn lenient_format<'de, D: serde::Deserializer<'de>>(
+  deserializer: D,
+) -> Result<Option<StickyFormat>, D::Error> {
+  let value = serde_json::Value::deserialize(deserializer)?;
+  Ok(
+    Some(value)
+      .filter(serde_json::Value::is_object)
+      .and_then(|v| serde_json::from_value(v).ok()),
+  )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct NoteSnapshot {
   pub id: String,
@@ -153,6 +183,9 @@ pub struct NoteSnapshot {
   /// Whether that file starts with a byte order mark.
   #[serde(default)]
   pub windowed_bom: bool,
+  /// None is the default look.
+  #[serde(default, deserialize_with = "lenient_format")]
+  pub sticky_format: Option<StickyFormat>,
 }
 
 fn default_encoding() -> String {
@@ -2109,6 +2142,7 @@ mod tests {
       windowed_top_line: None,
       windowed_encoding: None,
       windowed_bom: false,
+      sticky_format: None,
     }
   }
 
@@ -2119,6 +2153,90 @@ mod tests {
       window_group: group.map(|g| g.to_string()),
       tab_index,
       ..note(id)
+    }
+  }
+
+  fn format() -> StickyFormat {
+    StickyFormat {
+      font: "Menlo".into(),
+      size: 16.0,
+      bold: true,
+      italic: true,
+      runs: vec![serde_json::json!({ "from": 0, "to": 1, "size": 24, "bold": false })],
+    }
+  }
+
+  #[test]
+  fn a_sticky_format_survives_the_disk() {
+    let dir = tempdir().unwrap();
+    let store = NoteStore::load(dir.path().to_path_buf()).unwrap();
+    let mut formatted = note("a");
+    formatted.sticky_format = Some(format());
+    store.upsert(formatted.clone()).unwrap();
+    let reloaded = NoteStore::load(dir.path().to_path_buf()).unwrap().list();
+    assert_eq!(reloaded, vec![formatted]);
+  }
+
+  #[test]
+  fn a_format_without_bold_and_italic_loads_with_them_off() {
+    for stored in [
+      r#"{"font":"Menlo","size":16,"runs":[{"from":0,"to":1,"size":24}]}"#,
+      r#"{"font":"Menlo","size":16,"bold":null,"italic":"yes","runs":[{"from":0,"to":1,"size":24}]}"#,
+    ] {
+      let loaded: StickyFormat = serde_json::from_str(stored).unwrap();
+      assert_eq!(
+        loaded,
+        StickyFormat {
+          bold: false,
+          italic: false,
+          runs: vec![serde_json::json!({ "from": 0, "to": 1, "size": 24 })],
+          ..format()
+        },
+        "{stored}"
+      );
+    }
+  }
+
+  #[test]
+  fn a_note_written_before_the_format_loads_with_the_same_content_and_none() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("before-format.json");
+    std::fs::write(
+      &path,
+      include_str!("../../src/lib/sticky/__fixtures__/note-before-format.json"),
+    )
+    .unwrap();
+    let loaded = load_note_file(&path).unwrap();
+    assert_eq!(loaded.sticky_format, None);
+    assert_eq!(
+      loaded.content,
+      "# Shopping\n\n- milk\n- [ ] eggs\n1. bread\n\t\"quoted\" 中文\n"
+    );
+    assert_eq!((loaded.paper.as_str(), loaded.opacity), ("pink", 0.9));
+  }
+
+  #[test]
+  fn a_damaged_format_reads_as_none_and_keeps_the_note() {
+    let dir = tempdir().unwrap();
+    for damaged in [
+      "12",
+      "\"text\"",
+      "null",
+      r#"["Menlo", 13, []]"#,
+      r#"{"font": 1, "size": 13, "runs": []}"#,
+      r#"{"font": "", "size": "big", "runs": []}"#,
+      r#"{"font": "", "size": 13, "runs": {}}"#,
+      r#"{"font": ""}"#,
+    ] {
+      let path = dir.path().join("a.json");
+      std::fs::write(
+        &path,
+        format!(r#"{{"id":"a","content":"hi","file_path":null,"sticky_format":{damaged}}}"#),
+      )
+      .unwrap();
+      let loaded = load_note_file(&path).unwrap();
+      assert_eq!(loaded.sticky_format, None, "{damaged}");
+      assert_eq!(loaded.content, "hi", "{damaged}");
     }
   }
 

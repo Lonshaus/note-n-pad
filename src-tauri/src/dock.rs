@@ -164,7 +164,11 @@ unsafe fn build_menu(
       .and_then(|l| l.strip_prefix("note-"));
     let blank = i18n::tr(locale, Key::DockBlankSticky);
     for note in stickies {
-      let title = NSString::from_str(&sticky_label(&note.content, blank));
+      let title = NSString::from_str(&sticky_label(
+        &note.content,
+        blank,
+        crate::edition::is_lite(),
+      ));
       let item = NSMenuItem::initWithTitle_action_keyEquivalent(
         NSMenuItem::alloc(mtm),
         &title,

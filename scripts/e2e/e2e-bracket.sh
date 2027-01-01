@@ -389,6 +389,10 @@ WIN_TAB=3
 tab() {
   evl "$DL" "__auto.switchTab($(($1 - 1)))" >/dev/null
   e2e_wait_eval "$DL" "String(__auto.getTabs()[$(($1 - 1))].active)" "true"
+  # The large-file editor is made after the tab turns active.
+  if [ "$1" = "$WIN_TAB" ]; then
+    e2e_wait_eval "$DL" "String(__auto.windowedViewGeometry()!==null)" "true"
+  fi
 }
 # Evaluate $1, a promise of a string, and print the string.
 run_json() {

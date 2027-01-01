@@ -80,6 +80,8 @@
   import ConfirmModal, { isModalOpen } from './lib/ConfirmModal.svelte';
   import { menuActionAllowed } from './lib/util/menuActionGate';
   import type { NoteSnapshot } from './lib/state/stickyNote.svelte';
+  import { isLite } from './lib/state/edition.svelte';
+  import { stickyPreview } from './lib/sticky/title';
 
   interface StickyRow {
     id: string;
@@ -107,7 +109,7 @@
       .map((n) => ({
         id: n.id,
         paper: n.paper,
-        preview: n.content.split('\n')[0]?.trim() ?? '',
+        preview: stickyPreview(n.content, isLite()),
       })),
   );
   // The documents section lists only stray document notes; project-opened files

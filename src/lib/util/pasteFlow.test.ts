@@ -225,6 +225,18 @@ describe('PasteFlow without clips (Linux)', () => {
     expect(ev.preventDefault).not.toHaveBeenCalled();
   });
 
+  it('dispatches an empty paste into a document whole', () => {
+    const s = setup('abc', { platform: 'linux' });
+    s.flow.pasteText('t', s.tab.state, '');
+    expect(s.tab.applied).toEqual([
+      expect.objectContaining({
+        selection: expect.anything(),
+        userEvent: 'input.paste',
+        scrollIntoView: true,
+      }),
+    ]);
+  });
+
   it('converts a note that the paste makes too big, in the full edition', () => {
     const s = setup('abc', { platform: 'linux', dest: 'sticky' });
     const big = 'x'.repeat(SNAPSHOT_CONTENT_MAX + 1);

@@ -1,7 +1,7 @@
 // Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::note_store::{NoteSnapshot, NoteStore};
+use crate::note_store::{NoteSnapshot, NoteStore, StickyFormat};
 use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
@@ -1009,7 +1009,21 @@ fn blank_sticky(id: String, width: f64, height: f64, paper: String) -> NoteSnaps
     windowed_top_line: None,
     windowed_encoding: None,
     windowed_bom: false,
+    sticky_format: None,
   }
+}
+/// What a new sticky starts with of the font and size settings: nothing in the
+/// free edition, or when they are the defaults.
+fn new_sticky_format(settings: &crate::settings::AppSettings, lite: bool) -> Option<StickyFormat> {
+  let defaults = settings.sticky_font_family.is_empty()
+    && settings.sticky_font_size == crate::settings::default_sticky_font_size();
+  (!lite && !defaults).then(|| StickyFormat {
+    font: settings.sticky_font_family.clone(),
+    size: settings.sticky_font_size,
+    bold: false,
+    italic: false,
+    runs: Vec::new(),
+  })
 }
 /// Create a blank note in the store and open its sticky window.
 pub fn new_sticky(app: &AppHandle, store: &NoteStore) -> Result<NoteSnapshot, String> {
@@ -1020,8 +1034,10 @@ pub fn new_sticky(app: &AppHandle, store: &NoteStore) -> Result<NoteSnapshot, St
       .to_logical::<f64>(win.scale_factor().ok()?);
     Some((size.width, size.height, store.get(&id)?.paper))
   });
-  let (width, height, paper) = sticky_template(focused, &crate::settings::app_settings(app));
-  let note = blank_sticky(uuid::Uuid::new_v4().to_string(), width, height, paper);
+  let settings = crate::settings::app_settings(app);
+  let (width, height, paper) = sticky_template(focused, &settings);
+  let mut note = blank_sticky(uuid::Uuid::new_v4().to_string(), width, height, paper);
+  note.sticky_format = new_sticky_format(&settings, crate::edition::is_lite());
   store.upsert(note.clone())?;
   create_sticky_window(app, &note)?;
   crate::note_store::emit_store_changed(app, Some(&note.id));
@@ -1685,6 +1701,31 @@ mod tests {
     assert_eq!(note.width, Some(190.0));
     assert_eq!(note.height, Some(150.0));
     assert_eq!(note.kind, "sticky");
+  }
+
+  #[test]
+  fn a_new_sticky_takes_the_font_settings_in_the_full_edition_only() {
+    let defaults = crate::settings::AppSettings::default();
+    assert_eq!(super::new_sticky_format(&defaults, false), None);
+    assert_eq!(super::new_sticky_format(&defaults, true), None);
+    for (font, size) in [("Menlo", 13.0), ("", 18.0), ("Menlo", 18.0)] {
+      let settings = crate::settings::AppSettings {
+        sticky_font_family: font.into(),
+        sticky_font_size: size,
+        ..Default::default()
+      };
+      assert_eq!(super::new_sticky_format(&settings, true), None);
+      let format = super::new_sticky_format(&settings, false).unwrap();
+      assert_eq!(
+        (format.font.as_str(), format.size, format.runs.len()),
+        (font, size, 0)
+      );
+      assert!(!format.bold && !format.italic);
+    }
+    let source = include_str!("windows.rs");
+    let body = &source[source.find("pub fn new_sticky(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    assert!(body.contains("new_sticky_format(&settings, crate::edition::is_lite())"));
   }
 
   #[test]

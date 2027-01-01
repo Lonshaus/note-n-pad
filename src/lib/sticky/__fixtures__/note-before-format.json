@@ -1,0 +1,22 @@
+{
+  "id": "before-format",
+  "content": "# Shopping\n\n- milk\n- [ ] eggs\n1. bread\n\t\"quoted\" 中文\n",
+  "file_path": null,
+  "language": "Markdown",
+  "explicit": false,
+  "x": 120,
+  "y": 80,
+  "width": 300,
+  "height": 220,
+  "pin_mode": "top",
+  "pin_app": null,
+  "opacity": 0.9,
+  "paper": "pink",
+  "kind": "sticky",
+  "dirty": false,
+  "window_group": null,
+  "tab_index": 0,
+  "line_ending": "LF",
+  "had_bom": false,
+  "encoding": "UTF-8"
+}

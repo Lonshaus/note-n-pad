@@ -29,6 +29,13 @@ import {
   type Resolved,
 } from './pasteRouting';
 import { pasteIsLinewise, pasteSpec } from './replayKeys';
+import {
+  CLIP_FORMAT_TYPE,
+  parseClipFormat,
+  pastedFormat,
+  type ClipFormat,
+} from '../sticky/clip';
+import { formatField, setFormat } from '../sticky/formatField';
 /** The key a sticky note's lock goes by: it has one editor and no tabs. */
 export const STICKY_KEY = 'sticky';
 /** A paste that makes the tab a large file: the content around `ranges` and the
@@ -157,11 +164,51 @@ export function pasteRanges(
   return { ranges, linewise };
 }
 
+/** A paste with the format copied with it, when the text is the one that format
+ *  belongs to. */
+function withFormat(
+  base: EditorState,
+  text: string,
+  remembered: string | null,
+  clip: ClipFormat | null,
+  spec: TransactionSpec,
+): TransactionSpec {
+  const format = base.field(formatField, false);
+  const pasted = base.toText(text);
+  if (clip === null || format === undefined || clip.length !== pasted.length) {
+    return spec;
+  }
+  const where = pasteRanges(base, { kind: 'text', text }, remembered);
+  const next = pastedFormat(
+    format,
+    base.changes(spec.changes),
+    where.ranges,
+    where.linewise,
+    pasted,
+    clip,
+  );
+  return { ...spec, effects: setFormat.of(next) };
+}
+
 export class PasteFlow {
   constructor(
     private host: PasteHost,
     private deps: PasteFlowDeps,
   ) {}
+  /** What a paste dispatches. One that puts nothing into a note only brings the
+   *  caret into view: whole, it would leave a mark in the history. */
+  private pasted(
+    base: EditorState,
+    text: string,
+    remembered: string | null,
+    format: ClipFormat | null,
+    spec: TransactionSpec,
+  ): TransactionSpec {
+    return this.host.dest === 'sticky' && base.changes(spec.changes).empty
+      ? { scrollIntoView: true }
+      : withFormat(base, text, remembered, format, spec);
+  }
+
   /** The editor's `paste` handler; true when the event is dealt with. */
   onPaste(tabId: string, view: PasteView, e: PasteEvent): boolean {
     const { env, locks } = this.deps;
@@ -169,30 +216,38 @@ export class PasteFlow {
       e.preventDefault();
       return true;
     }
+    // Only our own type is read here; it comes with the event.
+    const ours = this.host.dest === 'sticky' && !this.deps.isLite();
+    const format = ours
+      ? parseClipFormat(e.clipboardData?.getData(CLIP_FORMAT_TYPE) ?? '')
+      : null;
     if (!hasClips(env.platform)) {
       // The text comes with the event, and is read once.
       const text = pastedText(e.clipboardData);
-      if (text === '') {
+      // An empty copied line is left to the editor's own record, which our
+      // copy does not set.
+      if (text === '' && !(ours && this.deps.lastLinewise() === '')) {
         return false;
       }
       e.preventDefault();
-      this.pasteText(tabId, view.state, text);
+      this.afterText(tabId, view.state, text, undefined, null, format);
       return true;
     }
     e.preventDefault();
-    void this.pasteViaCore(tabId, view, env.clipPasteMark());
+    void this.pasteViaCore(tabId, view, env.clipPasteMark(), format);
     return true;
   }
   /** Pastes the text of the clipboard that is already read (Edit > Paste on
    *  Linux, the event's text). */
   pasteText(tabId: string, state: EditorState, text: string): void {
-    this.afterText(tabId, state, text, undefined, null);
+    this.afterText(tabId, state, text, undefined, null, null);
   }
 
   private async pasteViaCore(
     tabId: string,
     view: PasteView,
     mark: MarkInput,
+    format: ClipFormat | null,
   ): Promise<void> {
     const { env, locks } = this.deps;
     const lock = locks.begin(tabId, 'wait');
@@ -239,9 +294,16 @@ export class PasteFlow {
           result.text,
           held() ? lock : undefined,
           release,
+          format,
         );
       } else if (result.kind === 'clip') {
-        await this.afterClip(tabId, base, result, held() ? lock : undefined);
+        await this.afterClip(
+          tabId,
+          base,
+          result,
+          held() ? lock : undefined,
+          format,
+        );
       } else {
         release();
       }
@@ -295,6 +357,7 @@ export class PasteFlow {
     text: string,
     held: PasteLock | undefined,
     release: (() => void) | null,
+    format: ClipFormat | null,
   ): void {
     const remembered = this.deps.lastLinewise();
     const source: PasteSource = { kind: 'text', text };
@@ -324,12 +387,13 @@ export class PasteFlow {
       );
       return;
     }
-    this.host.apply(tabId, {
+    const spec = {
       ...pasteSpec(base, text, remembered),
       userEvent: 'input.paste',
       scrollIntoView: true,
       annotations: held === undefined ? [] : pasteLockOwner.of(held.id),
-    });
+    };
+    this.host.apply(tabId, this.pasted(base, text, remembered, format, spec));
     release?.();
   }
   // A clip: too big for the tab, it asks the conversion, which takes the pin;
@@ -340,6 +404,7 @@ export class PasteFlow {
     base: EditorState,
     clip: Extract<Resolved, { kind: 'clip' }>,
     held: PasteLock | undefined,
+    format: ClipFormat | null,
   ): Promise<void> {
     const { locks } = this.deps;
     const info = clip.info;
@@ -376,12 +441,17 @@ export class PasteFlow {
         return;
       }
       if (locks.get(tabId)?.id === lock.id) {
-        this.host.apply(tabId, {
-          ...pasteSpec(base, text, info.linewise ? text : null),
+        const remembered = info.linewise ? text : null;
+        const spec = {
+          ...pasteSpec(base, text, remembered),
           userEvent: 'input.paste',
           scrollIntoView: true,
           annotations: pasteLockOwner.of(lock.id),
-        });
+        };
+        this.host.apply(
+          tabId,
+          this.pasted(base, text, remembered, format, spec),
+        );
       }
     } finally {
       clip.release();

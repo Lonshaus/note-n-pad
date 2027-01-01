@@ -6,6 +6,7 @@ import { debounce } from '../util/debounce';
 import { nextSeq } from '../util/seq';
 import { settingsState } from './settings.svelte';
 import { detectByContent, MAX_HIGHLIGHT_CHARS } from '../editor/language';
+import type { StickyFormat } from '../sticky/format';
 /** Sparse line-checkpoint index of a windowed-editing tab, mirroring the Rust
  *  `windowed::CheckpointIndex` (snake_case field as serialized). */
 export interface CheckpointIndex {
@@ -91,9 +92,30 @@ export interface NoteSnapshot {
   windowed_encoding: string | null;
   /** Whether that file starts with a byte order mark. */
   windowed_bom: boolean;
+  /** The format of a sticky note; absent or null is the default look. */
+  sticky_format?: StickyFormat | null;
 }
 
 export type PinMode = 'none' | 'top' | 'app';
+/** The record of a sticky saved to `path` and turned into a document. */
+export function documentRecord(note: NoteSnapshot, path: string): NoteSnapshot {
+  // The converted document becomes a fresh single-tab window; its group id
+  // is the note's own id so the entry regroups cleanly on restart.
+  return {
+    ...note,
+    file_path: path,
+    pin_mode: 'none',
+    pin_app: null,
+    kind: 'document',
+    // A new document window takes the remembered document size, not the sticky's.
+    width: null,
+    height: null,
+    dirty: false,
+    window_group: note.id,
+    tab_index: 0,
+    sticky_format: null,
+  };
+}
 /** Owns the single note bound to this sticky window. */
 class StickyNoteState {
   note = $state<NoteSnapshot | null>(null);
@@ -155,6 +177,14 @@ class StickyNoteState {
       return;
     }
     this.note.content = content;
+    this.persist();
+  }
+
+  updateFormat(format: StickyFormat | null): void {
+    if (this.note === null) {
+      return;
+    }
+    this.note.sticky_format = format;
     this.persist();
   }
 
