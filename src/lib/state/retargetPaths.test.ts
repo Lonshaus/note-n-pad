@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Tabs following a file or folder that was renamed, driven through the real
 // window state against a fake backend: which tabs move, what else moves with

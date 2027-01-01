@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Copies the privacy policy into src-tauri/resources so it ships inside the
 // app and can be read with no network.

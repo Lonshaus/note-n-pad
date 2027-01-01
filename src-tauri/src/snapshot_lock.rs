@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 //! Exclusive lock on a snapshots folder, so two apps (or two copies of this
 //! app) pointed at the same folder cannot both write to it. The lock lives on

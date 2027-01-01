@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Which menu actions a window takes while its tab is on its way to another
 // window, or while a dialog is open over it: nothing that would change what is

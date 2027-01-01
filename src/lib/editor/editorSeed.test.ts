@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // What an editor keeps of a tab besides its text, carried to another window:
 // the selection, the undo history and the scroll position.

@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Where a paste comes from and where it goes. The clipboard may hold a clip of
 // ours (a file the core wrote for text too big for the web clipboard) or text

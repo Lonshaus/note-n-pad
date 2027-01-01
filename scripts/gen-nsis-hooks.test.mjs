@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The hook file is generated, committed, and read by the bundler at build time,
 // so nothing at build time notices when it drifts from the association list.

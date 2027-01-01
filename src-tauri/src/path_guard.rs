@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 //! Path containment for preview resources: decides whether a destination
 //! written in a Markdown document may be loaded from disk.

@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Guards the generator's lookup of vendored licence texts: the cargo registry
 // is found under $CARGO_HOME, and a missing source folder or licence file fails

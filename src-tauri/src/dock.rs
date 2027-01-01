@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // macOS Dock right-click menu. Tauri v2 exposes no Dock-menu API, and
 // NSApplication has no public Dock-menu setter — AppKit asks the app delegate

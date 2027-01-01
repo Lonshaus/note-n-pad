@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Guards the shape contract between gen-licenses.mjs and the acknowledgements
 // screen. The screen keys its inner loop by position now, but the data should

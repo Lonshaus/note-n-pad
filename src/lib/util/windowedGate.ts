@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** Pure gate for a whole-file operation on a windowed session (replace all, or
  *  its undo or redo). The operation runs in the Rust core and can outlive the

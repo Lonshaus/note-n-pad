@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Generates src-tauri/resources/licenses.json: the full third-party licence
 // index for the acknowledgements screen, which renders it.

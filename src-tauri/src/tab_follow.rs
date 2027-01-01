@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The platform side of a tab that follows the pointer: the cursor and the button,
 // where a window sits and where it is put, the window that is built for a torn-off

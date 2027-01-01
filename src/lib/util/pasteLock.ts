@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The lock a paste puts on a tab while it waits for the clipboard and while a
 // conversion to the large-file mode runs. It is the tab's, not the editor's:

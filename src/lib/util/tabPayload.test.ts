@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // A tab packed as plain data and unpacked in another window, for every kind of
 // tab, and the rule that no field of a tab is left out by accident.

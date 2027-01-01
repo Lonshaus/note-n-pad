@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 //! The `docimg` URI scheme: the only way a Markdown preview can load an image
 //! off disk. Every request is gated on the `preview_local_resources` setting,

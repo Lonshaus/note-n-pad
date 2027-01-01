@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Copyright © 2026 Lonshaus
+  // Copyright © 2026 - 2027 Lonshaus
   // SPDX-License-Identifier: GPL-3.0-only
   // The find bar (with its results list) and the go-to-line box that float over
   // a large file. Shared by the read-only viewer and the editing mode, which

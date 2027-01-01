@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The clip reservations and read gates this window holds open. The core drops
 // one that is not renewed within its lease, so a root timer sends them all

@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Guards the ordering rule: a decision that a setting controls
 // must not run before the stored settings have been folded in. Drives the real

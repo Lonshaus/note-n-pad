@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The windowed editor's replay queue. It is the only holder of the queue and so
 // of the clip reservations of the copies and cuts waiting in it: each one is

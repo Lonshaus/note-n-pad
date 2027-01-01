@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Shared monospace stack; a chosen family is layered in front of this tail.
 // `ui-monospace` maps to each OS's system monospace (SF Mono / Cascadia /

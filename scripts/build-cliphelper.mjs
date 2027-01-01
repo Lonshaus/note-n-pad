@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Builds the Windows clipboard helper (src-tauri/cliphelper) and copies it to
 // src-tauri/binaries/cliphelper-<triple>.exe, where tauri.windows.conf.json's

@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The paste routing wired to this window: the core's commands, the web
 // clipboard, the window's listeners and the renewal timer of its tokens.

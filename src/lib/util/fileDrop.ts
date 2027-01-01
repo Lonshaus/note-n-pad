@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Windows only: Tauri's drop handler is off there, so the page receives the
 // drop and hands the files to the native side, which reads their paths. On

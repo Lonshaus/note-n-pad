@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // What the windowed editor does with input that acts on a selection too large
 // for one window (a global operation on the file), decided when the queued item

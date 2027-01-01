@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Values shared with the Rust core (`encoding.rs`, whose tests read this file).
 /** The most bytes of UTF-8 one chunk carries over IPC. */

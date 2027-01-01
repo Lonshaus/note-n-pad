@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright © 2026 Lonshaus
+# Copyright © 2026 - 2027 Lonshaus
 # SPDX-License-Identifier: GPL-3.0-only
 # PENDING LIVE RUN: updated for the unified large_open_mode ('ask'|'view'|'edit')
 # that replaced the ask_before_large_open toggle; not yet re-run against the app.

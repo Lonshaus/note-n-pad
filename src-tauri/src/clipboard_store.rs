@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 //! Clips: a copy too big to hold in memory is written to a file in the temp
 //! folder and handed to the system clipboard from there, so the app's memory does

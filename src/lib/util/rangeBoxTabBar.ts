@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // What the tab bar allows while the range edit box is open, and which dialogs
 // keep a tab from being dragged.

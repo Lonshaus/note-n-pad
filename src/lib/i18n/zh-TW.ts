@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Traditional Chinese (Taiwan) — the master key set. Every user-visible string
 // is declared here first; `en.ts` and `ja.ts` are type-checked against these

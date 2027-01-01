@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Shipped values replaced by a count-neutral or name-neutral rewording. Mirrors
 // REWORDED in src-tauri/src/locale_store.rs (pluralWording.test.ts keeps the two

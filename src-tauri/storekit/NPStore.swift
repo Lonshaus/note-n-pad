@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // StoreKit behind a C interface, for the sandboxed store build only. Each call
 // blocks its calling thread, never the main thread, until the store answers or

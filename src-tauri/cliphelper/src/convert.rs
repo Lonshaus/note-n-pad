@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 //! UTF-8 to UTF-16 conversion in fixed-size chunks, with no line-ending changes.
 use std::io::Read;

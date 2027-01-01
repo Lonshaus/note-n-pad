@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 //! Security-scoped bookmarks, the only way a sandboxed build keeps a folder the
 //! user picked once.

@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The gate before a quit, a window close or a tab close, driven through the
 // real window state against a fake backend. An edit box with changes holds all

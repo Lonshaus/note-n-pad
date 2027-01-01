@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 //! The Windows side: a hidden window that owns the clipboard with a delayed
 //! `CF_UNICODETEXT` and renders it from the clip file when asked.
