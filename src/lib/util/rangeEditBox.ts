@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** The range edit box: a slice of a large file edited in a modal box over the
  *  viewer tab it came from. Pure state and transitions, kept free of Svelte and

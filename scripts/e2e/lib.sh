@@ -1,4 +1,4 @@
-# Copyright © 2026 Lonshaus
+# Copyright © 2026 - 2027 Lonshaus
 # SPDX-License-Identifier: GPL-3.0-only
 # Shared helpers for the Note&Pad E2E suites.
 # Sourced by every scripts/e2e/*.sh so the OS-specific bits — scratch dir,

@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // A tab arriving from another window, from the receiver's side: claim it,
 // answer whether this window can take it, wait for what the window is doing,

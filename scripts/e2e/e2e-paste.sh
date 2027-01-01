@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright © 2026 Lonshaus
+# Copyright © 2026 - 2027 Lonshaus
 # SPDX-License-Identifier: GPL-3.0-only
 # E2E: the paste side. A paste into a document or a sticky note that makes it
 # larger than its editor turns it into a large file (D8, D12), keeping the line

@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // No CI step runs the Tauri CLI, so a Dependabot update of only the npm package
 // or only the crate would pass CI and fail at the first build.

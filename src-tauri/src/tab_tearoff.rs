@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // A tab dragged out of its tab bar becomes a window that follows the pointer
 // until the button is released, and the only tab of a window moves the window

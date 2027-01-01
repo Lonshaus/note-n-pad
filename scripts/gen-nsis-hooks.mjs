@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Generates src-tauri/windows/uninstall-cleanup.nsh, the NSIS hooks that keep
 // Tauri's file-association registry writes from taking over the user's defaults

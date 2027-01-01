@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** Whether an `external` link (http/https/mailto, see `links.ts`) may render
  *  as a clickable `<a>` for reasons other than the local-resources setting —

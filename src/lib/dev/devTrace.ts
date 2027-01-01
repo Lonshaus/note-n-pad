@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // DEV-only: one line from the page into the app log, so a page that stops
 // answering leaves the place it stopped at.

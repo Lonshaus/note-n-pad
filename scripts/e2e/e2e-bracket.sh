@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright © 2026 Lonshaus
+# Copyright © 2026 - 2027 Lonshaus
 # SPDX-License-Identifier: GPL-3.0-only
 # E2E: Go to Bracket and Select to Bracket in large-file edit mode. One fixture
 # of 12,000 one-character lines with brackets on chosen lines is opened once in

@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // An optional name variant: a package may carry `variant/name-variant.json`
 // beside its resources to show another app name wherever a text holds `{app}`.

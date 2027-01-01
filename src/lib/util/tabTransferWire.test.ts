@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The wire shapes of a tab transfer. The literals below are the same ones the
 // core pins in `src-tauri/src/tab_transfer.rs`: a change of tagging or casing on

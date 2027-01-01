@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** One node of the JSON tree the preview walks. Children are computed lazily by
  *  {@link childrenOf} rather than materialized here: a ten-million-character

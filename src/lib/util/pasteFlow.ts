@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // A paste into a document or a sticky note. Where there are clips the page
 // never reads the clipboard by itself: the paste is stopped, the tab locked, the

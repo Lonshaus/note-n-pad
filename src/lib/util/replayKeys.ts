@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Decisions of the windowed editor's input replay: which keydowns are queued
 // (typed text, key commands, AltGr characters, chords) and replayed once the

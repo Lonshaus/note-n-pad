@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Document windows opened for the files a launch carried. Such a launch skips
 // the fallback sticky, so a launch window that then collapses (the file is

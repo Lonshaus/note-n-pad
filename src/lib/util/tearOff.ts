@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // A window made for a tab torn off its bar is on screen before any setting is
 // read: the core puts the resolved interface mode and theme in its URL, and the

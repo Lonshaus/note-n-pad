@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Up and Down (with and without Shift) while a caret is outside the lines
 // CodeMirror has rendered. Its vertical move asks for the position at a screen

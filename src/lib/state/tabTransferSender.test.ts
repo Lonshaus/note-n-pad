@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // A tab on its way out of a window, from the sender's side: the release that
 // decides where it goes, the busy check, the freeze, the begin, and how the tab

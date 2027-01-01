@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** The plain text of the Markdown view, built from the document through the
  *  view's own renderer rather than from the DOM: the view draws only the

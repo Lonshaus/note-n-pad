@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::fs_ops::{is_ignored_file, write_text_atomic_private, Loaded, SkipReason, SkippedFile};

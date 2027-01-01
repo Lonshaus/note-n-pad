@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Where the Edit > Go to Line command opens its box.
 /** The surface that takes Go to Line: the range edit box's editor when it is

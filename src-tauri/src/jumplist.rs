@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Windows taskbar Jump List: the nearest equivalent of the macOS Dock
 // right-click menu (`dock.rs`). Win32 has no API to hand an existing window a

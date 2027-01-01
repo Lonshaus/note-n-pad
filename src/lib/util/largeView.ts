@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** A fixed scroll-axis ceiling kept well under the browser's ~33.5M px
  *  per-element scroll-height limit. The scroll container's content height is

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright © 2026 Lonshaus
+# Copyright © 2026 - 2027 Lonshaus
 # SPDX-License-Identifier: GPL-3.0-only
 # Run the Rust gates against real Linux, in the container built from the
 # Dockerfile beside this script. The macOS host cannot compile the Linux-gated

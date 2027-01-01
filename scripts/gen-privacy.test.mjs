@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // The policy ships twice: the documents at the repo root are what the store
 // listings link to, and the copies under src-tauri/resources are what the app

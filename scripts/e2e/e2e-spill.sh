@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright © 2026 Lonshaus
+# Copyright © 2026 - 2027 Lonshaus
 # SPDX-License-Identifier: GPL-3.0-only
 # E2E: removed content kept on disk (spill files) for windowed editing.
 # The debug build runs with NOTENPAD_SPILL_MIN lowered, so deleting a screenful

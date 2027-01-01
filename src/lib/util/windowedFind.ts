@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 import { MARGIN_LINES, WINDOW_LINES } from './windowedEdit';
 import type { LinePos, LineSelection } from './windowSelection';

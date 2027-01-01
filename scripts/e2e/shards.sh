@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright © 2026 Lonshaus
+# Copyright © 2026 - 2027 Lonshaus
 # SPDX-License-Identifier: GPL-3.0-only
 # The E2E suites split into the groups that run on separate runners.
 #   shards.sh <1-5>   the suite names of that group, one per line

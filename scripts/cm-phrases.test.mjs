@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Guards the CodeMirror phrase map: every phrase CodeMirror or our search
 // panel looks up must have a translation key, and every key must exist in all

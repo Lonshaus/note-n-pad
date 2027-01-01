@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 //! Conversion files: a document too big to stay a page-held document is poured
 //! into a UTF-8 file of its own in the temp folder, a block at a time, and a

@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** What a windowed editor reports after a result: the session it belongs to,
  *  the fresh totals, whether the content equals the last save, and the

@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 /** Guards the promise the association list makes: every extension the bundler
  *  registers with the OS is one this app can actually open with the language it

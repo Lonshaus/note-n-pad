@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 //! The single shortcut registry: every keyboard shortcut the app owns, its
 //! per-platform default, the canonical key format, and the deterministic

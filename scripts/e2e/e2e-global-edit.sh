@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright © 2026 Lonshaus
+# Copyright © 2026 - 2027 Lonshaus
 # SPDX-License-Identifier: GPL-3.0-only
 # E2E: global edits of a selection larger than one window (large_select_all =
 # 'file'). Delete, typing, paste, Enter, Tab and Shift+Tab over the whole of a

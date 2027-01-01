@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Moving a tab from one document window to another, or out into a window of its
 // own. The tab is in two places only for the length of one handshake and its

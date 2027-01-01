@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Pure i18n helpers with no dependency on Svelte state, Tauri, or the editor,
 // so they stay unit-testable in isolation.

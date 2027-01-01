@@ -1,4 +1,4 @@
-// Copyright © 2026 Lonshaus
+// Copyright © 2026 - 2027 Lonshaus
 // SPDX-License-Identifier: GPL-3.0-only
 // Keeps the caret in view while CodeMirror redraws a very long wrapped line.
 // It stands the undrawn parts of such a line in for gaps whose heights are
