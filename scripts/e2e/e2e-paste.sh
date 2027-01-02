@@ -256,7 +256,7 @@ evl() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTENPAD_LARGE_EDIT_MAX="$LARGE_EDIT_MAX_BYTES" NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-paste$PART_SUFFIX.log" 2>&1 7>&- 8<&- &
+  NOTENPAD_LARGE_EDIT_MAX="$LARGE_EDIT_MAX_BYTES" NOTE_N_PAD_AUTOMATION=1 e2e_run_app >>"$OUT/dev-paste$PART_SUFFIX.log" 2>&1 7>&- 8<&- &
   auto_ensure
   e2e_report_port_holders
   local tries=0

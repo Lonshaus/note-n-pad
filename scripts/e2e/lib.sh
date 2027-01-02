@@ -672,6 +672,40 @@ auto() {
   printf '%s\n' "$line"
 }
 
+# Runs the development app in the foreground until it exits. On Windows `tauri dev`
+# ends the dev server by parent ids alone and can stop unrelated processes (tauri-apps/tauri#16707),
+# so the server and the app are started without it there.
+e2e_run_app() {
+  case "$(uname -s)" in
+    MINGW64_NT* | MSYS_NT*) ;;
+    *)
+      npm run tauri dev
+      return
+      ;;
+  esac
+  local server pid code
+  node scripts/build-cliphelper.mjs || return 1
+  node node_modules/vite/bin/vite.js &
+  if ! e2e_wait_until 60 _e2e_dev_server_up; then
+    echo "FATAL: the dev server never opened port 1420"
+    kill "$!" 2>/dev/null
+    return 1
+  fi
+  server="$(e2e_port_listeners 1420)"
+  (cd src-tauri && exec cargo run --no-default-features)
+  code=$?
+  # Only the server started here: a later launch may hold the port by now.
+  for pid in $(e2e_port_listeners 1420); do
+    case " $(echo $server) " in
+      *" $pid "*) _e2e_force_kill_pid "$pid" ;;
+    esac
+  done
+  return "$code"
+}
+_e2e_dev_server_up() {
+  [ -n "$(e2e_port_listeners 1420)" ]
+}
+
 # Called by every suite's launch() the moment its readiness loop exits. The loop
 # only proves something answered; this proves the app actually holds the port.
 # The app's own bind failure goes to its dev log and never to the suite log, so

@@ -56,7 +56,7 @@ evl() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-highlight.log" 2>&1 7>&- 8<&- &
+  NOTE_N_PAD_AUTOMATION=1 e2e_run_app >>"$OUT/dev-highlight.log" 2>&1 7>&- 8<&- &
   auto_ensure
   e2e_report_port_holders
   local tries=0

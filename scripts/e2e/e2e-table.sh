@@ -98,7 +98,7 @@ _pane_taller_than() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-table.log" 2>&1 7>&- 8<&- &
+  NOTE_N_PAD_AUTOMATION=1 e2e_run_app >>"$OUT/dev-table.log" 2>&1 7>&- 8<&- &
   auto_ensure
   e2e_report_port_holders
   if ! e2e_wait_until 240 e2e_automation_up; then

@@ -80,7 +80,7 @@ _settings_auto_ready() {
 }
 launch() {
   e2e_require_clean_slate
-  NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-i18n.log" 2>&1 7>&- 8<&- &
+  NOTE_N_PAD_AUTOMATION=1 e2e_run_app >>"$OUT/dev-i18n.log" 2>&1 7>&- 8<&- &
   auto_ensure
   e2e_report_port_holders
   local tries=0
