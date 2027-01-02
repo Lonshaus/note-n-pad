@@ -88,10 +88,10 @@ launch() {
   local edition="${1:-}"
   e2e_require_clean_slate
   if [ -n "$edition" ]; then
-    NOTENPAD_EDITION="$edition" NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-select-all.log" 2>&1 7>&- 8<&- &
+    NOTENPAD_EDITION="$edition" NOTE_N_PAD_AUTOMATION=1 e2e_run_app >>"$OUT/dev-select-all.log" 2>&1 7>&- 8<&- &
     auto_ensure
   else
-    NOTE_N_PAD_AUTOMATION=1 npm run tauri dev >>"$OUT/dev-select-all.log" 2>&1 7>&- 8<&- &
+    NOTE_N_PAD_AUTOMATION=1 e2e_run_app >>"$OUT/dev-select-all.log" 2>&1 7>&- 8<&- &
     auto_ensure
   fi
   e2e_report_port_holders
